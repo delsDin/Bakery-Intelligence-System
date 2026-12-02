@@ -40,6 +40,18 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
+    # Activation modulaire des fonctionnalités (CSV de noms de modules désactivés)
+    DISABLED_MODULES: str = ""
+    FEATURE_GUEST_CHECKOUT: bool = True
+
+    # Politique de conservation et purge des données (en jours)
+    RETENTION_BEHAVIOR_EVENTS_DAYS: int = 180
+    RETENTION_NOTIFICATIONS_DAYS: int = 90
+    RETENTION_SALES_FORECASTS_DAYS: int = 180
+    RETENTION_AUDIT_LOGS_DAYS: int = 365
+    RETENTION_DELIVERY_PROOFS_DAYS: int = 90
+    RETENTION_ARCHIVE_DIR: str = "archives"
+
     # Configuration WhatsApp Cloud API (Meta)
     WHATSAPP_ENABLED: bool = False
     WHATSAPP_VERIFY_TOKEN: str = "bakery-whatsapp-verify-token"
@@ -73,6 +85,15 @@ class Settings(BaseSettings):
     def max_upload_size_bytes(self) -> int:
         """Convertit la taille maximale d'upload en octets."""
         return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+    @property
+    def disabled_modules_set(self) -> frozenset[str]:
+        """Retourne l'ensemble normalisé des noms de modules désactivés."""
+        return frozenset(
+            item.strip().lower()
+            for item in self.DISABLED_MODULES.split(",")
+            if item.strip()
+        )
 
 
 @lru_cache

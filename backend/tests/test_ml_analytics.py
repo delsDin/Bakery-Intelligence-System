@@ -326,7 +326,7 @@ def test_ml_enhancements_cold_start_personalized_waste_history_and_churn(client)
 def test_seasonality_and_backtesting_unit():
     """Vérifie le calcul des coefficients hebdomadaires et des métriques MAE/MAPE sur 21 jours."""
     from datetime import date as dt_date
-    from app.services.ml_service import _compute_backtest_metrics, _compute_weekday_factors
+    from app.modules.analytics_ml.ml_service import _compute_backtest_metrics, _compute_weekday_factors
 
     start = dt_date(2026, 1, 5)  # Lundi
     dates = [start + timedelta(days=i) for i in range(21)]

@@ -15,20 +15,21 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.database import SessionLocal
-from app.services import assistant_actions_service, ml_service
+from app.core.retention import run_data_retention_policy
+from app.modules.analytics_ml import ml_service
 
 
-def run_batch(horizon_days: int = 7) -> dict[str, int]:
-    """Exécute la mise à jour des segments RFM, prévisions et purge des sessions expirées."""
+def run_batch(horizon_days: int = 7) -> dict[str, object]:
+    """Exécute la mise à jour des segments RFM, prévisions et la politique de conservation."""
     with SessionLocal() as db:
         segments = ml_service.compute_rfm_segments(db=db, persist=True)
         forecasts = ml_service.forecast_product_sales(db=db, horizon_days=horizon_days, persist=True)
-        purged = assistant_actions_service.purge_expired_assistant_records(db=db)
+        retention = run_data_retention_policy(db=db, dry_run=False)
     return {
         "segments_updated": len(segments),
         "forecasts_updated": len(forecasts),
         "horizon_days": horizon_days,
-        **purged,
+        "retention": retention["affected"],
     }
 
 

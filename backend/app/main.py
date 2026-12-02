@@ -1,8 +1,8 @@
-"""Point d'entrée principal de l'application FastAPI.
+"""Point d'entrée principal du moteur modulaire FastAPI.
 
-Initialise l'instance FastAPI, configure la journalisation JSON, les en-têtes
-de sécurité HTTP, le middleware CORS, le répertoire des médias statiques,
-l'ensemble des routeurs REST et le endpoint système de santé (/health).
+Initialise l'instance FastAPI, enregistre les modules métier et leurs
+permissions, génère les métadonnées OpenAPI par module, configure les en-têtes
+de sécurité HTTP, le cache statique média et le endpoint système (/health).
 """
 
 from contextlib import asynccontextmanager
@@ -16,38 +16,17 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routers import (
-    analytics,
-    assistant,
-    audit,
-    auth,
-    catalog,
-    customers,
-    deliveries,
-    engagement,
-    expenses,
-    inventory,
-    media,
-    notifications,
-    orders,
-    payments,
-    procurement,
-    promotions,
-    recipes,
-    referrals,
-    settings as shop_settings_router,
-    tracking,
-    users,
-    whatsapp,
-)
 from app.core.config import settings
 from app.core.database import SessionLocal, engine, get_db
 from app.core.logging import configure_logging
+from app.core.modules import module_registry
 from app.models import Base
+from app.modules import register_all_modules
+from app.modules.catalog.service import get_media_root
 from app.seed import seed_roles_and_admin
-from app.services.media_service import get_media_root
 
 logger = configure_logging("DEBUG" if settings.DEBUG else "INFO")
+manifests = register_all_modules()
 
 
 @asynccontextmanager
@@ -63,10 +42,19 @@ async def lifespan(_: FastAPI):
 
 is_prod = settings.ENVIRONMENT.lower() == "production" and not settings.DEBUG
 
+openapi_tags = [
+    {"name": "Système", "description": "Sonde de santé et disponibilité de la base de données."},
+    *module_registry.get_openapi_tags(),
+]
+
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.3.0",
-    description="API REST de gestion et de vente pour atelier de pâtisserie",
+    version="1.0.0",
+    description=(
+        "Moteur backend modulaire de gestion et de vente pour atelier de pâtisserie. "
+        "Chaque module métier peut être activé ou désactivé selon les besoins de l'atelier."
+    ),
+    openapi_tags=openapi_tags,
     docs_url=None if is_prod else "/docs",
     redoc_url=None if is_prod else "/redoc",
     lifespan=lifespan,
@@ -83,7 +71,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers_and_access_log(request: Request, call_next):
-    """Ajoute les en-têtes de sécurité HTTP et journalise chaque requête en JSON."""
+    """Ajoute les en-têtes de sécurité HTTP, le cache média et journalise chaque requête en JSON."""
     request_id = request.headers.get("X-Request-ID") or secrets.token_hex(8)
     request.state.request_id = request_id
     start = time.perf_counter()
@@ -156,25 +144,6 @@ def health_check(db: Session = Depends(get_db)):
     return {"status": "ok", "database": "connected", "environment": settings.ENVIRONMENT}
 
 
-app.include_router(auth.router)
-app.include_router(users.router)
-app.include_router(customers.router)
-app.include_router(catalog.router)
-app.include_router(recipes.router)
-app.include_router(orders.router)
-app.include_router(payments.router)
-app.include_router(promotions.router)
-app.include_router(inventory.router)
-app.include_router(deliveries.router)
-app.include_router(expenses.router)
-app.include_router(analytics.router)
-app.include_router(assistant.router)
-app.include_router(notifications.router)
-app.include_router(audit.router)
-app.include_router(media.router)
-app.include_router(procurement.router)
-app.include_router(engagement.router)
-app.include_router(referrals.router)
-app.include_router(shop_settings_router.router)
-app.include_router(tracking.router)
-app.include_router(whatsapp.router)
+for _manifest in manifests:
+    for _router in _manifest.routers:
+        app.include_router(_router)

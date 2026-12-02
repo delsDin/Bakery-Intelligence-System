@@ -19,7 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.core.config import settings
 from app.core.rate_limit import assistant_rate_limiter
 from app.models import AssistantPendingAction, AssistantSession, Customer, PendingActionStatus
-from app.services import assistant_actions_service, whatsapp_service
+from app.modules.assistants_whatsapp import actions_service as assistant_actions_service, whatsapp_service
 
 
 def _login_staff(client, email: str, password: str) -> dict[str, str]:

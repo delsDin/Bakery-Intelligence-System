@@ -13,6 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.permissions import permission_registry
 from app.core.security import decode_access_token
 from app.models import Customer, User
 
@@ -105,6 +106,20 @@ def require_roles(*allowed_roles: str) -> Callable[[User], User]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permissions insuffisantes pour cette opération",
+        )
+
+    return checker
+
+
+def require_permission(permission_code: str) -> Callable[[User], User]:
+    """Vérifie que l'utilisateur personnel détient une permission granulaire de module."""
+
+    def checker(current_user: User = Depends(get_current_staff)) -> User:
+        if permission_registry.has_permission(current_user.role_codes, permission_code):
+            return current_user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission manquante pour cette opération : {permission_code}",
         )
 
     return checker
