@@ -77,7 +77,7 @@
 ## 7. Bilan actualisé des 5 points métier spécifiques
 
 ### Point 1 : Production (planning de fabrication, affectation et avancement)
-* **Statut : Non couvert (extension métier P2)**. Seul le besoin global en matières premières (`GET /api/recipes/production-needs`) et le statut global de commande existent. La mise en place d'un planning de fournées, de tâches affectées aux pâtissiers, d'étapes d'avancement et de capacités par créneau nécessite une fiche de besoin métier préalable selon `TEMPLATE_BESOIN_METIER.md`.
+* **Statut : Résolu et testé**. Le planning de fabrication atelier (`planning_models.py`, `planning_service.py`, `planning_router.py`, migration `f3b9c2d41a87`, fiche `documentation/modules/production_planning.md`) couvre désormais les capacités journalières (`max_units`, `max_batches`), les fournées par date et créneau, l'affectation validée aux opérateurs `production`/`admin`, le suivi étape par étape avec auto-démarrage et taux d'avancement, la clôture avec quantités produites et pertes, la génération idempotente depuis les commandes actives et la synthèse journalière de charge par opérateur. Validé par `tests/test_production_planning.py`.
 
 ### Point 2 : Paiements (intégration directe Mobile Money)
 * **Statut : Résolu et testé**. L'adaptateur Mobile Money (`provider_service.py`, migration `d7a3f5c82e14`) supporte désormais l'initiation idempotente (`POST /api/payments/mobile-money/initiate` pour client connecté, invité ou staff), la consultation d'état (`GET /api/payments/mobile-money/status`) et la réconciliation atomique par webhook signé HMAC SHA-256 (`POST /api/payments/mobile-money/webhook`, fail closed) avec recalcul du solde et notification client. Validé par `tests/test_mobile_money_provider.py`.
@@ -101,5 +101,5 @@
 ### Extensions métier structurantes (chacune précédée de sa fiche `TEMPLATE_BESOIN_METIER.md`)
 4. [x] Dispatcher réel de notifications multi-canaux (Email SMTP/API, SMS, WhatsApp) branché sur les événements métier clés (Point 4, fiche `documentation/modules/notifications_dispatcher.md`).
 5. [x] Adaptateur de paiement Mobile Money opérateur/agrégateur avec webhook signé et idempotence (Point 2, fiche `documentation/modules/mobile_money_provider.md`).
-6. Planning de fabrication atelier : fournées, affectation tâches, suivi d'avancement et capacité journalière (Point 1).
+6. [x] Planning de fabrication atelier : fournées, affectation tâches, suivi d'avancement et capacité journalière (Point 1, fiche `documentation/modules/production_planning.md`).
 7. Mesure prévue vs réalisée sur `sales_forecasts` et prise en compte des jours de fermeture / promotions dans les prévisions (`DS-R1`, `DS-R2`).

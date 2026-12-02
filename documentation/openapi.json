@@ -4333,6 +4333,700 @@
         }
       }
     },
+    "/api/production/capacities": {
+      "get": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "List Daily Capacities",
+        "description": "Liste les capacités journalières configurées pour l'atelier.",
+        "operationId": "list_daily_capacities_api_production_capacities_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "start_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date"
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductionDailyCapacityOut"
+                  },
+                  "title": "Response List Daily Capacities Api Production Capacities Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/production/capacities/{production_date}": {
+      "put": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Set Daily Capacity",
+        "description": "Crée ou met à jour la capacité journalière de l'atelier pour une date.",
+        "operationId": "set_daily_capacity_api_production_capacities__production_date__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "production_date",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Production Date"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionDailyCapacityUpsert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionDailyCapacityOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/production/planning/daily-summary": {
+      "get": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Get Daily Planning Summary",
+        "description": "Retourne la synthèse de charge, capacité restante et répartition par opérateur.",
+        "operationId": "get_daily_planning_summary_api_production_planning_daily_summary_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "production_date",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "Date de production au format YYYY-MM-DD",
+              "title": "Production Date"
+            },
+            "description": "Date de production au format YYYY-MM-DD"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionDailySummaryOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/production/planning/generate-from-orders": {
+      "post": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Generate Planning From Orders",
+        "description": "Génère automatiquement les fournées manquantes à partir des commandes actives.",
+        "operationId": "generate_planning_from_orders_api_production_planning_generate_from_orders_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateBatchesFromOrdersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateBatchesFromOrdersOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/production/batches": {
+      "get": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "List Production Batches",
+        "description": "Liste les fournées atelier avec filtres multi-critères et pagination.",
+        "operationId": "list_production_batches_api_production_batches_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "production_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Production Date"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ProductionBatchStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ProductionSlot"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Slot"
+            }
+          },
+          {
+            "name": "assigned_user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Assigned User Id"
+            }
+          },
+          {
+            "name": "product_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductionBatchOut"
+                  },
+                  "title": "Response List Production Batches Api Production Batches Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Create Batch",
+        "description": "Crée une nouvelle fournée planifiée dans l'atelier.",
+        "operationId": "create_batch_api_production_batches_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionBatchCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionBatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/production/batches/{batch_id}": {
+      "get": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Get Batch Detail",
+        "description": "Retourne le détail complet d'une fournée et de ses étapes.",
+        "operationId": "get_batch_detail_api_production_batches__batch_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionBatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Patch Batch",
+        "description": "Met à jour les paramètres d'une fournée non terminée.",
+        "operationId": "patch_batch_api_production_batches__batch_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionBatchUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionBatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/production/batches/{batch_id}/status": {
+      "post": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Update Batch Status",
+        "description": "Fait évoluer le statut d'une fournée (démarrage, clôture ou annulation).",
+        "operationId": "update_batch_status_api_production_batches__batch_id__status_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionBatchStatusUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionBatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/production/batches/{batch_id}/steps/{step_id}": {
+      "patch": {
+        "tags": [
+          "Planning de Production"
+        ],
+        "summary": "Patch Batch Step",
+        "description": "Met à jour l'avancement ou l'affectation d'une étape de fabrication.",
+        "operationId": "patch_batch_step_api_production_batches__batch_id__steps__step_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          },
+          {
+            "name": "step_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Step Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionStepUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionBatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/suppliers": {
       "get": {
         "tags": [
@@ -10216,6 +10910,87 @@
         "title": "GalleryItemOut",
         "description": "Schéma d'un élément de la galerie publique."
       },
+      "GenerateBatchesFromOrdersOut": {
+        "properties": {
+          "production_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Production Date"
+          },
+          "created_count": {
+            "type": "integer",
+            "title": "Created Count"
+          },
+          "skipped_products_count": {
+            "type": "integer",
+            "title": "Skipped Products Count"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionBatchOut"
+            },
+            "type": "array",
+            "title": "Batches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "production_date",
+          "created_count",
+          "skipped_products_count",
+          "warnings",
+          "batches"
+        ],
+        "title": "GenerateBatchesFromOrdersOut",
+        "description": "Résultat de la génération automatique des fournées."
+      },
+      "GenerateBatchesFromOrdersRequest": {
+        "properties": {
+          "production_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Production Date"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/ProductionSlot",
+            "default": "matin"
+          },
+          "include_unscheduled_orders": {
+            "type": "boolean",
+            "title": "Include Unscheduled Orders",
+            "default": true
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "force_over_capacity": {
+            "type": "boolean",
+            "title": "Force Over Capacity",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "production_date"
+        ],
+        "title": "GenerateBatchesFromOrdersRequest",
+        "description": "Paramètres de génération automatique des fournées depuis les commandes."
+      },
       "GuestOrderCreate": {
         "properties": {
           "guest_first_name": {
@@ -12718,6 +13493,625 @@
         "type": "object",
         "title": "ProductUpdate"
       },
+      "ProductionBatchCreate": {
+        "properties": {
+          "production_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Production Date"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/ProductionSlot",
+            "default": "matin"
+          },
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "planned_quantity": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Planned Quantity"
+          },
+          "priority": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Priority",
+            "default": 3
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProductionStepInput"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "force_over_capacity": {
+            "type": "boolean",
+            "title": "Force Over Capacity",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "production_date",
+          "product_id",
+          "planned_quantity"
+        ],
+        "title": "ProductionBatchCreate",
+        "description": "Création d'une fournée planifiée dans l'atelier."
+      },
+      "ProductionBatchOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "batch_code": {
+            "type": "string",
+            "title": "Batch Code"
+          },
+          "production_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Production Date"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/ProductionSlot"
+          },
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "assigned_user_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Name"
+          },
+          "planned_quantity": {
+            "type": "integer",
+            "title": "Planned Quantity"
+          },
+          "produced_quantity": {
+            "type": "integer",
+            "title": "Produced Quantity"
+          },
+          "waste_quantity": {
+            "type": "integer",
+            "title": "Waste Quantity"
+          },
+          "priority": {
+            "type": "integer",
+            "title": "Priority"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductionBatchStatus"
+          },
+          "progress_percent": {
+            "type": "number",
+            "title": "Progress Percent"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionStepOut"
+            },
+            "type": "array",
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "batch_code",
+          "production_date",
+          "slot",
+          "product_id",
+          "product_name",
+          "order_id",
+          "assigned_user_id",
+          "assigned_user_name",
+          "planned_quantity",
+          "produced_quantity",
+          "waste_quantity",
+          "priority",
+          "status",
+          "progress_percent",
+          "started_at",
+          "completed_at",
+          "notes",
+          "created_at",
+          "updated_at",
+          "steps"
+        ],
+        "title": "ProductionBatchOut",
+        "description": "Vue complète d'une fournée avec étapes et progression."
+      },
+      "ProductionBatchStatus": {
+        "type": "string",
+        "enum": [
+          "planifiee",
+          "en_cours",
+          "terminee",
+          "annulee"
+        ],
+        "title": "ProductionBatchStatus",
+        "description": "Cycle de vie d'une fournée de fabrication atelier."
+      },
+      "ProductionBatchStatusUpdate": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ProductionBatchStatus"
+          },
+          "produced_quantity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Produced Quantity"
+          },
+          "waste_quantity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waste Quantity"
+          },
+          "auto_complete_steps": {
+            "type": "boolean",
+            "title": "Auto Complete Steps",
+            "default": false
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ProductionBatchStatusUpdate",
+        "description": "Transition de statut d'une fournée atelier."
+      },
+      "ProductionBatchUpdate": {
+        "properties": {
+          "production_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production Date"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductionSlot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "planned_quantity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned Quantity"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "force_over_capacity": {
+            "type": "boolean",
+            "title": "Force Over Capacity",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ProductionBatchUpdate",
+        "description": "Modification des paramètres d'une fournée non terminée."
+      },
+      "ProductionDailyCapacityOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "production_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Production Date"
+          },
+          "max_units": {
+            "type": "integer",
+            "title": "Max Units"
+          },
+          "max_batches": {
+            "type": "integer",
+            "title": "Max Batches"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "production_date",
+          "max_units",
+          "max_batches",
+          "notes",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ProductionDailyCapacityOut",
+        "description": "Représentation d'une capacité journalière configurée."
+      },
+      "ProductionDailyCapacityUpsert": {
+        "properties": {
+          "max_units": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Units"
+          },
+          "max_batches": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Batches",
+            "default": 20
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_units"
+        ],
+        "title": "ProductionDailyCapacityUpsert",
+        "description": "Données de création ou mise à jour de capacité journalière atelier."
+      },
+      "ProductionDailySummaryOut": {
+        "properties": {
+          "production_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Production Date"
+          },
+          "has_capacity_limit": {
+            "type": "boolean",
+            "title": "Has Capacity Limit"
+          },
+          "max_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Units"
+          },
+          "max_batches": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Batches"
+          },
+          "total_batches": {
+            "type": "integer",
+            "title": "Total Batches"
+          },
+          "planned_batches": {
+            "type": "integer",
+            "title": "Planned Batches"
+          },
+          "in_progress_batches": {
+            "type": "integer",
+            "title": "In Progress Batches"
+          },
+          "completed_batches": {
+            "type": "integer",
+            "title": "Completed Batches"
+          },
+          "cancelled_batches": {
+            "type": "integer",
+            "title": "Cancelled Batches"
+          },
+          "planned_units": {
+            "type": "integer",
+            "title": "Planned Units"
+          },
+          "produced_units": {
+            "type": "integer",
+            "title": "Produced Units"
+          },
+          "waste_units": {
+            "type": "integer",
+            "title": "Waste Units"
+          },
+          "remaining_units_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Units Capacity"
+          },
+          "remaining_batches_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Batches Capacity"
+          },
+          "utilization_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilization Percent"
+          },
+          "over_capacity": {
+            "type": "boolean",
+            "title": "Over Capacity"
+          },
+          "operator_workloads": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionOperatorWorkloadOut"
+            },
+            "type": "array",
+            "title": "Operator Workloads"
+          }
+        },
+        "type": "object",
+        "required": [
+          "production_date",
+          "has_capacity_limit",
+          "max_units",
+          "max_batches",
+          "total_batches",
+          "planned_batches",
+          "in_progress_batches",
+          "completed_batches",
+          "cancelled_batches",
+          "planned_units",
+          "produced_units",
+          "waste_units",
+          "remaining_units_capacity",
+          "remaining_batches_capacity",
+          "utilization_percent",
+          "over_capacity",
+          "operator_workloads"
+        ],
+        "title": "ProductionDailySummaryOut",
+        "description": "Synthèse journalière de charge, capacité et avancement atelier."
+      },
       "ProductionNeedItemOut": {
         "properties": {
           "ingredient_id": {
@@ -12761,6 +14155,283 @@
         ],
         "title": "ProductionNeedItemOut",
         "description": "Besoin agrégé d'un ingrédient pour les commandes en cours."
+      },
+      "ProductionOperatorWorkloadOut": {
+        "properties": {
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "operator_name": {
+            "type": "string",
+            "title": "Operator Name"
+          },
+          "batch_count": {
+            "type": "integer",
+            "title": "Batch Count"
+          },
+          "planned_units": {
+            "type": "integer",
+            "title": "Planned Units"
+          },
+          "produced_units": {
+            "type": "integer",
+            "title": "Produced Units"
+          },
+          "completed_batches": {
+            "type": "integer",
+            "title": "Completed Batches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assigned_user_id",
+          "operator_name",
+          "batch_count",
+          "planned_units",
+          "produced_units",
+          "completed_batches"
+        ],
+        "title": "ProductionOperatorWorkloadOut",
+        "description": "Charge de production agrégée pour un opérateur sur une journée."
+      },
+      "ProductionSlot": {
+        "type": "string",
+        "enum": [
+          "matin",
+          "apres_midi",
+          "soir"
+        ],
+        "title": "ProductionSlot",
+        "description": "Créneau journalier de fabrication en atelier."
+      },
+      "ProductionStepInput": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 150,
+            "minLength": 2,
+            "title": "Title"
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "estimated_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Minutes"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "ProductionStepInput",
+        "description": "Définition d'une étape lors de la création d'une fournée."
+      },
+      "ProductionStepOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "batch_id": {
+            "type": "integer",
+            "title": "Batch Id"
+          },
+          "step_order": {
+            "type": "integer",
+            "title": "Step Order"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "assigned_user_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Name"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductionStepStatus"
+          },
+          "estimated_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Minutes"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "batch_id",
+          "step_order",
+          "title",
+          "assigned_user_id",
+          "assigned_user_name",
+          "status",
+          "estimated_minutes",
+          "started_at",
+          "completed_at",
+          "notes"
+        ],
+        "title": "ProductionStepOut",
+        "description": "Détail d'une étape de fabrication."
+      },
+      "ProductionStepStatus": {
+        "type": "string",
+        "enum": [
+          "a_faire",
+          "en_cours",
+          "terminee",
+          "ignoree"
+        ],
+        "title": "ProductionStepStatus",
+        "description": "État d'avancement d'une étape de fabrication."
+      },
+      "ProductionStepUpdate": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductionStepStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assigned_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned User Id"
+          },
+          "estimated_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Minutes"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "title": "ProductionStepUpdate",
+        "description": "Mise à jour de l'avancement ou de l'affectation d'une étape."
       },
       "PromotionCampaignEvalOut": {
         "properties": {
@@ -15742,6 +17413,10 @@
     {
       "name": "Stocks",
       "description": "Alertes de seuil bas et mouvements transactionnels de stock."
+    },
+    {
+      "name": "Planning de Production",
+      "description": "Fournées atelier, affectation aux opérateurs, suivi étape par étape et capacité journalière."
     },
     {
       "name": "Fournisseurs et Achats",

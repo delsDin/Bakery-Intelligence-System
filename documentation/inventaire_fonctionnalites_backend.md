@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend (regroupé par module)
 
 **Application :** Bakery Intelligence System API (moteur modulaire FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 140 opérations REST réparties sur 119 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 12 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 73 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 150 opérations REST réparties sur 127 chemins, 1 endpoint WebSocket temps réel, 40 tables relationnelles, 13 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 76 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## Partie 1. Modules socles obligatoires (`required=True`)
 
@@ -118,7 +118,7 @@
   * `PATCH /api/promotions/{promotion_id}` : modification, ciblage ou désactivation d'une promotion.
   * `GET /api/promotions/{promotion_id}/stats` : statistiques d'une campagne (commandes, ventes, remises accordées, marge brute estimée).
 
-### 7. Module `production_inventory` : Recettes, Coûts de Production et Stocks
+### 7. Module `production_inventory` : Recettes, Coûts de Production, Planning et Stocks
 
 * **Dépendances** : `catalog`.
 * **Recettes et ingrédients (`/api/recipes`)** :
@@ -133,6 +133,17 @@
   * `GET /api/inventory/alerts` : liste des ingrédients dont le stock courant est inférieur ou égal au seuil d'alerte.
   * `GET /api/inventory/movements` : historique paginé des mouvements de stock filtrable par ingrédient.
   * `POST /api/inventory/movements` : enregistrement d'une entrée, sortie, ajustement ou perte (`WASTE`) avec verrouillage transactionnel `with_for_update()`, contrôle de stock suffisant et journalisation d'audit.
+* **Planning de fabrication atelier (`/api/production`)** :
+  * `GET /api/production/capacities` : liste paginée des capacités journalières configurées (`max_units`, `max_batches`).
+  * `PUT /api/production/capacities/{production_date}` : création ou mise à jour de la capacité atelier d'une journée.
+  * `GET /api/production/planning/daily-summary` : synthèse journalière de charge, capacité restante, taux d'utilisation et répartition par opérateur.
+  * `POST /api/production/planning/generate-from-orders` : génération idempotente des fournées manquantes à partir des commandes confirmées ou en préparation.
+  * `GET /api/production/batches` : liste paginée et filtrable des fournées atelier.
+  * `POST /api/production/batches` : création d'une fournée avec contrôle de capacité, validation d'opérateur et étapes par défaut ou personnalisées.
+  * `GET /api/production/batches/{batch_id}` : détail d'une fournée, étapes ordonnées et taux d'avancement.
+  * `PATCH /api/production/batches/{batch_id}` : modification de date, créneau, priorité, affectation ou quantité d'une fournée active.
+  * `POST /api/production/batches/{batch_id}/status` : transition de statut (`en_cours`, `terminee` avec quantités produites et pertes, `annulee`).
+  * `PATCH /api/production/batches/{batch_id}/steps/{step_id}` : avancement ou réaffectation d'une étape de fabrication avec auto-démarrage de la fournée.
 
 ### 8. Module `procurement_finance` : Fournisseurs, Achats CUMP et Dépenses
 
