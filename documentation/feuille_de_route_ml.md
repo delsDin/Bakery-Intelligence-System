@@ -23,6 +23,7 @@ Ces six évolutions ont été intégrées, migrées (`0a4fecde7f9d_ml_enhancemen
 * [x] **4. Backtesting léger (`MAE`, `MAPE`) et historisation des prévisions** : métriques persistées dans `sales_forecasts` sans écrasement des exécutions précédentes et consultables via `GET /api/analytics/forecasts/history`.
 * [x] **5. Marge de sécurité et taux de perte (`WASTE`)** : taux de perte historique calculé depuis `stock_movements` et marge de sécurité paramétrable (`safety_margin_pct`, défaut 10 %) sur `GET /api/analytics/forecasts/ingredients`.
 * [x] **6. Détection de migration RFM (alerte attrition / *churn*)** : suivi de `previous_segment_label`, indicateurs `segment_changed` et `churn_alert`, et filtre `?churn_only=true` sur `GET /api/analytics/segments`.
+* [x] **7. Deux assistants intelligents distincts (client et personnel)** : `POST /api/assistant/customer` (catalogue, promotions, livraison, recommandations, commandes et fidélité personnelles si connecté, sans aucune fuite interne) et `POST /api/assistant/staff` (cloisonnement strict par rôle RBAC sur stocks, production, finances, RFM, promotions et prévisions, avec journalisation dans `audit_logs`).
 
 ## 3. Améliorations à reporter après collecte de données réelles (3 à 12 mois)
 

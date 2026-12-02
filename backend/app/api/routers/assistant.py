@@ -1,0 +1,100 @@
+"""Routeur REST exposant les deux assistants intelligents (client et personnel).
+
+Fournit deux points d'entrée distincts :
+1. POST /api/assistant/customer : accessible aux visiteurs publics et aux
+   clients authentifiés (avec personnalisation sur leurs propres données).
+2. POST /api/assistant/staff : strictement réservé au personnel authentifié,
+   avec filtrage automatique des données selon les rôles RBAC du compte.
+"""
+
+from typing import Any
+
+import jwt
+from fastapi import APIRouter, Depends
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.deps import bearer_scheme, get_current_staff
+from app.core.database import get_db
+from app.core.security import decode_access_token
+from app.models import AuditLog, Customer, User
+from app.services import assistant_service
+
+router = APIRouter(prefix="/api/assistant", tags=["Assistants intelligents"])
+
+
+class AssistantQuestionRequest(BaseModel):
+    """Question envoyée à l'un des assistants intelligents."""
+
+    question: str = Field(min_length=2, max_length=500)
+
+
+class AssistantAnswerOut(BaseModel):
+    """Réponse structurée retournée par un assistant intelligent."""
+
+    assistant: str
+    intent: str
+    answer: str
+    data: dict[str, Any] = {}
+    suggestions: list[str] = []
+
+
+def _get_optional_customer(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> Customer | None:
+    """Résout le client authentifié si un jeton client valide est présent, sinon None."""
+    if credentials is None:
+        return None
+    try:
+        payload = decode_access_token(credentials.credentials, expected_type="access")
+    except jwt.PyJWTError:
+        return None
+    if payload.get("account_type") != "customer":
+        return None
+    customer = db.get(Customer, int(payload["sub"]))
+    if customer is None or not customer.is_active or payload.get("tv") != customer.token_version:
+        return None
+    return customer
+
+
+@router.post("/customer", response_model=AssistantAnswerOut)
+def ask_customer_assistant(
+    payload: AssistantQuestionRequest,
+    db: Session = Depends(get_db),
+    customer: Customer | None = Depends(_get_optional_customer),
+):
+    """Interroge l'assistant destiné aux visiteurs et aux clients de la boutique."""
+    result = assistant_service.answer_customer_question(
+        db=db,
+        question=payload.question,
+        customer=customer,
+    )
+    return AssistantAnswerOut(**result)
+
+
+@router.post("/staff", response_model=AssistantAnswerOut)
+def ask_staff_assistant(
+    payload: AssistantQuestionRequest,
+    db: Session = Depends(get_db),
+    staff: User = Depends(get_current_staff),
+):
+    """Interroge l'assistant interne destiné au personnel de l'atelier."""
+    result = assistant_service.answer_staff_question(
+        db=db,
+        question=payload.question,
+        staff=staff,
+    )
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="ask_staff_assistant",
+            entity_type="assistant",
+            entity_id=str(result["intent"]),
+            details=payload.question[:200],
+        )
+    )
+    db.commit()
+    return AssistantAnswerOut(**result)
+

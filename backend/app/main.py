@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routers import (
     analytics,
+    assistant,
     audit,
     auth,
     catalog,
@@ -161,6 +162,7 @@ app.include_router(inventory.router)
 app.include_router(deliveries.router)
 app.include_router(expenses.router)
 app.include_router(analytics.router)
+app.include_router(assistant.router)
 app.include_router(notifications.router)
 app.include_router(audit.router)
 app.include_router(media.router)
