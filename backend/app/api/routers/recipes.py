@@ -57,7 +57,14 @@ def update_ingredient(
     ingredient = db.get(Ingredient, ingredient_id)
     if ingredient is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingrédient introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        existing_ingredient = db.scalar(
+            select(Ingredient).where(Ingredient.name == data["name"], Ingredient.id != ingredient.id)
+        )
+        if existing_ingredient is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cet ingrédient existe déjà")
+    for field, value in data.items():
         setattr(ingredient, field, value)
     db.commit()
     db.refresh(ingredient)

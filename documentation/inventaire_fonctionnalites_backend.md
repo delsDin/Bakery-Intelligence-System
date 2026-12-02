@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend
 
 **Application :** Bakery Intelligence System API (FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 118 opérations REST réparties sur 98 chemins, 1 endpoint WebSocket temps réel, 36 tables relationnelles, 8 migrations Alembic, 2 assistants intelligents actionnables, automatisation WhatsApp Cloud API, 5 modules Data Science/ML et 30 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 119 opérations REST réparties sur 99 chemins, 1 endpoint WebSocket temps réel, 36 tables relationnelles, 8 migrations Alembic, 2 assistants intelligents actionnables, automatisation WhatsApp Cloud API, 5 modules Data Science/ML et 50 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## 1. Authentification, sessions et sécurité (`/api/auth`)
 
@@ -51,11 +51,12 @@
 
 ## 5. Médias, compression WebP et galerie (`/api/media`, `/media/*`)
 
-* `POST /api/media/upload` : téléversement administrateur dans un dossier autorisé (`products`, `gallery`, `promotions`) avec validation MIME, limite de taille (5 Mo), décodage réel Pillow, correction d'orientation EXIF, redimensionnement proportionnel (max 1600 px), conversion WebP et journal d'audit.
+* `POST /api/media/upload` : téléversement administrateur dans un dossier autorisé (`products`, `gallery`, `promotions`, `proofs`) avec validation MIME, limite de taille (5 Mo), décodage réel Pillow, correction d'orientation EXIF, redimensionnement proportionnel (max 1600 px), conversion WebP et journal d'audit.
+* `POST /api/media/delivery-proof` : téléversement par un `livreur` ou `admin` d'une photo preuve de livraison (compressée en WebP dans `proofs`) avec journal d'audit.
 * `POST /api/media/products/{product_id}/image` : téléversement de la photo d'un produit, mise à jour automatique de `product.image_url` et suppression automatique de l'ancienne image WebP locale.
 * `GET /api/media/gallery` : consultation publique des photos de réalisations de l'atelier.
 * `DELETE /api/media/{folder}/{filename}` : suppression sécurisée d'un média avec validation stricte du nom de fichier et journal d'audit.
-* `GET /media/*` : service statique direct des images WebP compressées.
+* `GET /media/*` : service statique direct des images WebP compressées avec en-tête `Cache-Control: public, max-age=31536000, immutable`.
 
 ## 6. Recettes, ingrédients et production (`/api/recipes`)
 

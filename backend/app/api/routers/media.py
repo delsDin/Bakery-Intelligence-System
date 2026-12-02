@@ -60,6 +60,27 @@ async def upload_image(
     return MediaUploadOut(**result)
 
 
+@router.post("/delivery-proof", response_model=MediaUploadOut, status_code=status.HTTP_201_CREATED)
+async def upload_delivery_proof(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_roles("livreur", "admin")),
+):
+    """Téléverse une photo preuve de livraison (compressée en WebP) dans le dossier proofs."""
+    result = await media_service.process_and_save_image(file=file, folder="proofs")
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="upload_delivery_proof",
+            entity_type="media",
+            entity_id=str(result["filename"]),
+            details=f"folder=proofs, size={result['size_bytes']}",
+        )
+    )
+    db.commit()
+    return MediaUploadOut(**result)
+
+
 @router.post(
     "/products/{product_id}/image",
     response_model=MediaUploadOut,

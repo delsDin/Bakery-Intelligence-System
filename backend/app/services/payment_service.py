@@ -101,6 +101,12 @@ def update_payment_status(
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande associée introuvable")
 
+    if order.status in (OrderStatus.CANCELLED, OrderStatus.REFUSED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de modifier un paiement sur une commande annulée ou refusée",
+        )
+
     if new_status == PaymentStatus.CONFIRMED and payment.status != PaymentStatus.CONFIRMED:
         if payment.amount > order.balance_due:
             raise HTTPException(

@@ -1,5 +1,7 @@
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.security import validate_safe_image_url
 
 
 class CategoryCreate(BaseModel):
@@ -47,6 +49,11 @@ class ProductCreate(BaseModel):
     is_available: bool = True
     options: list[ProductOptionCreate] = []
 
+    @field_validator("image_url")
+    @classmethod
+    def check_image_url(cls, value: str | None) -> str | None:
+        return validate_safe_image_url(value)
+
 
 class ProductUpdate(BaseModel):
     category_id: int | None = None
@@ -61,6 +68,11 @@ class ProductUpdate(BaseModel):
     is_new: bool | None = None
     is_available: bool | None = None
     is_active: bool | None = None
+
+    @field_validator("image_url")
+    @classmethod
+    def check_image_url(cls, value: str | None) -> str | None:
+        return validate_safe_image_url(value)
 
 
 class ProductOut(BaseModel):

@@ -142,7 +142,14 @@ def update_supplier(
     supplier = db.get(Supplier, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fournisseur introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        existing_supplier = db.scalar(
+            select(Supplier).where(Supplier.name == data["name"], Supplier.id != supplier.id)
+        )
+        if existing_supplier is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce fournisseur existe déjà")
+    for field, value in data.items():
         setattr(supplier, field, value)
     db.commit()
     db.refresh(supplier)

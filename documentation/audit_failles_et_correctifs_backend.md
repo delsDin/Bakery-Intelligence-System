@@ -1,6 +1,6 @@
 # Registre des failles de sécurité et améliorations du Backend
 
-**Objet :** Recensement détaillé des 12 failles de sécurité, risques production et améliorations fonctionnelles identifiés lors de l'audit complet du backend, avec suivi de correction et de test dédié pour chaque point.
+**Objet :** Recensement détaillé des 20 failles de sécurité, risques production et améliorations fonctionnelles identifiés lors des deux passes d'audit complet du backend, avec suivi de correction et de test dédié pour chaque point.
 
 ## 1. Failles critiques
 
@@ -22,4 +22,15 @@
 * [x] **F10 : Validation du prix strictement positif dans l'assistant personnel** : rejet explicite d'un prix nul ou négatif (`<= 0`) lors d'une demande de modification de prix produit via l'assistant. Validé par `test_f10_staff_assistant_rejects_zero_or_negative_product_price`.
 * [x] **F11 : Condition de paiement intégral avant récompense de parrainage** : vérification que `order.balance_due == 0` avant de créditer ou récompenser le parrain à la finalisation de la commande du filleul. Validé par `test_f11_referral_reward_not_granted_on_unpaid_completed_order`.
 * [x] **F12 : Purge des sessions/actions expirées et pagination complète** : fonction de purge automatique des lignes expirées dans `assistant_sessions` et `assistant_pending_actions` (appelée par le script batch périodique), et ajout de la pagination (`skip`, `limit`) sur `GET /api/promotions`, `GET /api/recipes/ingredients` et `GET /api/deliveries/zones`. Validé par `test_f12_expired_assistant_records_purged_and_lists_paginated`.
+
+## 4. Durcissement production et robustesse HTTP (seconde passe)
+
+* [x] **P01 : Initialisation production des rôles et du compte administrateur** : ajout d'un point d'entrée CLI `python -m app.seed` idempotent et intégration automatique dans `deployment/docker-compose.prod.yml` après `alembic upgrade head`. Validé par `test_p01_seed_idempotence_and_prod_compose`.
+* [x] **P02 : Protection contre l'auto verrouillage administrateur** : `PATCH /api/users/{user_id}` interdit désormais à l'administrateur connecté de se désactiver (`is_active=false`) ou de retirer son propre rôle `admin` (`400 Bad Request`). Validé par `test_p02_admin_cannot_self_lockout`.
+* [x] **P03 : Validation stricte des URL d'images contre les schémas dangereux** : validation Pydantic (`validate_safe_image_url`) sur produits, promotions et preuves de livraison rejetant `javascript:`, `data:` et traversées de chemin (`422`), n'acceptant que `/media/...` et `https://` (plus `http://` hors production). Validé par `test_p03_reject_unsafe_image_urls_and_accept_safe_ones`.
+* [x] **P04 : Exécution du conteneur backend sous utilisateur non root** : création de `appuser` dans `backend/Dockerfile`, attribution des droits sur `/app` et `/app/media`, puis bascule vers `USER appuser` avant `CMD`. Validé par `test_p04_container_runs_as_non_root_user`.
+* [x] **P05 : Réponse 409 Conflict sur doublons lors des mises à jour PATCH** : contrôle préalable d'unicité sur les endpoints `PATCH` de zones de livraison, livreurs (téléphone et `user_id` + contrôle 404), fournisseurs, ingrédients et e-mails clients (`/me` et `/{customer_id}`). Validé par `test_p05_patch_duplicate_conflicts_return_409`.
+* [x] **P06 : Endpoint dédié de téléversement de preuve photo pour les livreurs** : ajout du dossier autorisé `proofs` et de `POST /api/media/delivery-proof` accessible aux rôles `livreur` et `admin` (avec journalisation d'audit), sans ouvrir `POST /api/media/upload` aux livreurs. Validé par `test_p06_courier_can_upload_delivery_proof_only`.
+* [x] **P07 : Blocage des modifications de paiement sur commande annulée ou refusée** : `PATCH /api/payments/{payment_id}` refuse (`400 Bad Request`) toute transition de statut si la commande associée est `annulee` ou `refusee`. Validé par `test_p07_cannot_update_payment_on_cancelled_order`.
+* [x] **P08 : Mise en cache immuable des médias WebP** : le middleware HTTP ajoute `Cache-Control: public, max-age=31536000, immutable` sur les réponses `200` servies sous `/media/`. Validé par `test_p08_media_responses_have_immutable_cache_control`.
 

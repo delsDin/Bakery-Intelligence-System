@@ -17,7 +17,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from app.core.config import settings
 
 ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
-ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions"})
+ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions", "proofs"})
 SAFE_FILENAME_PATTERN = re.compile(r"^[a-f0-9]{24}\.webp$")
 
 

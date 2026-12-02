@@ -8,6 +8,7 @@ rafraîchissement et de réinitialisation de mot de passe liés à token_version
 from datetime import datetime, timedelta, timezone
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import bcrypt
 import jwt
@@ -15,6 +16,34 @@ import jwt
 from app.core.config import settings
 
 _PHONE_STRIP_RE = re.compile(r"[\s().-]+")
+
+
+def validate_safe_image_url(url: str | None) -> str | None:
+    """Valide qu'une URL d'image utilise un schéma sûr (/media/... ou HTTPS).
+
+    En dehors de la production, le schéma HTTP est également accepté pour les
+    environnements locaux et de test. Les schémas dangereux (javascript:, data:,
+    file:, etc.) ainsi que les séquences de traversée de répertoire sont rejetés.
+    """
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+
+    media_prefix = settings.MEDIA_URL_PREFIX.rstrip("/") + "/"
+    if cleaned.startswith(media_prefix):
+        if ".." in cleaned or "\\" in cleaned:
+            raise ValueError("Chemin média invalide")
+        return cleaned
+
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    allowed_schemes = {"https"} if settings.ENVIRONMENT.lower() == "production" else {"https", "http"}
+    if scheme in allowed_schemes and parsed.netloc:
+        return cleaned
+
+    raise ValueError("URL d'image invalide : seuls les chemins /media/... et les URL HTTPS sont autorisés")
 
 
 def normalize_phone(raw_phone: str) -> str:

@@ -34,6 +34,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-bakery}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requis}@db:5432/${POSTGRES_DB:-bakery_db}
     command: >
       sh -c "alembic upgrade head &&
+             python -m app.seed &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips='*'"
     volumes:
       - media_data_prod:/app/media

@@ -68,7 +68,14 @@ def update_my_profile(
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "email" in data and data["email"] is not None:
+        existing_email = db.scalar(
+            select(Customer).where(Customer.email == data["email"], Customer.id != customer.id)
+        )
+        if existing_email is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette adresse e-mail est déjà utilisée")
+    for field, value in data.items():
         setattr(customer, field, value)
     db.commit()
     db.refresh(customer)
@@ -163,7 +170,14 @@ def update_customer(
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "email" in data and data["email"] is not None:
+        existing_email = db.scalar(
+            select(Customer).where(Customer.email == data["email"], Customer.id != customer.id)
+        )
+        if existing_email is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette adresse e-mail est déjà utilisée")
+    for field, value in data.items():
         setattr(customer, field, value)
     db.commit()
     db.refresh(customer)

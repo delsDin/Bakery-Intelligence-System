@@ -1,6 +1,8 @@
 from datetime import date, datetime
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.core.security import validate_safe_image_url
 
 from app.models.inventory import StockMovementType
 from app.models.notification import NotificationChannel
@@ -96,6 +98,11 @@ class PromotionCreate(BaseModel):
     is_active: bool = True
     product_ids: list[int] = []
 
+    @field_validator("image_url")
+    @classmethod
+    def check_image_url(cls, value: str | None) -> str | None:
+        return validate_safe_image_url(value)
+
     @model_validator(mode="after")
     def validate_promotion_rules(self) -> "PromotionCreate":
         if self.end_date <= self.start_date:
@@ -115,6 +122,11 @@ class PromotionUpdate(BaseModel):
     max_uses: int | None = Field(default=None, ge=1)
     is_active: bool | None = None
     product_ids: list[int] | None = None
+
+    @field_validator("image_url")
+    @classmethod
+    def check_image_url(cls, value: str | None) -> str | None:
+        return validate_safe_image_url(value)
 
 
 class PromotionOut(BaseModel):

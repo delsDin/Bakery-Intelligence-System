@@ -13,14 +13,14 @@ import hmac
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, require_roles
 from app.core.database import get_db
 from app.core.rate_limit import login_rate_limiter
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, validate_safe_image_url
 from app.models import (
     AuditLog,
     Courier,
@@ -103,6 +103,11 @@ class DeliveryConfirmRequest(BaseModel):
     pin: str = Field(min_length=4, max_length=10)
     proof_image_url: str | None = Field(default=None, max_length=500)
 
+    @field_validator("proof_image_url")
+    @classmethod
+    def check_proof_image_url(cls, value: str | None) -> str | None:
+        return validate_safe_image_url(value)
+
 
 def _assert_courier_owns_delivery(db: Session, staff: User, delivery: Delivery) -> None:
     """Vérifie que l'utilisateur connecté est admin ou le livreur affecté à cette livraison."""
@@ -182,7 +187,14 @@ def update_delivery_zone(
     zone = db.get(DeliveryZone, zone_id)
     if zone is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Zone introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        existing_zone = db.scalar(
+            select(DeliveryZone).where(DeliveryZone.name == data["name"], DeliveryZone.id != zone.id)
+        )
+        if existing_zone is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette zone existe déjà")
+    for field, value in data.items():
         setattr(zone, field, value)
     db.commit()
     db.refresh(zone)
@@ -234,7 +246,22 @@ def update_courier(
     courier = db.get(Courier, courier_id)
     if courier is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livreur introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "phone" in data and data["phone"] is not None:
+        existing_phone = db.scalar(
+            select(Courier).where(Courier.phone == data["phone"], Courier.id != courier.id)
+        )
+        if existing_phone is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce numéro de livreur existe déjà")
+    if "user_id" in data and data["user_id"] is not None:
+        if db.get(User, data["user_id"]) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte utilisateur introuvable")
+        existing_user_link = db.scalar(
+            select(Courier).where(Courier.user_id == data["user_id"], Courier.id != courier.id)
+        )
+        if existing_user_link is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce compte est déjà lié à un livreur")
+    for field, value in data.items():
         setattr(courier, field, value)
     db.commit()
     db.refresh(courier)

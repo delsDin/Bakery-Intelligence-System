@@ -71,8 +71,18 @@ def update_user(
     if payload.phone is not None:
         user.phone = payload.phone
     if payload.is_active is not None:
+        if user.id == admin.id and payload.is_active is False:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Vous ne pouvez pas désactiver votre propre compte administrateur",
+            )
         user.is_active = payload.is_active
     if payload.role_codes is not None:
+        if user.id == admin.id and "admin" not in payload.role_codes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Vous ne pouvez pas retirer le rôle administrateur de votre propre compte",
+            )
         roles = list(db.scalars(select(Role).where(Role.code.in_(payload.role_codes))).all())
         if len(roles) != len(set(payload.role_codes)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Rôles invalides")
