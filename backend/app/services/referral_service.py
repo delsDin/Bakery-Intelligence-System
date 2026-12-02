@@ -124,8 +124,36 @@ def debit_wallet_for_order(
     return debit_amount
 
 
+def refund_wallet_for_cancelled_order(db: Session, order: Order) -> Decimal:
+    """Restitue le crédit portefeuille débité lorsqu'une commande est annulée ou refusée."""
+    credit_to_refund = order.wallet_credit_used or Decimal("0.00")
+    if credit_to_refund <= Decimal("0.00"):
+        return Decimal("0.00")
+
+    customer = db.scalar(select(Customer).where(Customer.id == order.customer_id).with_for_update())
+    if customer is None:
+        return Decimal("0.00")
+
+    customer.wallet_balance = (customer.wallet_balance + credit_to_refund).quantize(Decimal("0.01"))
+    order.wallet_credit_used = Decimal("0.00")
+    db.add(
+        WalletTransaction(
+            customer_id=customer.id,
+            order_id=order.id,
+            transaction_type=WalletTransactionType.ADJUSTMENT,
+            amount=credit_to_refund,
+            balance_after=customer.wallet_balance,
+            description=f"Remboursement crédit portefeuille suite à annulation/refus de {order.reference}",
+        )
+    )
+    db.flush()
+    return credit_to_refund
+
+
 def process_referral_reward_on_order_completed(db: Session, order: Order) -> Referral | None:
-    """Attribue la récompense au parrain lorsque la 1re commande éligible du filleul est terminée."""
+    """Attribue la récompense au parrain lorsque la 1re commande éligible et réglée est terminée."""
+    if order.balance_due > Decimal("0.00"):
+        return None
     referral = db.scalar(
         select(Referral)
         .where(Referral.referred_id == order.customer_id, Referral.status == ReferralStatus.PENDING)

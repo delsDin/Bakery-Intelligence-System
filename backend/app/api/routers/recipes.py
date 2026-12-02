@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,10 +24,12 @@ router = APIRouter(prefix="/api/recipes", tags=["Recettes et Ingrédients"])
 
 @router.get("/ingredients", response_model=list[IngredientOut])
 def list_ingredients(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin", "production", "stocks_finances")),
 ):
-    return list(db.scalars(select(Ingredient).order_by(Ingredient.name)).all())
+    return list(db.scalars(select(Ingredient).order_by(Ingredient.name).offset(skip).limit(limit)).all())
 
 
 @router.post("/ingredients", response_model=IngredientOut, status_code=status.HTTP_201_CREATED)

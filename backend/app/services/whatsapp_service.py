@@ -22,9 +22,15 @@ from app.services import assistant_service, referral_service
 
 
 def verify_meta_signature(raw_body: bytes, signature_header: str | None) -> bool:
-    """Vérifie la signature HMAC SHA-256 transmise par Meta dans X-Hub-Signature-256."""
+    """Vérifie la signature HMAC SHA-256 transmise par Meta dans X-Hub-Signature-256.
+
+    Refuse systématiquement (fail closed) en production ou lorsque WhatsApp est
+    activé si WHATSAPP_APP_SECRET n'est pas configuré.
+    """
     secret = settings.WHATSAPP_APP_SECRET
     if not secret:
+        if settings.ENVIRONMENT.lower() == "production" or settings.WHATSAPP_ENABLED:
+            return False
         return True
     if not signature_header or not signature_header.startswith("sha256="):
         return False
@@ -63,43 +69,58 @@ def get_or_create_whatsapp_customer(
     return customer
 
 
+def dispatch_whatsapp_http(phone: str, message: str) -> bool:
+    """Effectue l'appel HTTP sortant vers l'API Graph de Meta (à exécuter en tâche de fond)."""
+    if not (settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
+        return False
+    url = (
+        f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
+        f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
+    )
+    body = json.dumps(
+        {
+            "messaging_product": "whatsapp",
+            "to": phone.lstrip("+"),
+            "type": "text",
+            "text": {"body": message},
+        }
+    ).encode("utf-8")
+    req = url_request.Request(
+        url=url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with url_request.urlopen(req, timeout=10) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
 def send_whatsapp_message(
     db: Session,
     customer: Customer,
     message: str,
     title: str = "Réponse WhatsApp",
     order_id: int | None = None,
+    background_tasks: Any = None,
 ) -> Notification:
-    """Envoie un message WhatsApp si l'API est activée et journalise l'opération."""
-    delivery_status = "simule"
-
-    if settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID:
-        url = (
-            f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
-            f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
-        )
-        body = json.dumps(
-            {
-                "messaging_product": "whatsapp",
-                "to": customer.phone.lstrip("+"),
-                "type": "text",
-                "text": {"body": message},
-            }
-        ).encode("utf-8")
-        req = url_request.Request(
-            url=url,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with url_request.urlopen(req, timeout=10) as resp:
-                delivery_status = "envoye" if 200 <= resp.status < 300 else "echec"
-        except Exception:
-            delivery_status = "echec"
+    """Planifie l'envoi WhatsApp sans bloquer la boucle asyncio et journalise la notification."""
+    is_live = bool(
+        settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID
+    )
+    if is_live:
+        if background_tasks is not None:
+            background_tasks.add_task(dispatch_whatsapp_http, customer.phone, message)
+            delivery_status = "en_cours"
+        else:
+            delivery_status = "envoye" if dispatch_whatsapp_http(customer.phone, message) else "echec"
+    else:
+        delivery_status = "simule"
 
     notif = Notification(
         customer_id=customer.id,
@@ -115,7 +136,11 @@ def send_whatsapp_message(
     return notif
 
 
-def process_incoming_webhook(db: Session, payload: dict[str, Any]) -> list[dict[str, Any]]:
+def process_incoming_webhook(
+    db: Session,
+    payload: dict[str, Any],
+    background_tasks: Any = None,
+) -> list[dict[str, Any]]:
     """Traite un événement webhook Meta Cloud API et génère les réponses clients."""
     replies: list[dict[str, Any]] = []
 
@@ -152,6 +177,7 @@ def process_incoming_webhook(db: Session, payload: dict[str, Any]) -> list[dict[
                     customer=customer,
                     message=reply["answer"],
                     order_id=int(order_id) if order_id is not None else None,
+                    background_tasks=background_tasks,
                 )
                 replies.append(
                     {

@@ -20,7 +20,15 @@ def _login_admin(client) -> dict[str, str]:
 
 
 def _complete_order(client, admin_headers: dict[str, str], order_id: int) -> None:
-    """Fait avancer une commande jusqu'au statut terminée."""
+    """Règle intégralement la commande puis la fait avancer jusqu'au statut terminée."""
+    order = client.get(f"/api/orders/{order_id}", headers=admin_headers).json()
+    if float(order["balance_due"]) > 0:
+        pay = client.post(
+            "/api/payments",
+            headers=admin_headers,
+            json={"order_id": order_id, "amount": order["balance_due"], "method": "especes"},
+        )
+        assert pay.status_code == 201
     for st in ("confirmee", "en_preparation", "prete", "livree_ou_retiree", "terminee"):
         resp = client.patch(f"/api/orders/{order_id}/status", headers=admin_headers, json={"status": st})
         assert resp.status_code == 200

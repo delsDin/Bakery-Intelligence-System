@@ -360,6 +360,8 @@ def transition_order_status(
     order.status = new_status
     if new_status == OrderStatus.COMPLETED:
         referral_service.process_referral_reward_on_order_completed(db, order)
+    elif new_status in (OrderStatus.CANCELLED, OrderStatus.REFUSED):
+        referral_service.refund_wallet_for_cancelled_order(db, order)
 
     db.add(
         AuditLog(

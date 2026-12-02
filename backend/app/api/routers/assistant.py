@@ -10,13 +10,14 @@ Fournit deux points d'entrée distincts :
 from typing import Any
 
 import jwt
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, get_current_staff
 from app.core.database import get_db
+from app.core.rate_limit import assistant_rate_limiter
 from app.core.security import decode_access_token
 from app.models import AssistantPendingAction, AuditLog, Customer, PendingActionStatus, User
 from app.services import assistant_actions_service, assistant_service
@@ -62,10 +63,17 @@ def _get_optional_customer(
 @router.post("/customer", response_model=AssistantAnswerOut)
 def ask_customer_assistant(
     payload: AssistantQuestionRequest,
+    request: Request,
     db: Session = Depends(get_db),
     customer: Customer | None = Depends(_get_optional_customer),
 ):
-    """Interroge l'assistant destiné aux visiteurs et aux clients de la boutique."""
+    """Interroge l'assistant destiné aux visiteurs et aux clients de la boutique sous rate limiting."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    rate_key = f"customer_assistant:{client_ip}"
+    assistant_rate_limiter.check(rate_key, detail="Trop de requêtes vers l'assistant. Veuillez patienter.")
+    assistant_rate_limiter.record_failure(rate_key)
+
     result = assistant_service.answer_customer_question(
         db=db,
         question=payload.question,

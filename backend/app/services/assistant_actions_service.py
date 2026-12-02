@@ -455,6 +455,14 @@ def try_propose_staff_action(
                 "suggestions": [],
             }
         new_price_str = nums[-1].replace(",", ".")
+        if Decimal(new_price_str) <= Decimal("0.00"):
+            return {
+                "assistant": "staff",
+                "intent": "action_validation_error",
+                "answer": "Le nouveau prix doit être strictement supérieur à 0 FCFA.",
+                "data": {},
+                "suggestions": [],
+            }
         summary = f"Modifier le prix de {matched_prod.name} de {float(matched_prod.base_price):.0f} à {new_price_str} FCFA"
         action = AssistantPendingAction(
             user_id=staff.id,
@@ -500,6 +508,19 @@ def confirm_staff_action(db: Session, action_id: int, staff: User) -> dict[str, 
 
     payload = json.loads(action.payload_json)
     result_details: dict[str, Any] = {}
+
+    # Revérification stricte des rôles RBAC au moment de l'exécution (protection TOCTOU)
+    required_roles_by_action: dict[str, tuple[str, ...]] = {
+        "update_order_status": ("commercial", "production"),
+        "stock_movement": ("stocks_finances", "production"),
+        "update_product_price": ("admin",),
+    }
+    required_roles = required_roles_by_action.get(action.action_type)
+    if required_roles is not None and not _staff_has_role(staff, *required_roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vos permissions actuelles ne permettent plus d'exécuter cette action",
+        )
 
     if action.action_type == "update_order_status":
         order = order_service.transition_order_status(
@@ -565,4 +586,25 @@ def cancel_staff_action(db: Session, action_id: int, staff: User) -> dict[str, A
     action.status = PendingActionStatus.CANCELLED
     db.commit()
     return {"action_id": action.id, "status": action.status.value}
+
+
+def purge_expired_assistant_records(db: Session) -> dict[str, int]:
+    """Supprime les sessions conversationnelles et actions en attente expirées."""
+    from sqlalchemy import CursorResult, delete
+    from typing import cast
+
+    now = datetime.now(timezone.utc)
+    res_sessions = cast(
+        CursorResult[Any],
+        db.execute(delete(AssistantSession).where(AssistantSession.expires_at < now)),
+    )
+    res_actions = cast(
+        CursorResult[Any],
+        db.execute(delete(AssistantPendingAction).where(AssistantPendingAction.expires_at < now)),
+    )
+    db.commit()
+    return {
+        "purged_sessions": int(res_sessions.rowcount or 0),
+        "purged_actions": int(res_actions.rowcount or 0),
+    }
 

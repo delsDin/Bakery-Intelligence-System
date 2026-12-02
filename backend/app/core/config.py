@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 300
+    ASSISTANT_RATE_LIMIT_MAX_REQUESTS: int = 30
+    ASSISTANT_RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     # Configuration du stockage local des médias compressés en WebP
     MEDIA_DIR: str = "media"

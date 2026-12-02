@@ -8,6 +8,7 @@ via REST et WebSocket.
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import hmac
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, require_roles
 from app.core.database import get_db
+from app.core.rate_limit import login_rate_limiter
 from app.core.security import decode_access_token
 from app.models import (
     AuditLog,
@@ -30,7 +32,7 @@ from app.models import (
     OrderStatus,
     User,
 )
-from app.schemas.order import DeliveryOut, DeliveryUpdate
+from app.schemas.order import CourierDeliveryOut, DeliveryOut, DeliveryUpdate
 from app.services.tracking_service import build_tracking_snapshot, tracking_hub
 
 router = APIRouter(tags=["Livraisons et Suivi GPS"])
@@ -140,12 +142,17 @@ def _authorize_tracking_token(db: Session, token: str, order: Order) -> bool:
 
 
 @router.get("/api/deliveries/zones", response_model=list[DeliveryZoneOut])
-def list_delivery_zones(active_only: bool = True, db: Session = Depends(get_db)):
-    """Liste les zones de livraison disponibles et leurs tarifs (accès public)."""
+def list_delivery_zones(
+    active_only: bool = True,
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+):
+    """Liste les zones de livraison disponibles et leurs tarifs (accès public paginé)."""
     stmt = select(DeliveryZone)
     if active_only:
         stmt = stmt.where(DeliveryZone.is_active.is_(True))
-    return list(db.scalars(stmt.order_by(DeliveryZone.name)).all())
+    return list(db.scalars(stmt.order_by(DeliveryZone.name).offset(skip).limit(limit)).all())
 
 
 @router.post("/api/deliveries/zones", response_model=DeliveryZoneOut, status_code=status.HTTP_201_CREATED)
@@ -234,13 +241,13 @@ def update_courier(
     return courier
 
 
-@router.get("/api/deliveries/courier/mine", response_model=list[DeliveryOut])
+@router.get("/api/deliveries/courier/mine", response_model=list[CourierDeliveryOut])
 def list_my_assigned_deliveries(
     status_filter: DeliveryStatus | None = None,
     db: Session = Depends(get_db),
     staff: User = Depends(require_roles("livreur", "admin")),
 ):
-    """Liste les livraisons assignées au compte livreur connecté."""
+    """Liste les livraisons assignées au compte livreur connecté (sans exposer le PIN client)."""
     courier = db.scalar(select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True)))
     if courier is None:
         return []
@@ -250,7 +257,7 @@ def list_my_assigned_deliveries(
     return list(db.scalars(stmt.order_by(Delivery.id.desc())).all())
 
 
-@router.post("/api/deliveries/{delivery_id}/start", response_model=DeliveryOut)
+@router.post("/api/deliveries/{delivery_id}/start", response_model=CourierDeliveryOut)
 async def start_delivery(
     delivery_id: int,
     db: Session = Depends(get_db),
@@ -322,14 +329,14 @@ async def push_delivery_location(
     return snapshot
 
 
-@router.post("/api/deliveries/{delivery_id}/confirm", response_model=DeliveryOut)
+@router.post("/api/deliveries/{delivery_id}/confirm", response_model=CourierDeliveryOut)
 async def confirm_delivery(
     delivery_id: int,
     payload: DeliveryConfirmRequest,
     db: Session = Depends(get_db),
     staff: User = Depends(require_roles("livreur", "admin")),
 ):
-    """Confirme la remise au client après vérification du code PIN et clôture le suivi GPS."""
+    """Confirme la remise au client après vérification sécurisée du code PIN et clôture le suivi GPS."""
     delivery = db.get(Delivery, delivery_id)
     if delivery is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
@@ -338,9 +345,14 @@ async def confirm_delivery(
     if delivery.status == DeliveryStatus.DELIVERED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cette livraison est déjà confirmée")
 
-    if delivery.delivery_pin and payload.pin.strip() != delivery.delivery_pin:
+    pin_rate_key = f"delivery_pin:{delivery.id}"
+    login_rate_limiter.check(pin_rate_key)
+
+    if delivery.delivery_pin and not hmac.compare_digest(payload.pin.strip(), delivery.delivery_pin):
+        login_rate_limiter.record_failure(pin_rate_key)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code PIN de confirmation incorrect")
 
+    login_rate_limiter.reset(pin_rate_key)
     delivery.status = DeliveryStatus.DELIVERED
     delivery.confirmed_at = datetime.now(timezone.utc)
     if payload.proof_image_url:
@@ -393,20 +405,40 @@ def get_order_tracking(
 async def websocket_order_tracking(
     websocket: WebSocket,
     order_id: int,
-    token: str = Query(..., description="Jeton JWT d'accès client propriétaire ou personnel"),
+    token: str | None = Query(default=None, description="Jeton JWT optionnel si non envoyé par message auth"),
     db: Session = Depends(get_db),
 ):
-    """Flux WebSocket diffusant en temps réel la position GPS et les statuts d'une livraison."""
+    """Flux WebSocket diffusant en temps réel la position GPS et les statuts d'une livraison.
+
+    Accepte le jeton JWT soit via un premier message JSON {'type': 'auth', 'token': '...'}
+    (recommandé pour ne pas exposer le jeton dans les URL), soit en paramètre de requête.
+    """
     order = db.get(Order, order_id)
-    if order is None or order.delivery is None or not _authorize_tracking_token(db, token, order):
+    if order is None or order.delivery is None:
         await websocket.close(code=1008)
         return
 
-    await tracking_hub.connect(order_id, websocket)
+    if token is not None:
+        if not _authorize_tracking_token(db, token, order):
+            await websocket.close(code=1008)
+            return
+        await tracking_hub.connect(order_id, websocket)
+    else:
+        await websocket.accept()
+        try:
+            auth_msg = await websocket.receive_json()
+        except Exception:
+            await websocket.close(code=1008)
+            return
+        msg_token = str(auth_msg.get("token", "")) if isinstance(auth_msg, dict) and auth_msg.get("type") == "auth" else ""
+        if not msg_token or not _authorize_tracking_token(db, msg_token, order):
+            await websocket.close(code=1008)
+            return
+        tracking_hub._connections[order_id].add(websocket)
+
     try:
         await websocket.send_json(build_tracking_snapshot(order.delivery, event="snapshot"))
         while True:
-            # Maintien de la connexion ouverte jusqu'à fermeture côté client
             await websocket.receive_text()
     except WebSocketDisconnect:
         tracking_hub.disconnect(order_id, websocket)

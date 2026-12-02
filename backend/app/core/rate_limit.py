@@ -6,26 +6,34 @@ from fastapi import HTTPException, status
 from app.core.config import settings
 
 
-class LoginRateLimiter:
-    """Limiteur en mémoire à fenêtre glissante pour les tentatives de connexion."""
+class SlidingWindowRateLimiter:
+    """Limiteur générique en mémoire à fenêtre glissante."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_requests: int | None = None, window_seconds: int | None = None) -> None:
         self._attempts: dict[str, deque[float]] = defaultdict(deque)
+        self._max_requests = max_requests
+        self._window_seconds = window_seconds
+
+    def _get_limits(self) -> tuple[int, int]:
+        max_req = self._max_requests if self._max_requests is not None else settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS
+        window = self._window_seconds if self._window_seconds is not None else settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS
+        return max_req, window
 
     def _prune(self, key: str, now: float) -> deque[float]:
-        window = settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS
+        _, window = self._get_limits()
         bucket = self._attempts[key]
         while bucket and now - bucket[0] > window:
             bucket.popleft()
         return bucket
 
-    def check(self, key: str) -> None:
+    def check(self, key: str, detail: str = "Trop de tentatives. Veuillez réessayer plus tard.") -> None:
         now = time.monotonic()
         bucket = self._prune(key, now)
-        if len(bucket) >= settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
+        max_req, _ = self._get_limits()
+        if len(bucket) >= max_req:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Trop de tentatives de connexion. Veuillez réessayer plus tard.",
+                detail=detail,
             )
 
     def record_failure(self, key: str) -> None:
@@ -40,5 +48,10 @@ class LoginRateLimiter:
             self._attempts.pop(key, None)
 
 
-login_rate_limiter = LoginRateLimiter()
+LoginRateLimiter = SlidingWindowRateLimiter
+login_rate_limiter = SlidingWindowRateLimiter()
+assistant_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.ASSISTANT_RATE_LIMIT_MAX_REQUESTS,
+    window_seconds=settings.ASSISTANT_RATE_LIMIT_WINDOW_SECONDS,
+)
 

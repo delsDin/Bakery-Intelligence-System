@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,7 +14,12 @@ router = APIRouter(prefix="/api/promotions", tags=["Promotions"])
 
 
 @router.get("", response_model=list[PromotionOut])
-def list_promotions(active_only: bool = True, db: Session = Depends(get_db)):
+def list_promotions(
+    active_only: bool = True,
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+):
     stmt = select(Promotion)
     if active_only:
         now = datetime.now(timezone.utc)
@@ -23,7 +28,7 @@ def list_promotions(active_only: bool = True, db: Session = Depends(get_db)):
             Promotion.start_date <= now,
             Promotion.end_date >= now,
         )
-    return list(db.scalars(stmt.order_by(Promotion.id.desc())).all())
+    return list(db.scalars(stmt.order_by(Promotion.id.desc()).offset(skip).limit(limit)).all())
 
 
 @router.post("", response_model=PromotionOut, status_code=status.HTTP_201_CREATED)

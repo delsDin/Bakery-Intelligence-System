@@ -7,7 +7,7 @@ que la réception sécurisée par HMAC SHA-256 des messages clients entrants
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,11 @@ def verify_whatsapp_webhook(
 
 
 @router.post("")
-async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
+async def receive_whatsapp_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Reçoit les messages WhatsApp entrants après vérification de signature HMAC."""
     raw_body = await request.body()
     signature = request.headers.get("X-Hub-Signature-256")
@@ -43,6 +47,10 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Charge utile JSON invalide") from exc
 
-    replies = whatsapp_service.process_incoming_webhook(db=db, payload=payload)
+    replies = whatsapp_service.process_incoming_webhook(
+        db=db,
+        payload=payload,
+        background_tasks=background_tasks,
+    )
     return {"status": "ok", "processed": len(replies), "replies": replies}
 
