@@ -13,4 +13,4 @@
 * **Modèles** : `Referral`, `ReferralRewardType`, `ReferralStatus`, `WalletTransaction`, `WalletTransactionType`.
 * **Endpoints** : `/api/referrals/*`.
 * **Permissions** : `referrals:supervise`.
-* **Tests associés** : `tests/test_referrals_wallet.py`, `tests/test_security_fixes.py`.
+* **Tests associés** : `tests/test_referrals_wallet.py`, `tests/test_security_controls.py`.

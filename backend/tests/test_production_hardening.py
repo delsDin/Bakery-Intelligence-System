@@ -59,7 +59,7 @@ def _create_staff_and_headers(client, admin_headers: dict[str, str], email: str,
     return user_id, {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 
 
-def test_p01_seed_idempotence_and_prod_compose():
+def test_seed_idempotence_and_prod_compose():
     """Vérifie que l'initialisation des rôles et de l'admin est idempotente et appelée en production."""
     engine = create_engine(
         "sqlite:///:memory:",
@@ -85,7 +85,7 @@ def test_p01_seed_idempotence_and_prod_compose():
     assert "python -m app.seed" in compose_prod
 
 
-def test_p02_admin_cannot_self_lockout(client):
+def test_admin_cannot_self_lockout(client):
     """Empêche un administrateur de désactiver son propre compte ou de s'auto retirer le rôle admin."""
     headers = _admin_headers(client)
     me_resp = client.get("/api/auth/staff/me", headers=headers)
@@ -115,7 +115,7 @@ def test_p02_admin_cannot_self_lockout(client):
     assert ok_resp.json()["full_name"] == "Administrateur Principal"
 
 
-def test_p03_reject_unsafe_image_urls_and_accept_safe_ones(client):
+def test_reject_unsafe_image_urls_and_accept_safe_ones(client):
     """Rejette les schémas d'URL dangereux sur produits, promotions et preuves de livraison."""
     headers = _admin_headers(client)
 
@@ -251,7 +251,7 @@ def test_p03_reject_unsafe_image_urls_and_accept_safe_ones(client):
     assert ok_confirm.json()["proof_image_url"] == "/media/proofs/validproof.webp"
 
 
-def test_p04_container_runs_as_non_root_user():
+def test_container_runs_as_non_root_user():
     """Vérifie que l'image conteneur backend bascule vers un utilisateur non privilégié."""
     backend_root = Path(__file__).resolve().parents[1]
     dockerfile_text = (backend_root / "Dockerfile").read_text(encoding="utf-8")
@@ -260,7 +260,7 @@ def test_p04_container_runs_as_non_root_user():
     assert dockerfile_text.index("USER appuser") < dockerfile_text.index("CMD ")
 
 
-def test_p05_patch_duplicate_conflicts_return_409(client):
+def test_patch_duplicate_conflicts_return_409(client):
     """Vérifie que les doublons sur PATCH retournent 409 Conflict au lieu d'une erreur 500."""
     headers = _admin_headers(client)
 
@@ -360,7 +360,7 @@ def test_p05_patch_duplicate_conflicts_return_409(client):
     ).status_code == 409
 
 
-def test_p06_courier_can_upload_delivery_proof_only(client):
+def test_courier_can_upload_delivery_proof_only(client):
     """Autorise le rôle livreur à téléverser une preuve de livraison sans accès à l'upload catalogue."""
     admin_headers = _admin_headers(client)
     _, courier_headers = _create_staff_and_headers(client, admin_headers, "livreur.proof@bakery.com", ["livreur"])
@@ -408,7 +408,7 @@ def test_p06_courier_can_upload_delivery_proof_only(client):
     assert cleanup.status_code == 204
 
 
-def test_p07_cannot_update_payment_on_cancelled_order(client):
+def test_cannot_update_payment_on_cancelled_order(client):
     """Bloque la confirmation d'un paiement en attente si la commande a été annulée entre temps."""
     headers = _admin_headers(client)
 
@@ -478,7 +478,7 @@ def test_p07_cannot_update_payment_on_cancelled_order(client):
     assert confirm_pay.status_code == 400
 
 
-def test_p08_media_responses_have_immutable_cache_control(client):
+def test_media_responses_have_immutable_cache_control(client):
     """Vérifie que les fichiers statiques /media/* renvoient Cache-Control immutable."""
     headers = _admin_headers(client)
     png_bytes = _make_png_bytes()

@@ -14,4 +14,4 @@
 * **Modèles** : `DeliveryZone`, `Courier`, `Delivery`, `DeliveryStatus`.
 * **Endpoints** : `/api/deliveries/*`, `WS /api/ws/deliveries/{order_id}`.
 * **Permissions** : `deliveries:zones:manage`, `deliveries:couriers:manage`, `deliveries:dispatch`, `deliveries:courier:portal`.
-* **Tests associés** : `tests/test_courier_tracking.py`, `tests/test_security_fixes.py`, `tests/test_behavior_and_guest_checkout.py`.
+* **Tests associés** : `tests/test_courier_tracking.py`, `tests/test_security_controls.py`, `tests/test_behavior_and_guest_checkout.py`.

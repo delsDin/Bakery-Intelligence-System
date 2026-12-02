@@ -1,4 +1,4 @@
-"""phase2_operational_modules
+"""operational_modules_procurement_engagement
 
 Revision ID: 755faf4359d5
 Revises: a2032dece385

@@ -13,7 +13,7 @@ def test_health(client):
     assert resp.json()["status"] == "ok"
 
 
-def test_full_mvp_business_flow(client):
+def test_full_core_order_business_flow(client):
     # 1. Connexion administrateur
     login_resp = client.post(
         "/api/auth/staff/login",

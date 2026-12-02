@@ -14,4 +14,4 @@
 * **Modèles** : `Customer`, `CustomerAddress`, `Notification`, `NotificationChannel`.
 * **Endpoints** : `/api/customers/*`, `/api/notifications/*`.
 * **Permissions** : `customers:read`, `customers:write`, `customers:notifications:send`.
-* **Tests associés** : `tests/test_mvp_flow.py`, `tests/test_production_hardening.py`.
+* **Tests associés** : `tests/test_core_order_flow.py`, `tests/test_production_hardening.py`.

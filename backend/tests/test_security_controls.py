@@ -79,7 +79,7 @@ def _setup_delivery_order(client, admin_headers: dict[str, str], phone_suffix: s
     return liv_headers, cust_token, cust_headers, order, delivery_id
 
 
-def test_f01_courier_endpoints_do_not_expose_delivery_pin(client):
+def test_courier_endpoints_do_not_expose_delivery_pin(client):
     """F01 : Vérifie que le code PIN client n'est jamais exposé sur le portail livreur."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     liv_headers, _, _, order, delivery_id = _setup_delivery_order(client, admin_headers, "5101")
@@ -94,7 +94,7 @@ def test_f01_courier_endpoints_do_not_expose_delivery_pin(client):
     assert "delivery_pin" not in started
 
 
-def test_f02_production_compose_uses_single_worker_for_ws_consistency():
+def test_production_compose_uses_single_worker_for_ws_consistency():
     """F02 : Vérifie que la configuration production utilise un worker unique cohérent pour WebSocket."""
     compose_path = Path(__file__).resolve().parents[2] / "deployment" / "docker-compose.prod.yml"
     content = compose_path.read_text(encoding="utf-8")
@@ -102,7 +102,7 @@ def test_f02_production_compose_uses_single_worker_for_ws_consistency():
     assert "--workers 2" not in content
 
 
-def test_f03_whatsapp_hmac_fails_closed_in_production_without_secret(monkeypatch):
+def test_whatsapp_hmac_fails_closed_in_production_without_secret(monkeypatch):
     """F03 : Vérifie que l'absence de secret WhatsApp bloque toute requête en production ou mode actif."""
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", "")
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
@@ -113,7 +113,7 @@ def test_f03_whatsapp_hmac_fails_closed_in_production_without_secret(monkeypatch
     assert whatsapp_service.verify_meta_signature(b"{}", None) is False
 
 
-def test_f04_wallet_credit_refunded_on_order_cancellation(client):
+def test_wallet_credit_refunded_on_order_cancellation(client):
     """F04 : Vérifie que le crédit portefeuille utilisé est restitué si la commande est annulée."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Cakes F04", "slug": "cakes-f04"}).json()["id"]
@@ -167,7 +167,7 @@ def test_f04_wallet_credit_refunded_on_order_cancellation(client):
     assert wallet_after["transactions"][0]["transaction_type"] == "ajustement"
 
 
-def test_f05_delivery_pin_confirmation_rate_limited(client):
+def test_delivery_pin_confirmation_rate_limited(client):
     """F05 : Vérifie que la confirmation par PIN bloque le force brute après N échecs (429)."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     liv_headers, _, _, order, delivery_id = _setup_delivery_order(client, admin_headers, "5505")
@@ -179,7 +179,7 @@ def test_f05_delivery_pin_confirmation_rate_limited(client):
     assert client.post(f"/api/deliveries/{delivery_id}/confirm", headers=liv_headers, json={"pin": wrong_pin}).status_code == 429
 
 
-def test_f06_staff_assistant_confirm_rechecks_rbac_after_role_revocation(client):
+def test_staff_assistant_confirm_rechecks_rbac_after_role_revocation(client):
     """F06 : Vérifie la protection TOCTOU lorsque le rôle d'un utilisateur est révoqué avant confirmation."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     temp_admin = client.post(
@@ -211,7 +211,7 @@ def test_f06_staff_assistant_confirm_rechecks_rbac_after_role_revocation(client)
     assert client.post(f"/api/assistant/staff/actions/{action_id}/confirm", headers=temp_headers).status_code == 403
 
 
-def test_f07_whatsapp_dispatch_uses_background_tasks(client, monkeypatch):
+def test_whatsapp_dispatch_uses_background_tasks(client, monkeypatch):
     """F07 : Vérifie que l'envoi HTTP WhatsApp est délégué à BackgroundTasks sans bloquer l'event loop."""
     monkeypatch.setattr(settings, "WHATSAPP_ENABLED", True)
     monkeypatch.setattr(settings, "WHATSAPP_ACCESS_TOKEN", "fake-token")
@@ -249,7 +249,7 @@ def test_f07_whatsapp_dispatch_uses_background_tasks(client, monkeypatch):
         db.close()
 
 
-def test_f08_websocket_supports_first_message_auth_without_url_token(client):
+def test_websocket_supports_first_message_auth_without_url_token(client):
     """F08 : Vérifie l'authentification WebSocket par premier message JSON sans jeton dans l'URL."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     _, cust_token, _, order, _ = _setup_delivery_order(client, admin_headers, "5808")
@@ -268,7 +268,7 @@ def test_f08_websocket_supports_first_message_auth_without_url_token(client):
             ws_bad.receive_json()
 
 
-def test_f09_public_customer_assistant_rate_limited(client, monkeypatch):
+def test_public_customer_assistant_rate_limited(client, monkeypatch):
     """F09 : Vérifie la limitation de débit par IP sur l'assistant client public (429)."""
     monkeypatch.setattr(assistant_rate_limiter, "_max_requests", 2)
     headers = {"X-Forwarded-For": "198.51.100.77"}
@@ -278,7 +278,7 @@ def test_f09_public_customer_assistant_rate_limited(client, monkeypatch):
     assert client.post("/api/assistant/customer", headers=headers, json={"question": "Bonjour"}).status_code == 429
 
 
-def test_f10_staff_assistant_rejects_zero_or_negative_product_price(client):
+def test_staff_assistant_rejects_zero_or_negative_product_price(client):
     """F10 : Vérifie que l'assistant personnel refuse un prix nul lors d'une modification produit."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Cat F10", "slug": "cat-f10"}).json()["id"]
@@ -296,7 +296,7 @@ def test_f10_staff_assistant_rejects_zero_or_negative_product_price(client):
     assert resp["intent"] == "action_validation_error"
 
 
-def test_f11_referral_reward_not_granted_on_unpaid_completed_order(client):
+def test_referral_reward_not_granted_on_unpaid_completed_order(client):
     """F11 : Vérifie qu'une commande terminée mais impayée ne déclenche pas la récompense parrainage."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Cat F11", "slug": "cat-f11"}).json()["id"]
@@ -332,7 +332,7 @@ def test_f11_referral_reward_not_granted_on_unpaid_completed_order(client):
     assert client.get("/api/referrals/wallet/me", headers=p_headers).json()["wallet_balance"] == "0.00"
 
 
-def test_f12_expired_assistant_records_purged_and_lists_paginated(client):
+def test_expired_assistant_records_purged_and_lists_paginated(client):
     """F12 : Vérifie la purge des sessions/actions expirées et la pagination des promotions/ingrédients/zones."""
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
 

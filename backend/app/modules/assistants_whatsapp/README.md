@@ -14,4 +14,4 @@
 * **Modèles** : `AssistantSession`, `AssistantPendingAction`, `PendingActionStatus`.
 * **Endpoints** : `/api/assistant/*`, `/api/webhooks/whatsapp`.
 * **Permissions** : `assistants_whatsapp:staff:use`.
-* **Tests associés** : `tests/test_assistants.py`, `tests/test_conversational_and_whatsapp.py`, `tests/test_security_fixes.py`.
+* **Tests associés** : `tests/test_assistants.py`, `tests/test_conversational_and_whatsapp.py`, `tests/test_security_controls.py`, `tests/test_backup_whatsapp_and_order_lifecycle.py`.

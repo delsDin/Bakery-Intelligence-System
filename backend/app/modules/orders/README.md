@@ -16,4 +16,4 @@
 * **Modèles** : `Order`, `OrderItem`, `OrderChannel`, `OrderStatus`, `ReceptionMode`.
 * **Endpoints** : `/api/orders/*`, `/api/orders/guest`, `/api/orders/guest/{reference}`.
 * **Permissions** : `orders:read`, `orders:create`, `orders:status:update`.
-* **Tests associés** : `tests/test_mvp_flow.py`, `tests/test_compliance.py`, `tests/test_behavior_and_guest_checkout.py`.
+* **Tests associés** : `tests/test_core_order_flow.py`, `tests/test_compliance.py`, `tests/test_behavior_and_guest_checkout.py`, `tests/test_backup_whatsapp_and_order_lifecycle.py`.
