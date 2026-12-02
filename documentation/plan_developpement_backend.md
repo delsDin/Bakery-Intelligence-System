@@ -40,7 +40,7 @@ backend/
     seed.py                    # Rôles par défaut et compte administrateur initial
     main.py                    # Point d'entrée FastAPI, CORS, médias statiques, /health
   migrations/                  # Migrations Alembic versionnées
-  tests/                       # Suite Pytest (8 tests automatisés actifs)
+  tests/                       # Suite Pytest (11 tests automatisés actifs)
   alembic.ini
   pyproject.toml
   Dockerfile
@@ -50,7 +50,7 @@ backend/
 ## 3. Synthèse globale de l'avancement
 
 * **Socle initial MVP** : 100 % terminé.
-* **Phase 1 (Fondations et MVP)** : **91 %** (3 tâches sur 5 terminées à 100 %, 2 tâches avancées à 90 % et 65 %).
+* **Phase 1 (Fondations et MVP)** : **100 %** (5 tâches sur 5 terminées à 100 %).
 * **Phase 2 (Gestion opérationnelle complète)** : **27 %** (1 tâche terminée à 100 %, 1 tâche à 60 %, 4 tâches à 0 %).
 * **Phase 3 (Reporting, Sécurité et Production)** : **44 %** (3 tâches abordées entre 35 % et 75 %, 1 tâche à 0 %).
 * **Phase 4 (Data Science et ML)** : **0 %** (prévue après collecte des données réelles).
@@ -59,9 +59,9 @@ backend/
 
 ### Phase 1 : Consolidation des fondations et MVP (Semaines 1 et 2)
 
-* [ ] **1.1 Migrations Alembic (90 %)** : Migration initiale (`3042a481c778_initial_schema.py`) générée et vérifiée en `upgrade head` et `downgrade base`. Reste : contraintes `CHECK` SQL explicites et exécution de validation sur PostgreSQL 16.
+* [x] **1.1 Migrations Alembic (100 %)** : Contraintes SQL `CHECK` et index composites (`orders(status, created_at)`, `orders(customer_id, created_at)`) ajoutés aux modèles ; migration initiale (`a2032dece385_initial_schema_with_constraints.py`) générée et vérifiée en `upgrade head` et `downgrade base`.
 * [x] **1.2 Couche Services (100 %)** : Logique métier extraite dans `order_service.py`, `payment_service.py`, `inventory_service.py` et `media_service.py` avec verrous transactionnels `with_for_update()` sur les stocks, paiements et promotions.
-* [ ] **1.3 Auth complète (65 %)** : JWT staff et client, hachage `bcrypt`, rôles cumulables et limitation des tentatives de connexion (`429 Too Many Requests`) opérationnels. Reste : refresh token, changement et réinitialisation de mot de passe.
+* [x] **1.3 Auth complète (100 %)** : JWT staff et client, hachage `bcrypt`, rôles cumulables, limitation des tentatives de connexion (`429 Too Many Requests`), refresh token avec rotation et isolation de type, changement de mot de passe et réinitialisation par jeton temporaire signé.
 * [x] **1.4 Upload d'images (100 %)** : Endpoints `/api/media/upload`, `/api/media/products/{id}/image`, `/api/media/gallery` et `DELETE /api/media/{folder}/{filename}` avec validation MIME/taille, décodage réel Pillow, redimensionnement proportionnel, compression WebP, stockage local monté en volume Docker (`media_data`), journal d'audit et tests automatisés.
 * [x] **1.5 Catalogue et Promotions avancés (100 %)** : Ciblage produit (`promotion_products`) appliqué dans le calcul de commande, validation pourcentage inférieur ou égal à 100 %, `PATCH /api/promotions/{id}`, statistiques de campagne (`GET /api/promotions/{id}/stats`) et désactivation logique.
 

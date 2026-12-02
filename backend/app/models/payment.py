@@ -1,19 +1,29 @@
+"""Modèle SQLAlchemy des paiements, acomptes et soldes clients.
+
+Ce module définit la table payments ainsi que les moyens et statuts de paiement
+avec contrainte de montant strictement positif.
+"""
+
 from datetime import datetime
 from decimal import Decimal
 import enum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Numeric, String
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, utcnow
 
 
 class PaymentMethod(str, enum.Enum):
+    """Moyen d'encaissement accepté par l'atelier."""
+
     CASH = "especes"
     MOBILE_MONEY = "mobile_money"
 
 
 class PaymentStatus(str, enum.Enum):
+    """Statut de validation d'un paiement."""
+
     PENDING = "en_attente"
     CONFIRMED = "confirme"
     REJECTED = "rejete"
@@ -21,7 +31,12 @@ class PaymentStatus(str, enum.Enum):
 
 
 class Payment(Base, TimestampMixin):
+    """Opération de paiement liée à une commande."""
+
     __tablename__ = "payments"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_payments_amount_positive"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     reference: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
@@ -42,4 +57,3 @@ class Payment(Base, TimestampMixin):
     paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     order: Mapped["Order"] = relationship("Order", back_populates="payments")
-

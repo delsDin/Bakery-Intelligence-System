@@ -1,20 +1,36 @@
+"""Modèles SQLAlchemy des promotions et du ciblage produit.
+
+Ce module définit les tables promotions et promotion_products ainsi que les
+contraintes sur les dates, valeurs de réduction et compteurs d'utilisation.
+"""
+
 from datetime import datetime
 from decimal import Decimal
 import enum
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
 
 
 class DiscountType(str, enum.Enum):
+    """Type de réduction applicable sur une promotion."""
+
     PERCENTAGE = "percentage"
     FIXED = "fixed"
 
 
 class Promotion(Base, TimestampMixin):
+    """Offre promotionnelle périodique ou code de réduction."""
+
     __tablename__ = "promotions"
+    __table_args__ = (
+        CheckConstraint("discount_value > 0", name="ck_promotions_discount_value_positive"),
+        CheckConstraint("min_order_amount >= 0", name="ck_promotions_min_order_non_negative"),
+        CheckConstraint("current_uses >= 0", name="ck_promotions_current_uses_non_negative"),
+        CheckConstraint("end_date > start_date", name="ck_promotions_valid_period"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
@@ -38,6 +54,8 @@ class Promotion(Base, TimestampMixin):
 
 
 class PromotionProduct(Base):
+    """Association entre une promotion et les produits éligibles."""
+
     __tablename__ = "promotion_products"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -49,4 +67,3 @@ class PromotionProduct(Base):
     )
 
     promotion: Mapped[Promotion] = relationship("Promotion", back_populates="products")
-

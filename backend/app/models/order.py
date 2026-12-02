@@ -1,14 +1,23 @@
+"""Modèles SQLAlchemy des commandes multicanales et lignes de commande.
+
+Ce module définit les énumérations métier (canaux, statuts, modes de réception),
+les tables orders et order_items, les contraintes de montants positifs et les
+index composites utilisés par le tableau de bord et le suivi client.
+"""
+
 from datetime import datetime
 from decimal import Decimal
 import enum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
 
 
 class OrderChannel(str, enum.Enum):
+    """Canal d'origine d'une commande."""
+
     WEB = "web"
     ATELIER = "atelier"
     WHATSAPP = "whatsapp"
@@ -17,6 +26,8 @@ class OrderChannel(str, enum.Enum):
 
 
 class OrderStatus(str, enum.Enum):
+    """Statut dans le cycle de vie d'une commande."""
+
     NEW = "nouvelle"
     CONFIRMED = "confirmee"
     PENDING_PRODUCTION = "en_attente_production"
@@ -30,12 +41,26 @@ class OrderStatus(str, enum.Enum):
 
 
 class ReceptionMode(str, enum.Enum):
+    """Mode de réception choisi par le client."""
+
     PICKUP = "retrait"
     DELIVERY = "livraison"
 
 
 class Order(Base, TimestampMixin):
+    """Commande client centralisée avec historisation des montants."""
+
     __tablename__ = "orders"
+    __table_args__ = (
+        CheckConstraint("subtotal_amount >= 0", name="ck_orders_subtotal_non_negative"),
+        CheckConstraint("discount_amount >= 0", name="ck_orders_discount_non_negative"),
+        CheckConstraint("delivery_fee >= 0", name="ck_orders_delivery_fee_non_negative"),
+        CheckConstraint("total_amount >= 0", name="ck_orders_total_non_negative"),
+        CheckConstraint("paid_amount >= 0", name="ck_orders_paid_non_negative"),
+        CheckConstraint("balance_due >= 0", name="ck_orders_balance_non_negative"),
+        Index("ix_orders_status_created_at", "status", "created_at"),
+        Index("ix_orders_customer_created_at", "customer_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     reference: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
@@ -63,7 +88,7 @@ class Order(Base, TimestampMixin):
     requested_slot: Mapped[str | None] = mapped_column(String(80), nullable=True)
     special_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Historisation des prix et conditions commerciales
+    # Historisation des prix et conditions commerciales au moment de la commande
     subtotal_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     delivery_fee: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
@@ -84,7 +109,15 @@ class Order(Base, TimestampMixin):
 
 
 class OrderItem(Base):
+    """Ligne de commande avec instantané du prix unitaire et du coût de fabrication."""
+
     __tablename__ = "order_items"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_order_items_quantity_positive"),
+        CheckConstraint("unit_price >= 0", name="ck_order_items_unit_price_non_negative"),
+        CheckConstraint("unit_cost_snapshot >= 0", name="ck_order_items_unit_cost_non_negative"),
+        CheckConstraint("line_total >= 0", name="ck_order_items_line_total_non_negative"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     order_id: Mapped[int] = mapped_column(
@@ -93,7 +126,6 @@ class OrderItem(Base):
     product_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    # Snapshot historique
     product_name: Mapped[str] = mapped_column(String(160), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
@@ -103,4 +135,3 @@ class OrderItem(Base):
     line_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
 
     order: Mapped[Order] = relationship("Order", back_populates="items")
-

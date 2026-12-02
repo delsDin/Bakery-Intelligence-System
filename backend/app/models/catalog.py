@@ -1,12 +1,20 @@
+"""Modèles SQLAlchemy du catalogue produits (catégories, produits et options).
+
+Ce module définit les tables categories, products et product_options ainsi que
+leurs contraintes d'intégrité sur les prix et délais de préparation.
+"""
+
 from decimal import Decimal
 
-from sqlalchemy import Boolean, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
 
 
 class Category(Base, TimestampMixin):
+    """Catégorie regroupant les produits du catalogue pâtissier."""
+
     __tablename__ = "categories"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -19,7 +27,14 @@ class Category(Base, TimestampMixin):
 
 
 class Product(Base, TimestampMixin):
+    """Produit pâtissier commercialisé dans le catalogue."""
+
     __tablename__ = "products"
+    __table_args__ = (
+        CheckConstraint("base_price >= 0", name="ck_products_base_price_non_negative"),
+        CheckConstraint("packaging_cost >= 0", name="ck_products_packaging_cost_non_negative"),
+        CheckConstraint("min_prep_hours >= 0", name="ck_products_min_prep_hours_non_negative"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     category_id: Mapped[int] = mapped_column(
@@ -48,16 +63,17 @@ class Product(Base, TimestampMixin):
 
 
 class ProductOption(Base, TimestampMixin):
+    """Option de personnalisation associée à un produit (taille, parfum, décoration)."""
+
     __tablename__ = "product_options"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     product_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    option_type: Mapped[str] = mapped_column(String(50), nullable=False)  # taille, parfum, decoration, message
+    option_type: Mapped[str] = mapped_column(String(50), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     price_delta: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     product: Mapped[Product] = relationship("Product", back_populates="options")
-

@@ -9,3 +9,5 @@ _tmp_*
 .pytest_cache
 *.egg-info/
 backend/media/
+*.egg-info/
+backend/media/

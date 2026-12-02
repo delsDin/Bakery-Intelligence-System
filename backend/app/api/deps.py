@@ -1,3 +1,10 @@
+"""Dépendances FastAPI d'authentification et de contrôle d'accès par rôles (RBAC).
+
+Ce module extrait et valide les jetons JWT Bearer pour le personnel et les
+clients, et expose la fabrique de dépendance require_roles pour protéger les
+endpoints selon les rôles cumulables du personnel.
+"""
+
 from collections.abc import Callable
 
 import jwt
@@ -13,13 +20,14 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _decode_token_or_401(credentials: HTTPAuthorizationCredentials | None) -> dict:
+    """Décode un jeton d'accès Bearer ou lève une erreur HTTP 401."""
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentification requise",
         )
     try:
-        return decode_access_token(credentials.credentials)
+        return decode_access_token(credentials.credentials, expected_type="access")
     except jwt.PyJWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -31,6 +39,7 @@ def get_current_staff(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
+    """Retourne le membre du personnel authentifié à partir du jeton d'accès."""
     payload = _decode_token_or_401(credentials)
     if payload.get("account_type") != "staff":
         raise HTTPException(
@@ -50,6 +59,7 @@ def get_current_customer(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> Customer:
+    """Retourne le client authentifié à partir du jeton d'accès."""
     payload = _decode_token_or_401(credentials)
     if payload.get("account_type") != "customer":
         raise HTTPException(
@@ -66,6 +76,7 @@ def get_current_customer(
 
 
 def require_roles(*allowed_roles: str) -> Callable[[User], User]:
+    """Vérifie que l'utilisateur personnel possède le rôle admin ou un rôle autorisé."""
     allowed = set(allowed_roles)
 
     def checker(current_user: User = Depends(get_current_staff)) -> User:
@@ -78,4 +89,3 @@ def require_roles(*allowed_roles: str) -> Callable[[User], User]:
         )
 
     return checker
-
