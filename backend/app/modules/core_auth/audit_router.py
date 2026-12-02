@@ -42,7 +42,17 @@ def list_audit_logs(
     return list(db.scalars(stmt).all())
 
 
-@router.post("/retention/run")
+class RetentionReportOut(BaseModel):
+    """Bilan structuré d'une simulation ou exécution de la politique de conservation."""
+
+    dry_run: bool
+    executed_at: str
+    policy_days: dict[str, int]
+    affected: dict[str, int]
+    audit_archive_path: str | None = None
+
+
+@router.post("/retention/run", response_model=RetentionReportOut)
 def execute_retention_policy(
     dry_run: bool = Query(default=True, description="Simulation sans suppression si True"),
     purge_audit_logs: bool = Query(default=False, description="Purge avec archivage JSONL des anciens logs d'audit"),

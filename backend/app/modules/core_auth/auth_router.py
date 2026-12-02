@@ -31,6 +31,7 @@ from app.modules.core_auth.schemas import (
     ChangePasswordRequest,
     CustomerLoginRequest,
     CustomerRegisterRequest,
+    MessageOut,
     PasswordResetConfirmRequest,
     PasswordResetRequest,
     PasswordResetRequestOut,
@@ -102,7 +103,7 @@ def staff_me(current_user: User = Depends(get_current_staff)):
     return current_user
 
 
-@router.post("/staff/logout-all")
+@router.post("/staff/logout-all", response_model=MessageOut)
 def staff_logout_all(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_staff),
@@ -121,7 +122,7 @@ def staff_logout_all(
     return {"message": "Toutes les sessions ont été révoquées"}
 
 
-@router.post("/staff/change-password")
+@router.post("/staff/change-password", response_model=MessageOut)
 def staff_change_password(
     payload: ChangePasswordRequest,
     db: Session = Depends(get_db),
@@ -213,7 +214,7 @@ def customer_me(current_customer: Customer = Depends(get_current_customer)):
     return current_customer
 
 
-@router.post("/customer/logout-all")
+@router.post("/customer/logout-all", response_model=MessageOut)
 def customer_logout_all(
     db: Session = Depends(get_db),
     current_customer: Customer = Depends(get_current_customer),
@@ -224,7 +225,7 @@ def customer_logout_all(
     return {"message": "Toutes les sessions ont été révoquées"}
 
 
-@router.post("/customer/change-password")
+@router.post("/customer/change-password", response_model=MessageOut)
 def customer_change_password(
     payload: ChangePasswordRequest,
     db: Session = Depends(get_db),
@@ -307,7 +308,7 @@ def request_password_reset(payload: PasswordResetRequest, request: Request, db: 
     )
 
 
-@router.post("/password-reset/confirm")
+@router.post("/password-reset/confirm", response_model=MessageOut)
 def confirm_password_reset(payload: PasswordResetConfirmRequest, db: Session = Depends(get_db)):
     """Valide un jeton temporaire à usage unique, met à jour le mot de passe et révoque les sessions."""
     try:

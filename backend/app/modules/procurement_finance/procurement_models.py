@@ -45,10 +45,10 @@ class Purchase(Base, TimestampMixin):
         Integer, ForeignKey("suppliers.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     recorded_by_user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     expense_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("expenses.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("expenses.id", ondelete="SET NULL"), nullable=True, index=True
     )
     purchase_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)

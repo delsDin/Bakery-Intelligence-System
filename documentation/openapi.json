@@ -19,7 +19,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/HealthCheckOut"
+                }
               }
             }
           }
@@ -108,7 +110,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MessageOut"
+                }
               }
             }
           }
@@ -143,7 +147,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MessageOut"
+                }
               }
             }
           },
@@ -289,7 +295,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MessageOut"
+                }
               }
             }
           }
@@ -324,7 +332,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MessageOut"
+                }
               }
             }
           },
@@ -453,7 +463,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/MessageOut"
+                }
               }
             }
           },
@@ -536,7 +548,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PermissionSpecOut"
+                  },
+                  "title": "Response List Declared Permissions Api Users Permissions Get"
+                }
               }
             }
           },
@@ -560,27 +578,60 @@
         ],
         "summary": "List Users",
         "operationId": "list_users_api_users_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/UserOut"
                   },
-                  "type": "array",
                   "title": "Response List Users Api Users Get"
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       },
       "post": {
         "tags": [
@@ -588,15 +639,20 @@
         ],
         "summary": "Create User",
         "operationId": "create_user_api_users_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UserCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -619,12 +675,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/users/{user_id}": {
@@ -823,7 +874,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionReportOut"
+                }
               }
             }
           },
@@ -947,7 +1000,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ModulesCapabilitiesOut"
+                }
               }
             }
           }
@@ -967,7 +1022,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ModuleManifestOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Modules Manifest Api Modules Manifest Get"
+                }
               }
             }
           }
@@ -1182,7 +1243,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductRecommendationOut"
+                  },
+                  "title": "Response Get My Recommendations Api Customers Me Recommendations Get"
+                }
               }
             }
           },
@@ -1530,7 +1597,7 @@
           "Catalogue"
         ],
         "summary": "List Categories",
-        "description": "Retourne les catégories du catalogue.",
+        "description": "Retourne les catégories du catalogue (paginées).",
         "operationId": "list_categories_api_categories_get",
         "parameters": [
           {
@@ -1541,6 +1608,27 @@
               "type": "boolean",
               "default": true,
               "title": "Active Only"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
             }
           }
         ],
@@ -1988,7 +2076,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductRecommendationOut"
+                  },
+                  "title": "Response Get Product Recommendations Api Products  Product Id  Recommendations Get"
+                }
               }
             }
           },
@@ -2235,19 +2329,52 @@
           "Médias et Galerie"
         ],
         "summary": "List Gallery Images",
-        "description": "Retourne la liste publique des photos de réalisations disponibles dans la galerie.",
+        "description": "Retourne la liste publique paginée des photos de réalisations disponibles dans la galerie.",
         "operationId": "list_gallery_images_api_media_gallery_get",
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/GalleryItemOut"
                   },
-                  "type": "array",
                   "title": "Response List Gallery Images Api Media Gallery Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -3559,7 +3686,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ProductionNeedItemOut"
+                  },
+                  "type": "array",
+                  "title": "Response Get Production Ingredient Needs Api Recipes Production Needs Get"
+                }
               }
             }
           }
@@ -3718,27 +3851,60 @@
         ],
         "summary": "List Stock Alerts",
         "operationId": "list_stock_alerts_api_inventory_alerts_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/IngredientOut"
                   },
-                  "type": "array",
                   "title": "Response List Stock Alerts Api Inventory Alerts Get"
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/inventory/movements": {
@@ -4501,7 +4667,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "List Couriers",
-        "description": "Liste les livreurs enregistrés.",
+        "description": "Liste les livreurs enregistrés (paginés).",
         "operationId": "list_couriers_api_deliveries_couriers_get",
         "security": [
           {
@@ -4517,6 +4683,27 @@
               "type": "boolean",
               "default": true,
               "title": "Active Only"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
             }
           }
         ],
@@ -4680,6 +4867,27 @@
               ],
               "title": "Status Filter"
             }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
           }
         ],
         "responses": {
@@ -4797,7 +5005,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TrackingSnapshotOut"
+                }
               }
             }
           },
@@ -4919,7 +5129,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TrackingSnapshotOut"
+                }
               }
             }
           },
@@ -5082,27 +5294,60 @@
         "summary": "List My Favorites",
         "description": "Retourne les produits enregistrés en favoris par le client connecté.",
         "operationId": "list_my_favorites_api_engagement_favorites_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ProductOut"
                   },
-                  "type": "array",
                   "title": "Response List My Favorites Api Engagement Favorites Get"
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/engagement/favorites/{product_id}": {
@@ -5134,7 +5379,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/FavoriteActionOut"
+                }
               }
             }
           },
@@ -5721,7 +5968,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BehaviorAnalyticsSummaryOut"
+                }
               }
             }
           },
@@ -5779,7 +6028,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerBehaviorProfileOut"
+                }
               }
             }
           },
@@ -5913,7 +6164,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardKpisOut"
+                }
               }
             }
           },
@@ -6283,7 +6536,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RfmSegmentOut"
+                  },
+                  "title": "Response Get Customer Rfm Segments Api Analytics Segments Get"
+                }
               }
             }
           },
@@ -6313,7 +6572,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshSegmentsOut"
+                }
               }
             }
           }
@@ -6373,7 +6634,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SalesForecastOut"
+                  },
+                  "title": "Response Get Sales Forecasts Api Analytics Forecasts Sales Get"
+                }
               }
             }
           },
@@ -6422,7 +6689,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshForecastsOut"
+                }
               }
             }
           },
@@ -6487,7 +6756,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SalesForecastHistoryOut"
+                  },
+                  "title": "Response Get Sales Forecast History Api Analytics Forecasts History Get"
+                }
               }
             }
           },
@@ -6548,7 +6823,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IngredientForecastOut"
+                  },
+                  "title": "Response Get Ingredient Forecasts Api Analytics Forecasts Ingredients Get"
+                }
               }
             }
           },
@@ -6578,7 +6859,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionsEvaluationOut"
+                }
               }
             }
           }
@@ -6603,7 +6886,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DataReadinessOut"
+                }
               }
             }
           }
@@ -6715,23 +7000,62 @@
           "Assistants intelligents"
         ],
         "summary": "List My Pending Actions",
-        "description": "Liste les actions en attente proposées au membre du personnel connecté.",
+        "description": "Liste les actions en attente proposées au membre du personnel connecté (paginées).",
         "operationId": "list_my_pending_actions_api_assistant_staff_actions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PendingActionOut"
+                  },
+                  "title": "Response List My Pending Actions Api Assistant Staff Actions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/assistant/staff/actions/{action_id}/confirm": {
@@ -6763,7 +7087,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResolutionOut"
+                }
               }
             }
           },
@@ -6809,7 +7135,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResolutionOut"
+                }
               }
             }
           },
@@ -6901,7 +7229,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppWebhookAckOut"
+                }
               }
             }
           }
@@ -6911,6 +7241,59 @@
   },
   "components": {
     "schemas": {
+      "ActionResolutionOut": {
+        "properties": {
+          "action_id": {
+            "type": "integer",
+            "title": "Action Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action_id",
+          "status"
+        ],
+        "title": "ActionResolutionOut",
+        "description": "Résultat de confirmation ou d'annulation d'une action assistant."
+      },
       "AssistantAnswerOut": {
         "properties": {
           "assistant": {
@@ -7029,6 +7412,85 @@
           "created_at"
         ],
         "title": "AuditLogOut"
+      },
+      "BehaviorAnalyticsSummaryOut": {
+        "properties": {
+          "period_days": {
+            "type": "integer",
+            "title": "Period Days"
+          },
+          "total_events": {
+            "type": "integer",
+            "title": "Total Events"
+          },
+          "unique_sessions": {
+            "type": "integer",
+            "title": "Unique Sessions"
+          },
+          "identified_customers": {
+            "type": "integer",
+            "title": "Identified Customers"
+          },
+          "events_by_type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Events By Type"
+          },
+          "top_viewed_products": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Top Viewed Products"
+          },
+          "top_engaged_products": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Top Engaged Products"
+          },
+          "top_clicked_elements": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Top Clicked Elements"
+          },
+          "top_searches": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Top Searches"
+          },
+          "conversion_funnel": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Conversion Funnel"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_days",
+          "total_events",
+          "unique_sessions",
+          "identified_customers",
+          "events_by_type",
+          "top_viewed_products",
+          "top_engaged_products",
+          "top_clicked_elements",
+          "top_searches",
+          "conversion_funnel"
+        ],
+        "title": "BehaviorAnalyticsSummaryOut",
+        "description": "Synthèse globale d'engagement comportemental et d'entonnoir de conversion."
       },
       "BehaviorBatchOut": {
         "properties": {
@@ -7986,6 +8448,60 @@
         "title": "CustomerAddressOut",
         "description": "Représentation d'une adresse client enregistrée."
       },
+      "CustomerBehaviorProfileOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "customer_name": {
+            "type": "string",
+            "title": "Customer Name"
+          },
+          "period_days": {
+            "type": "integer",
+            "title": "Period Days"
+          },
+          "total_events": {
+            "type": "integer",
+            "title": "Total Events"
+          },
+          "product_interests": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Product Interests"
+          },
+          "recent_searches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recent Searches"
+          },
+          "recent_clicks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recent Clicks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "period_days",
+          "total_events",
+          "product_interests",
+          "recent_searches",
+          "recent_clicks"
+        ],
+        "title": "CustomerBehaviorProfileOut",
+        "description": "Profil comportemental et centres d'intérêt d'un client spécifique."
+      },
       "CustomerCreate": {
         "properties": {
           "first_name": {
@@ -8481,6 +8997,210 @@
         "type": "object",
         "title": "CustomerUpdate",
         "description": "Données de mise à jour d'une fiche client par le personnel."
+      },
+      "DailySalesPointOut": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "title": "Date"
+          },
+          "revenue": {
+            "type": "number",
+            "title": "Revenue"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "revenue"
+        ],
+        "title": "DailySalesPointOut",
+        "description": "Point journalier d'évolution du chiffre d'affaires."
+      },
+      "DashboardKpisOut": {
+        "properties": {
+          "revenue_today": {
+            "type": "number",
+            "title": "Revenue Today"
+          },
+          "revenue_month": {
+            "type": "number",
+            "title": "Revenue Month"
+          },
+          "filtered_revenue": {
+            "type": "number",
+            "title": "Filtered Revenue"
+          },
+          "total_orders": {
+            "type": "integer",
+            "title": "Total Orders"
+          },
+          "pending_orders": {
+            "type": "integer",
+            "title": "Pending Orders"
+          },
+          "pending_deliveries": {
+            "type": "integer",
+            "title": "Pending Deliveries"
+          },
+          "payments_received": {
+            "type": "number",
+            "title": "Payments Received"
+          },
+          "customer_balance_due": {
+            "type": "number",
+            "title": "Customer Balance Due"
+          },
+          "total_expenses": {
+            "type": "number",
+            "title": "Total Expenses"
+          },
+          "low_stock_alerts_count": {
+            "type": "integer",
+            "title": "Low Stock Alerts Count"
+          },
+          "top_products": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardProductStatOut"
+            },
+            "type": "array",
+            "title": "Top Products"
+          },
+          "most_profitable_products": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardProductStatOut"
+            },
+            "type": "array",
+            "title": "Most Profitable Products"
+          },
+          "sales_evolution": {
+            "items": {
+              "$ref": "#/components/schemas/DailySalesPointOut"
+            },
+            "type": "array",
+            "title": "Sales Evolution"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revenue_today",
+          "revenue_month",
+          "filtered_revenue",
+          "total_orders",
+          "pending_orders",
+          "pending_deliveries",
+          "payments_received",
+          "customer_balance_due",
+          "total_expenses",
+          "low_stock_alerts_count",
+          "top_products",
+          "most_profitable_products",
+          "sales_evolution"
+        ],
+        "title": "DashboardKpisOut",
+        "description": "Indicateurs clés agrégés du tableau de bord atelier."
+      },
+      "DashboardProductStatOut": {
+        "properties": {
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "units_sold": {
+            "type": "integer",
+            "title": "Units Sold"
+          },
+          "revenue": {
+            "type": "number",
+            "title": "Revenue"
+          },
+          "production_cost": {
+            "type": "number",
+            "title": "Production Cost"
+          },
+          "estimated_gross_margin": {
+            "type": "number",
+            "title": "Estimated Gross Margin"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_name",
+          "units_sold",
+          "revenue",
+          "production_cost",
+          "estimated_gross_margin"
+        ],
+        "title": "DashboardProductStatOut",
+        "description": "Performance commerciale et marge d'un produit sur la période."
+      },
+      "DataReadinessModelOut": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "progress_pct": {
+            "type": "number",
+            "title": "Progress Pct"
+          },
+          "criteria": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Criteria"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "status",
+          "ready",
+          "progress_pct",
+          "criteria"
+        ],
+        "title": "DataReadinessModelOut",
+        "description": "État de préparation des données pour un modèle ML avancé."
+      },
+      "DataReadinessOut": {
+        "properties": {
+          "collected_metrics": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Collected Metrics"
+          },
+          "overall_status": {
+            "type": "string",
+            "title": "Overall Status"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/DataReadinessModelOut"
+            },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "collected_metrics",
+          "overall_status",
+          "models"
+        ],
+        "title": "DataReadinessOut",
+        "description": "Rapport de maturité des données collectées avant entraînement ML avancé."
       },
       "DeliveryConfirmRequest": {
         "properties": {
@@ -9077,6 +9797,20 @@
         ],
         "title": "ExpenseOut"
       },
+      "FavoriteActionOut": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "FavoriteActionOut",
+        "description": "Confirmation d'ajout aux favoris."
+      },
       "GalleryItemOut": {
         "properties": {
           "filename": {
@@ -9408,6 +10142,30 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HealthCheckOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "database": {
+            "type": "string",
+            "title": "Database"
+          },
+          "environment": {
+            "type": "string",
+            "title": "Environment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "database",
+          "environment"
+        ],
+        "title": "HealthCheckOut",
+        "description": "État de disponibilité de l'API et de la base de données."
+      },
       "IngredientCreate": {
         "properties": {
           "name": {
@@ -9468,6 +10226,86 @@
           "unit"
         ],
         "title": "IngredientCreate"
+      },
+      "IngredientForecastOut": {
+        "properties": {
+          "ingredient_id": {
+            "type": "integer",
+            "title": "Ingredient Id"
+          },
+          "ingredient_name": {
+            "type": "string",
+            "title": "Ingredient Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "horizon_days": {
+            "type": "integer",
+            "title": "Horizon Days"
+          },
+          "predicted_quantity": {
+            "type": "number",
+            "title": "Predicted Quantity"
+          },
+          "waste_rate_pct": {
+            "type": "number",
+            "title": "Waste Rate Pct"
+          },
+          "safety_margin_pct": {
+            "type": "number",
+            "title": "Safety Margin Pct"
+          },
+          "adjusted_quantity": {
+            "type": "number",
+            "title": "Adjusted Quantity"
+          },
+          "current_stock": {
+            "type": "number",
+            "title": "Current Stock"
+          },
+          "recommended_purchase_quantity": {
+            "type": "number",
+            "title": "Recommended Purchase Quantity"
+          },
+          "estimated_purchase_cost": {
+            "type": "number",
+            "title": "Estimated Purchase Cost"
+          },
+          "reliability_tier": {
+            "type": "string",
+            "title": "Reliability Tier"
+          },
+          "reliability_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reliability Warning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ingredient_id",
+          "ingredient_name",
+          "unit",
+          "horizon_days",
+          "predicted_quantity",
+          "waste_rate_pct",
+          "safety_margin_pct",
+          "adjusted_quantity",
+          "current_stock",
+          "recommended_purchase_quantity",
+          "estimated_purchase_cost",
+          "reliability_tier"
+        ],
+        "title": "IngredientForecastOut",
+        "description": "Prévision de besoin matière première avec pertes, marge et fiabilité."
       },
       "IngredientOut": {
         "properties": {
@@ -9754,6 +10592,111 @@
         ],
         "title": "MediaUploadOut",
         "description": "Schéma de réponse après upload et compression d'une image."
+      },
+      "MessageOut": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "MessageOut",
+        "description": "Réponse textuelle standard d'une opération d'authentification ou de sécurité."
+      },
+      "ModuleManifestOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dependencies"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions"
+          },
+          "openapi_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Openapi Tags"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "display_name",
+          "description",
+          "required",
+          "enabled",
+          "dependencies",
+          "permissions",
+          "openapi_tags"
+        ],
+        "title": "ModuleManifestOut",
+        "description": "Vue détaillée d'un module métier enregistrée dans le moteur."
+      },
+      "ModulesCapabilitiesOut": {
+        "properties": {
+          "modules": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Modules"
+          },
+          "active_modules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Active Modules"
+          },
+          "features": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Features"
+          }
+        },
+        "type": "object",
+        "required": [
+          "modules",
+          "active_modules",
+          "features"
+        ],
+        "title": "ModulesCapabilitiesOut",
+        "description": "Carte publique des modules et options activés pour le frontend."
       },
       "MyReferralSummaryOut": {
         "properties": {
@@ -10601,6 +11544,72 @@
         ],
         "title": "PaymentUpdate"
       },
+      "PendingActionOut": {
+        "properties": {
+          "action_id": {
+            "type": "integer",
+            "title": "Action Id"
+          },
+          "action_type": {
+            "type": "string",
+            "title": "Action Type"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action_id",
+          "action_type",
+          "summary",
+          "status",
+          "expires_at"
+        ],
+        "title": "PendingActionOut",
+        "description": "Action proposée par l'assistant personnel en attente de validation humaine."
+      },
+      "PermissionSpecOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "module": {
+            "type": "string",
+            "title": "Module"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "default_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Default Roles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "module",
+          "description",
+          "default_roles"
+        ],
+        "title": "PermissionSpecOut",
+        "description": "Spécification publique d'une permission déclarée par un module métier."
+      },
       "ProductCreate": {
         "properties": {
           "category_id": {
@@ -10899,6 +11908,61 @@
         ],
         "title": "ProductOut"
       },
+      "ProductRecommendationOut": {
+        "properties": {
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "base_price": {
+            "type": "number",
+            "title": "Base Price"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "co_occurrence_count": {
+            "type": "integer",
+            "title": "Co Occurrence Count",
+            "default": 0
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "default": 0.0
+          },
+          "lift": {
+            "type": "number",
+            "title": "Lift",
+            "default": 0.0
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_name",
+          "base_price",
+          "source"
+        ],
+        "title": "ProductRecommendationOut",
+        "description": "Produit recommandé par co-occurrence, profil client ou démarrage à froid."
+      },
       "ProductUpdate": {
         "properties": {
           "category_id": {
@@ -11045,6 +12109,115 @@
         },
         "type": "object",
         "title": "ProductUpdate"
+      },
+      "ProductionNeedItemOut": {
+        "properties": {
+          "ingredient_id": {
+            "type": "integer",
+            "title": "Ingredient Id"
+          },
+          "ingredient_name": {
+            "type": "string",
+            "title": "Ingredient Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "required_quantity": {
+            "type": "number",
+            "title": "Required Quantity"
+          },
+          "current_stock": {
+            "type": "number",
+            "title": "Current Stock"
+          },
+          "shortage_quantity": {
+            "type": "number",
+            "title": "Shortage Quantity"
+          },
+          "is_shortage": {
+            "type": "boolean",
+            "title": "Is Shortage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ingredient_id",
+          "ingredient_name",
+          "unit",
+          "required_quantity",
+          "current_stock",
+          "shortage_quantity",
+          "is_shortage"
+        ],
+        "title": "ProductionNeedItemOut",
+        "description": "Besoin agrégé d'un ingrédient pour les commandes en cours."
+      },
+      "PromotionCampaignEvalOut": {
+        "properties": {
+          "promotion_id": {
+            "type": "integer",
+            "title": "Promotion Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "orders_count": {
+            "type": "integer",
+            "title": "Orders Count"
+          },
+          "total_sales": {
+            "type": "number",
+            "title": "Total Sales"
+          },
+          "total_discount_given": {
+            "type": "number",
+            "title": "Total Discount Given"
+          },
+          "estimated_gross_margin": {
+            "type": "number",
+            "title": "Estimated Gross Margin"
+          },
+          "avg_order_value": {
+            "type": "number",
+            "title": "Avg Order Value"
+          },
+          "aov_uplift_pct": {
+            "type": "number",
+            "title": "Aov Uplift Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "promotion_id",
+          "name",
+          "is_active",
+          "orders_count",
+          "total_sales",
+          "total_discount_given",
+          "estimated_gross_margin",
+          "avg_order_value",
+          "aov_uplift_pct"
+        ],
+        "title": "PromotionCampaignEvalOut",
+        "description": "Performance détaillée d'une campagne promotionnelle."
       },
       "PromotionCreate": {
         "properties": {
@@ -11657,6 +12830,33 @@
         "title": "PromotionValidateRequest",
         "description": "Demande publique de validation d'un coupon ou d'un lien de promotion."
       },
+      "PromotionsEvaluationOut": {
+        "properties": {
+          "baseline_non_promo_orders": {
+            "type": "integer",
+            "title": "Baseline Non Promo Orders"
+          },
+          "baseline_avg_order_value": {
+            "type": "number",
+            "title": "Baseline Avg Order Value"
+          },
+          "campaigns": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionCampaignEvalOut"
+            },
+            "type": "array",
+            "title": "Campaigns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "baseline_non_promo_orders",
+          "baseline_avg_order_value",
+          "campaigns"
+        ],
+        "title": "PromotionsEvaluationOut",
+        "description": "Évaluation comparative globale des campagnes promotionnelles."
+      },
       "PurchaseCreate": {
         "properties": {
           "supplier_id": {
@@ -12153,6 +13353,39 @@
         "title": "ReferralStatus",
         "description": "Statut d'un parrainage."
       },
+      "RefreshForecastsOut": {
+        "properties": {
+          "forecasts_updated": {
+            "type": "integer",
+            "title": "Forecasts Updated"
+          },
+          "horizon_days": {
+            "type": "integer",
+            "title": "Horizon Days"
+          }
+        },
+        "type": "object",
+        "required": [
+          "forecasts_updated",
+          "horizon_days"
+        ],
+        "title": "RefreshForecastsOut",
+        "description": "Bilan d'actualisation persistante des prévisions de ventes."
+      },
+      "RefreshSegmentsOut": {
+        "properties": {
+          "segments_updated": {
+            "type": "integer",
+            "title": "Segments Updated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "segments_updated"
+        ],
+        "title": "RefreshSegmentsOut",
+        "description": "Bilan d'actualisation persistante des segments RFM."
+      },
       "RefreshTokenRequest": {
         "properties": {
           "refresh_token": {
@@ -12167,6 +13400,52 @@
         ],
         "title": "RefreshTokenRequest",
         "description": "Requête de renouvellement de session à partir d'un jeton de rafraîchissement."
+      },
+      "RetentionReportOut": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "executed_at": {
+            "type": "string",
+            "title": "Executed At"
+          },
+          "policy_days": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Policy Days"
+          },
+          "affected": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Affected"
+          },
+          "audit_archive_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Archive Path"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dry_run",
+          "executed_at",
+          "policy_days",
+          "affected"
+        ],
+        "title": "RetentionReportOut",
+        "description": "Bilan structuré d'une simulation ou exécution de la politique de conservation."
       },
       "ReviewCreate": {
         "properties": {
@@ -12267,6 +13546,86 @@
         "title": "ReviewOut",
         "description": "Représentation d'un avis client."
       },
+      "RfmSegmentOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "customer_name": {
+            "type": "string",
+            "title": "Customer Name"
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone"
+          },
+          "recency_days": {
+            "type": "integer",
+            "title": "Recency Days"
+          },
+          "frequency_count": {
+            "type": "integer",
+            "title": "Frequency Count"
+          },
+          "monetary_total": {
+            "type": "number",
+            "title": "Monetary Total"
+          },
+          "r_score": {
+            "type": "integer",
+            "title": "R Score"
+          },
+          "f_score": {
+            "type": "integer",
+            "title": "F Score"
+          },
+          "m_score": {
+            "type": "integer",
+            "title": "M Score"
+          },
+          "segment_label": {
+            "type": "string",
+            "title": "Segment Label"
+          },
+          "previous_segment_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Segment Label"
+          },
+          "segment_changed": {
+            "type": "boolean",
+            "title": "Segment Changed",
+            "default": false
+          },
+          "churn_alert": {
+            "type": "boolean",
+            "title": "Churn Alert",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "phone",
+          "recency_days",
+          "frequency_count",
+          "monetary_total",
+          "r_score",
+          "f_score",
+          "m_score",
+          "segment_label"
+        ],
+        "title": "RfmSegmentOut",
+        "description": "Profil de segmentation RFM et alerte de migration d'un client."
+      },
       "RoleOut": {
         "properties": {
           "id": {
@@ -12301,6 +13660,191 @@
         ],
         "title": "RoleOut",
         "description": "Représentation publique d'un rôle personnel."
+      },
+      "SalesForecastHistoryOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "horizon_days": {
+            "type": "integer",
+            "title": "Horizon Days"
+          },
+          "predicted_units": {
+            "type": "number",
+            "title": "Predicted Units"
+          },
+          "predicted_revenue": {
+            "type": "number",
+            "title": "Predicted Revenue"
+          },
+          "confidence_level": {
+            "type": "string",
+            "title": "Confidence Level"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mape": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mape"
+          },
+          "computed_at": {
+            "type": "string",
+            "title": "Computed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "horizon_days",
+          "predicted_units",
+          "predicted_revenue",
+          "confidence_level",
+          "computed_at"
+        ],
+        "title": "SalesForecastHistoryOut",
+        "description": "Enregistrement historique d'une prévision persistée."
+      },
+      "SalesForecastOut": {
+        "properties": {
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "horizon_days": {
+            "type": "integer",
+            "title": "Horizon Days"
+          },
+          "observed_days": {
+            "type": "integer",
+            "title": "Observed Days"
+          },
+          "predicted_units": {
+            "type": "number",
+            "title": "Predicted Units"
+          },
+          "predicted_units_min": {
+            "type": "number",
+            "title": "Predicted Units Min"
+          },
+          "predicted_units_max": {
+            "type": "number",
+            "title": "Predicted Units Max"
+          },
+          "predicted_revenue": {
+            "type": "number",
+            "title": "Predicted Revenue"
+          },
+          "confidence_level": {
+            "type": "string",
+            "title": "Confidence Level"
+          },
+          "reliability_tier": {
+            "type": "string",
+            "title": "Reliability Tier"
+          },
+          "reliability_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reliability Warning"
+          },
+          "seasonality_applied": {
+            "type": "boolean",
+            "title": "Seasonality Applied"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mape": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mape"
+          },
+          "baseline_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Mae"
+          },
+          "beats_naive_baseline": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Beats Naive Baseline"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_name",
+          "horizon_days",
+          "observed_days",
+          "predicted_units",
+          "predicted_units_min",
+          "predicted_units_max",
+          "predicted_revenue",
+          "confidence_level",
+          "reliability_tier",
+          "seasonality_applied"
+        ],
+        "title": "SalesForecastOut",
+        "description": "Prévision de ventes produit assortie d'indicateurs de fiabilité."
       },
       "ShopSettingsOut": {
         "properties": {
@@ -13106,6 +14650,101 @@
         "title": "TokenResponse",
         "description": "Réponse contenant les jetons JWT d'accès et de rafraîchissement."
       },
+      "TrackingSnapshotOut": {
+        "properties": {
+          "event": {
+            "type": "string",
+            "title": "Event"
+          },
+          "delivery_id": {
+            "type": "integer",
+            "title": "Delivery Id"
+          },
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "courier_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Name"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
+          },
+          "last_location_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Location At"
+          },
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed At"
+          },
+          "proof_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof Image Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event",
+          "delivery_id",
+          "order_id",
+          "status"
+        ],
+        "title": "TrackingSnapshotOut",
+        "description": "Instantané de statut et de position GPS d'une livraison."
+      },
       "UserCreate": {
         "properties": {
           "full_name": {
@@ -13364,6 +15003,68 @@
         ],
         "title": "WalletTransactionType",
         "description": "Nature d'un mouvement sur le portefeuille client interne."
+      },
+      "WhatsAppReplyItemOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone"
+          },
+          "intent": {
+            "type": "string",
+            "title": "Intent"
+          },
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "phone",
+          "intent",
+          "answer"
+        ],
+        "title": "WhatsAppReplyItemOut",
+        "description": "Réponse générée pour un message client WhatsApp."
+      },
+      "WhatsAppWebhookAckOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "processed": {
+            "type": "integer",
+            "title": "Processed"
+          },
+          "replies": {
+            "items": {
+              "$ref": "#/components/schemas/WhatsAppReplyItemOut"
+            },
+            "type": "array",
+            "title": "Replies",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "processed"
+        ],
+        "title": "WhatsAppWebhookAckOut",
+        "description": "Accusé de réception du webhook Meta WhatsApp."
       }
     },
     "securitySchemes": {

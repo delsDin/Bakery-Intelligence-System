@@ -35,7 +35,7 @@ class StockMovement(Base, TimestampMixin):
         Integer, ForeignKey("ingredients.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     movement_type: Mapped[StockMovementType] = mapped_column(
         Enum(StockMovementType, native_enum=False), nullable=False

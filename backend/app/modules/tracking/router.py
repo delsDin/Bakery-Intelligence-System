@@ -16,10 +16,12 @@ from app.core.rate_limit import tracking_rate_limiter
 from app.models import Customer, User
 from app.modules.tracking.permissions import TRACKING_ANALYTICS_READ
 from app.modules.tracking.schemas import (
+    BehaviorAnalyticsSummaryOut,
     BehaviorBatchOut,
     BehaviorEventBatchCreate,
     BehaviorEventCreate,
     BehaviorEventOut,
+    CustomerBehaviorProfileOut,
     LinkSessionOut,
     LinkSessionRequest,
 )
@@ -91,7 +93,7 @@ def link_anonymous_session(
     )
 
 
-@router.get("/analytics/summary")
+@router.get("/analytics/summary", response_model=BehaviorAnalyticsSummaryOut)
 def get_behavior_summary(
     days: int = Query(default=30, ge=1, le=365),
     top_n: int = Query(default=10, ge=1, le=50),
@@ -102,7 +104,7 @@ def get_behavior_summary(
     return behavior_service.get_behavior_analytics_summary(db=db, days=days, top_n=top_n)
 
 
-@router.get("/analytics/customers/{customer_id}")
+@router.get("/analytics/customers/{customer_id}", response_model=CustomerBehaviorProfileOut)
 def get_customer_behavior(
     customer_id: int,
     days: int = Query(default=90, ge=1, le=365),

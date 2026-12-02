@@ -1,10 +1,14 @@
 from decimal import Decimal
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
+from app.modules.production_inventory.permissions import INGREDIENTS_MANAGE, INGREDIENTS_READ, RECIPES_MANAGE
 from app.core.database import get_db
 from app.core.modules import require_module
 from app.models import Ingredient, Product, Recipe, RecipeItem, User
@@ -28,7 +32,7 @@ def list_ingredients(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_READ)),
 ):
     return list(db.scalars(select(Ingredient).order_by(Ingredient.name).offset(skip).limit(limit)).all())
 
@@ -37,7 +41,7 @@ def list_ingredients(
 def create_ingredient(
     payload: IngredientCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_MANAGE)),
 ):
     if db.scalar(select(Ingredient).where(Ingredient.name == payload.name)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cet ingrédient existe déjà")
@@ -53,7 +57,7 @@ def update_ingredient(
     ingredient_id: int,
     payload: IngredientUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_MANAGE)),
 ):
     ingredient = db.get(Ingredient, ingredient_id)
     if ingredient is None:
@@ -72,10 +76,22 @@ def update_ingredient(
     return ingredient
 
 
-@router.get("/production-needs")
+class ProductionNeedItemOut(BaseModel):
+    """Besoin agrégé d'un ingrédient pour les commandes en cours."""
+
+    ingredient_id: int
+    ingredient_name: str
+    unit: str
+    required_quantity: float
+    current_stock: float
+    shortage_quantity: float
+    is_shortage: bool
+
+
+@router.get("/production-needs", response_model=list[ProductionNeedItemOut])
 def get_production_ingredient_needs(
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_READ)),
 ):
     return compute_production_ingredient_needs(db)
 
@@ -84,7 +100,7 @@ def get_production_ingredient_needs(
 def create_or_replace_recipe(
     payload: RecipeCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production")),
+    _: User = Depends(require_permission(RECIPES_MANAGE)),
 ):
     product = db.get(Product, payload.product_id)
     if product is None:
@@ -128,7 +144,7 @@ def create_or_replace_recipe(
 def get_recipe_detail(
     product_id: int,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_READ)),
 ):
     product = db.get(Product, product_id)
     if product is None or product.recipe is None:
@@ -158,7 +174,7 @@ def get_recipe_detail(
 def get_recipe_cost(
     product_id: int,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_READ)),
 ):
     product = db.get(Product, product_id)
     if product is None or product.recipe is None:

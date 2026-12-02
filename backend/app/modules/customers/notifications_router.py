@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_customer, require_roles
+from app.api.deps import get_current_customer, require_permission
+from app.modules.customers.permissions import NOTIFICATIONS_SEND
 from app.core.database import get_db
 from app.models import Customer, Notification, User
 from app.modules.customers.schemas import NotificationCreate, NotificationOut
@@ -31,7 +32,7 @@ def list_my_notifications(
 def create_notification(
     payload: NotificationCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(NOTIFICATIONS_SEND)),
 ):
     notification = Notification(**payload.model_dump())
     db.add(notification)

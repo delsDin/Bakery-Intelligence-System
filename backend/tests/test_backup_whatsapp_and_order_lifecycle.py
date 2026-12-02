@@ -1,4 +1,4 @@
-"""Tests dédiés aux correctifs P0 d'exploitation, WhatsApp et cohérence métier.
+"""Tests dédiés aux sauvegardes, à la fiabilité WhatsApp et au cycle des commandes.
 
 Couvre les sauvegardes PostgreSQL/médias restaurables, l'idempotence wamid et
 les statuts de livraison WhatsApp, la restitution des quotas promo/paiements/
@@ -38,7 +38,7 @@ def _sign_meta(body_bytes: bytes, secret: str) -> str:
     return "sha256=" + hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
 
 
-def test_p0_backup_restore_scripts_integrity_and_media_support():
+def test_backup_restore_scripts_integrity_and_media_support():
     """Vérifie que les scripts de sauvegarde et restauration incluent --clean, médias et vérification."""
     scripts_dir = Path(__file__).resolve().parents[2] / "deployment" / "scripts"
     backup_txt = (scripts_dir / "backup_postgres.sh").read_text(encoding="utf-8")
@@ -60,9 +60,9 @@ def test_p0_backup_restore_scripts_integrity_and_media_support():
     assert "trap cleanup EXIT" in verify_txt
 
 
-def test_p0_whatsapp_wamid_dedup_statuses_and_unsupported_media(client, monkeypatch):
+def test_whatsapp_wamid_dedup_statuses_and_unsupported_media(client, monkeypatch):
     """Vérifie la déduplication wamid, la réponse média non supporté et les statuts Meta."""
-    secret = "test-meta-secret-p0"
+    secret = "test-meta-secret-webhook"
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     monkeypatch.setattr(settings, "WHATSAPP_ENABLED", False)
 
@@ -223,7 +223,7 @@ def test_p0_whatsapp_wamid_dedup_statuses_and_unsupported_media(client, monkeypa
         db3.close()
 
 
-def test_p0_order_cancellation_refunds_payments_promo_quota_and_restocks(client):
+def test_order_cancellation_refunds_payments_promo_quota_and_restocks(client):
     """Vérifie la restitution du coupon, le remboursement paiement et la réintégration stock sur annulation."""
     headers = _admin_headers(client)
 
@@ -347,7 +347,7 @@ def test_p0_order_cancellation_refunds_payments_promo_quota_and_restocks(client)
     assert Decimal(order2.json()["discount_amount"]) == Decimal("2000.00")
 
 
-def test_p0_delivery_start_blocked_until_order_is_ready(client):
+def test_delivery_start_blocked_until_order_is_ready(client):
     """Empêche le démarrage d'une livraison tant que la commande n'est pas prête ou si elle est annulée."""
     headers = _admin_headers(client)
 

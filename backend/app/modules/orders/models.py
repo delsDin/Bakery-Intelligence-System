@@ -75,10 +75,10 @@ class Order(Base, TimestampMixin):
         Integer, ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     created_by_user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     promotion_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("promotions.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("promotions.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
     channel: Mapped[OrderChannel] = mapped_column(

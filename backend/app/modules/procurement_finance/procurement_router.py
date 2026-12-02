@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
+from app.modules.procurement_finance.permissions import PURCHASES_MANAGE, SUPPLIERS_MANAGE
 from app.core.database import get_db
 from app.core.modules import require_module
 from app.models import Purchase, Supplier, User
@@ -107,7 +108,7 @@ def list_suppliers(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(SUPPLIERS_MANAGE)),
 ):
     """Liste les fournisseurs enregistrés."""
     stmt = select(Supplier)
@@ -120,7 +121,7 @@ def list_suppliers(
 def create_supplier(
     payload: SupplierCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(SUPPLIERS_MANAGE)),
 ):
     """Crée une nouvelle fiche fournisseur."""
     if db.scalar(select(Supplier).where(Supplier.name == payload.name)) is not None:
@@ -137,7 +138,7 @@ def update_supplier(
     supplier_id: int,
     payload: SupplierUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(SUPPLIERS_MANAGE)),
 ):
     """Met à jour les informations d'un fournisseur."""
     supplier = db.get(Supplier, supplier_id)
@@ -163,7 +164,7 @@ def list_purchases(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(PURCHASES_MANAGE)),
 ):
     """Liste l'historique des achats fournisseurs."""
     stmt = select(Purchase)
@@ -176,7 +177,7 @@ def list_purchases(
 def create_purchase(
     payload: PurchaseCreate,
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("admin", "stocks_finances")),
+    staff: User = Depends(require_permission(PURCHASES_MANAGE)),
 ):
     """Enregistre un achat fournisseur avec mise à jour automatique des stocks, CUMP et dépenses."""
     return procurement_service.record_purchase(

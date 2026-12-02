@@ -274,6 +274,49 @@ def _compute_backtest_metrics(dates: list[date], values: list[float]) -> tuple[D
     return mae, mape
 
 
+def _compute_naive_baseline_mae(values: list[float]) -> Decimal | None:
+    """Calcule la MAE d'une baseline naïve de persistance (prédiction = valeur de la veille)."""
+    n = len(values)
+    if n < 7:
+        return None
+    eval_window = min(7, n // 3)
+    errors = [abs(values[idx] - values[idx - 1]) for idx in range(n - eval_window, n)]
+    if not errors:
+        return None
+    return Decimal(str(round(sum(errors) / len(errors), 4))).quantize(Decimal("0.0001"))
+
+
+def _classify_forecast_reliability(
+    observed_days: int,
+    mae: Decimal | None,
+    mape: Decimal | None,
+    baseline_mae: Decimal | None,
+) -> tuple[str, bool | None, str | None]:
+    """Qualifie la fiabilité opérationnelle d'une prévision avant recommandation."""
+    beats_naive = (
+        bool(mae <= baseline_mae) if (mae is not None and baseline_mae is not None) else None
+    )
+    if observed_days < 7:
+        return (
+            "insuffisant",
+            beats_naive,
+            "Historique insuffisant (< 7 jours) : prévision indicative uniquement.",
+        )
+    if observed_days < 14 or (mape is not None and mape > Decimal("40")):
+        return (
+            "faible",
+            beats_naive,
+            "Fiabilité faible : collectez davantage d'historique avant d'automatiser les décisions.",
+        )
+    if observed_days < 28 or (mape is not None and mape > Decimal("20")) or beats_naive is False:
+        return (
+            "moyenne",
+            beats_naive,
+            None,
+        )
+    return ("elevee", beats_naive, None)
+
+
 def forecast_product_sales(
     db: Session,
     horizon_days: int = 7,
@@ -355,6 +398,20 @@ def forecast_product_sales(
         )
         predicted_revenue = (predicted_units * avg_unit_price).quantize(Decimal("0.01"))
         mae, mape = _compute_backtest_metrics(date_list, series)
+        baseline_mae = _compute_naive_baseline_mae(series)
+        reliability_tier, beats_naive, reliability_warning = _classify_forecast_reliability(
+            observed_days=observed_days,
+            mae=mae,
+            mape=mape,
+            baseline_mae=baseline_mae,
+        )
+        uncertainty_band = (
+            float(mae) * horizon_days
+            if mae is not None and mae > Decimal("0")
+            else max(1.0, float(predicted_units) * 0.25)
+        )
+        predicted_min = round(max(0.0, float(predicted_units) - uncertainty_band), 2)
+        predicted_max = round(float(predicted_units) + uncertainty_band, 2)
 
         # Historisation des prévisions (insertion systématique sans écrasement)
         if persist:
@@ -378,11 +435,17 @@ def forecast_product_sales(
                 "horizon_days": horizon_days,
                 "observed_days": observed_days,
                 "predicted_units": float(predicted_units),
+                "predicted_units_min": predicted_min,
+                "predicted_units_max": predicted_max,
                 "predicted_revenue": float(predicted_revenue),
                 "confidence_level": confidence,
+                "reliability_tier": reliability_tier,
+                "reliability_warning": reliability_warning,
                 "seasonality_applied": seasonality_applied,
                 "mae": float(mae) if mae is not None else None,
                 "mape": float(mape) if mape is not None else None,
+                "baseline_mae": float(baseline_mae) if baseline_mae is not None else None,
+                "beats_naive_baseline": beats_naive,
             }
         )
 
@@ -458,6 +521,17 @@ def forecast_ingredient_needs(
             qty = (recipe_item.quantity * factor).quantize(Decimal("0.001"))
             required_by_ing[recipe_item.ingredient_id] += qty
 
+    tier_rank = {"insuffisant": 0, "faible": 1, "moyenne": 2, "elevee": 3}
+    worst_tier = min(
+        (str(p.get("reliability_tier", "insuffisant")) for p in sales_preds),
+        key=lambda t: tier_rank.get(t, 0),
+    )
+    ing_warning = (
+        "Fiabilité prévisionnelle limitée : vérifiez les quantités avant de lancer les achats."
+        if worst_tier in ("insuffisant", "faible")
+        else None
+    )
+
     safety_multiplier = Decimal("1.0000") + (safety_margin_pct / Decimal("100"))
     results: list[dict[str, Any]] = []
 
@@ -484,6 +558,8 @@ def forecast_ingredient_needs(
                 "current_stock": float(ingredient.current_stock),
                 "recommended_purchase_quantity": float(to_buy),
                 "estimated_purchase_cost": float(estimated_cost),
+                "reliability_tier": worst_tier,
+                "reliability_warning": ing_warning,
             }
         )
 

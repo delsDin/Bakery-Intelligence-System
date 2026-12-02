@@ -12,6 +12,12 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from app.core.security import normalize_phone
 
 
+class MessageOut(BaseModel):
+    """Réponse textuelle standard d'une opération d'authentification ou de sécurité."""
+
+    message: str
+
+
 class TokenResponse(BaseModel):
     """Réponse contenant les jetons JWT d'accès et de rafraîchissement."""
 

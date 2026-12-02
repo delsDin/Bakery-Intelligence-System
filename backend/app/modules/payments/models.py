@@ -49,7 +49,7 @@ class Payment(Base, TimestampMixin):
         Integer, ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
     )
     recorded_by_user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     method: Mapped[PaymentMethod] = mapped_column(

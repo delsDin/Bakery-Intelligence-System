@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -131,7 +132,15 @@ app.mount(
 )
 
 
-@app.get("/health", tags=["Système"])
+class HealthCheckOut(BaseModel):
+    """État de disponibilité de l'API et de la base de données."""
+
+    status: str
+    database: str
+    environment: str
+
+
+@app.get("/health", tags=["Système"], response_model=HealthCheckOut)
 def health_check(db: Session = Depends(get_db)):
     """Vérifie la disponibilité de l'API et de la connexion à la base de données."""
     try:

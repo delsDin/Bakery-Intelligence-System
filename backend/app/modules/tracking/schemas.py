@@ -74,3 +74,30 @@ class LinkSessionOut(BaseModel):
     customer_id: int
     linked_events_count: int
 
+
+class BehaviorAnalyticsSummaryOut(BaseModel):
+    """Synthèse globale d'engagement comportemental et d'entonnoir de conversion."""
+
+    period_days: int
+    total_events: int
+    unique_sessions: int
+    identified_customers: int
+    events_by_type: dict[str, int]
+    top_viewed_products: list[dict[str, Any]]
+    top_engaged_products: list[dict[str, Any]]
+    top_clicked_elements: list[dict[str, Any]]
+    top_searches: list[dict[str, Any]]
+    conversion_funnel: dict[str, Any]
+
+
+class CustomerBehaviorProfileOut(BaseModel):
+    """Profil comportemental et centres d'intérêt d'un client spécifique."""
+
+    customer_id: int
+    customer_name: str
+    period_days: int
+    total_events: int
+    product_interests: list[dict[str, Any]]
+    recent_searches: list[str]
+    recent_clicks: list[str]
+

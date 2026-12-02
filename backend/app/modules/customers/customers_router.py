@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_customer, require_roles
+from app.api.deps import get_current_customer, require_permission
+from app.modules.customers.permissions import CUSTOMERS_READ, CUSTOMERS_WRITE
 from app.core.database import get_db
 from app.models import Customer, CustomerAddress, Order, OrderStatus, User
 from app.modules.customers.schemas import (
@@ -17,6 +18,7 @@ from app.modules.customers.schemas import (
     CustomerUpdate,
 )
 from app.modules.analytics_ml import ml_service
+from app.modules.analytics_ml.schemas import ProductRecommendationOut
 
 router = APIRouter(prefix="/api/customers", tags=["Clients"])
 
@@ -27,7 +29,7 @@ def list_customers(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(CUSTOMERS_READ)),
 ):
     stmt = select(Customer)
     if q:
@@ -47,7 +49,7 @@ def list_customers(
 def create_customer(
     payload: CustomerCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(CUSTOMERS_WRITE)),
 ):
     existing = db.scalar(select(Customer).where(Customer.phone == payload.phone))
     if existing is not None:
@@ -82,7 +84,7 @@ def update_my_profile(
     return customer
 
 
-@router.get("/me/recommendations")
+@router.get("/me/recommendations", response_model=list[ProductRecommendationOut])
 def get_my_recommendations(
     limit: int = Query(default=5, ge=1, le=20),
     db: Session = Depends(get_db),
@@ -134,7 +136,7 @@ def delete_my_address(
 def get_customer(
     customer_id: int,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(CUSTOMERS_READ)),
 ):
     customer = db.get(Customer, customer_id)
     if customer is None:
@@ -165,7 +167,7 @@ def update_customer(
     customer_id: int,
     payload: CustomerUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(CUSTOMERS_WRITE)),
 ):
     customer = db.get(Customer, customer_id)
     if customer is None:

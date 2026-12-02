@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -21,7 +22,16 @@ def list_roles(
     return list(db.scalars(select(Role).order_by(Role.id)).all())
 
 
-@router.get("/permissions")
+class PermissionSpecOut(BaseModel):
+    """Spécification publique d'une permission déclarée par un module métier."""
+
+    code: str
+    module: str
+    description: str
+    default_roles: list[str]
+
+
+@router.get("/permissions", response_model=list[PermissionSpecOut])
 def list_declared_permissions(
     module: str | None = None,
     _: User = Depends(require_permission(CORE_USERS_MANAGE)),
@@ -34,10 +44,12 @@ def list_declared_permissions(
 
 @router.get("", response_model=list[UserOut])
 def list_users(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(CORE_USERS_MANAGE)),
 ):
-    return list(db.scalars(select(User).order_by(User.id)).all())
+    return list(db.scalars(select(User).order_by(User.id).offset(skip).limit(limit)).all())
 
 
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)

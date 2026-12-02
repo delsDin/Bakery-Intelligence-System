@@ -11,16 +11,16 @@ from decimal import Decimal
 import hmac
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import bearer_scheme, require_roles
+from app.api.deps import bearer_scheme, require_permission
 from app.core.database import get_db
 from app.core.modules import module_registry, require_module
-from app.core.rate_limit import login_rate_limiter
+from app.core.rate_limit import guest_order_rate_limiter, login_rate_limiter
 from app.core.security import decode_access_token, validate_safe_image_url
 from app.models import (
     AuditLog,
@@ -32,6 +32,13 @@ from app.models import (
     Order,
     OrderStatus,
     User,
+)
+from app.modules.deliveries.permissions import (
+    DELIVERIES_COURIERS_MANAGE,
+    DELIVERIES_COURIER_PORTAL,
+    DELIVERIES_DISPATCH,
+    DELIVERIES_LIST,
+    DELIVERIES_ZONES_MANAGE,
 )
 from app.modules.deliveries.schemas import CourierDeliveryOut, DeliveryOut, DeliveryUpdate
 from app.modules.deliveries.service import build_tracking_snapshot, tracking_hub
@@ -165,7 +172,7 @@ def list_delivery_zones(
 def create_delivery_zone(
     payload: DeliveryZoneCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(DELIVERIES_ZONES_MANAGE)),
 ):
     """Crée une nouvelle zone tarifaire de livraison."""
     if db.scalar(select(DeliveryZone).where(DeliveryZone.name == payload.name)) is not None:
@@ -182,7 +189,7 @@ def update_delivery_zone(
     zone_id: int,
     payload: DeliveryZoneUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(DELIVERIES_ZONES_MANAGE)),
 ):
     """Met à jour le tarif ou le statut d'une zone de livraison."""
     zone = db.get(DeliveryZone, zone_id)
@@ -202,24 +209,41 @@ def update_delivery_zone(
     return zone
 
 
+class TrackingSnapshotOut(BaseModel):
+    """Instantané de statut et de position GPS d'une livraison."""
+
+    event: str
+    delivery_id: int
+    order_id: int
+    status: str
+    courier_name: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    last_location_at: str | None = None
+    confirmed_at: str | None = None
+    proof_image_url: str | None = None
+
+
 @router.get("/api/deliveries/couriers", response_model=list[CourierOut])
 def list_couriers(
     active_only: bool = True,
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
 ):
-    """Liste les livreurs enregistrés."""
+    """Liste les livreurs enregistrés (paginés)."""
     stmt = select(Courier)
     if active_only:
         stmt = stmt.where(Courier.is_active.is_(True))
-    return list(db.scalars(stmt.order_by(Courier.full_name)).all())
+    return list(db.scalars(stmt.order_by(Courier.full_name).offset(skip).limit(limit)).all())
 
 
 @router.post("/api/deliveries/couriers", response_model=CourierOut, status_code=status.HTTP_201_CREATED)
 def create_courier(
     payload: CourierCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
 ):
     """Enregistre un nouveau livreur et vérifie l'unicité du téléphone et de user_id."""
     if db.scalar(select(Courier).where(Courier.phone == payload.phone)) is not None:
@@ -241,7 +265,7 @@ def update_courier(
     courier_id: int,
     payload: CourierUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
 ):
     """Met à jour les informations d'un livreur."""
     courier = db.get(Courier, courier_id)
@@ -272,8 +296,10 @@ def update_courier(
 @router.get("/api/deliveries/courier/mine", response_model=list[CourierDeliveryOut])
 def list_my_assigned_deliveries(
     status_filter: DeliveryStatus | None = None,
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("livreur", "admin")),
+    staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
     """Liste les livraisons assignées au compte livreur connecté (sans exposer le PIN client)."""
     courier = db.scalar(select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True)))
@@ -282,14 +308,14 @@ def list_my_assigned_deliveries(
     stmt = select(Delivery).where(Delivery.courier_id == courier.id)
     if status_filter is not None:
         stmt = stmt.where(Delivery.status == status_filter)
-    return list(db.scalars(stmt.order_by(Delivery.id.desc())).all())
+    return list(db.scalars(stmt.order_by(Delivery.id.desc()).offset(skip).limit(limit)).all())
 
 
 @router.post("/api/deliveries/{delivery_id}/start", response_model=CourierDeliveryOut)
 async def start_delivery(
     delivery_id: int,
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("livreur", "admin")),
+    staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
     """Démarre la livraison (en_cours), met la commande en livraison et notifie les abonnés."""
     delivery = db.get(Delivery, delivery_id)
@@ -334,12 +360,12 @@ async def start_delivery(
     return delivery
 
 
-@router.post("/api/deliveries/{delivery_id}/location")
+@router.post("/api/deliveries/{delivery_id}/location", response_model=TrackingSnapshotOut)
 async def push_delivery_location(
     delivery_id: int,
     payload: LocationUpdateRequest,
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("livreur", "admin")),
+    staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
     """Enregistre la position GPS du livreur en cours de tournée et la diffuse en temps réel."""
     delivery = db.get(Delivery, delivery_id)
@@ -369,7 +395,7 @@ async def confirm_delivery(
     delivery_id: int,
     payload: DeliveryConfirmRequest,
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("livreur", "admin")),
+    staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
     """Confirme la remise au client après vérification sécurisée du code PIN et clôture le suivi GPS."""
     delivery = db.get(Delivery, delivery_id)
@@ -416,9 +442,10 @@ async def confirm_delivery(
     return delivery
 
 
-@router.get("/api/deliveries/order/{order_id}/tracking")
+@router.get("/api/deliveries/order/{order_id}/tracking", response_model=TrackingSnapshotOut)
 def get_order_tracking(
     order_id: int,
+    request: Request,
     guest_token: str | None = Query(default=None, description="Jeton de suivi pour une commande invité"),
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
@@ -429,8 +456,13 @@ def get_order_tracking(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable pour cette commande")
 
     if guest_token is not None:
+        forwarded = request.headers.get("X-Forwarded-For")
+        ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+        rate_key = f"guest_track:{ip}"
+        guest_order_rate_limiter.check(rate_key, detail="Trop de tentatives d'accès au suivi invité.")
         if order.guest_access_token and hmac.compare_digest(guest_token.strip(), order.guest_access_token):
             return build_tracking_snapshot(order.delivery, event="snapshot")
+        guest_order_rate_limiter.record_failure(rate_key)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")
 
     if credentials is None:
@@ -497,7 +529,7 @@ def list_deliveries(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial", "production")),
+    _: User = Depends(require_permission(DELIVERIES_LIST)),
 ):
     """Liste les livraisons avec filtrage par statut et pagination."""
     stmt = select(Delivery)
@@ -511,7 +543,7 @@ def update_delivery(
     delivery_id: int,
     payload: DeliveryUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(DELIVERIES_DISPATCH)),
 ):
     """Met à jour une livraison et affecte un livreur si courier_id est fourni."""
     delivery = db.get(Delivery, delivery_id)

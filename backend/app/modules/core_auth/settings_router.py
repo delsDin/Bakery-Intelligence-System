@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
+from app.modules.core_auth.permissions import CORE_SETTINGS_MANAGE
 from app.core.database import get_db
 from app.models import AuditLog, ShopSettings, User
 
@@ -85,7 +86,7 @@ def get_public_settings(db: Session = Depends(get_db)):
 @router.get("", response_model=ShopSettingsOut)
 def get_admin_settings(
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
 ):
     """Retourne les paramètres de l'atelier pour le back-office administrateur."""
     return _get_or_create_settings(db)
@@ -95,7 +96,7 @@ def get_admin_settings(
 def update_admin_settings(
     payload: ShopSettingsUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_roles("admin")),
+    admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
 ):
     """Met à jour les paramètres globaux de l'atelier et journalise l'opération."""
     cfg = _get_or_create_settings(db)

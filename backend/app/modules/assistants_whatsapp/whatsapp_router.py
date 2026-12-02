@@ -7,8 +7,11 @@ que la réception sécurisée par HMAC SHA-256 des messages clients entrants
 
 import json
 
+from typing import Any
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -31,7 +34,25 @@ def verify_whatsapp_webhook(
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Jeton de vérification WhatsApp invalide")
 
 
-@router.post("")
+class WhatsAppReplyItemOut(BaseModel):
+    """Réponse générée pour un message client WhatsApp."""
+
+    customer_id: int
+    phone: str
+    intent: str
+    answer: str
+    data: dict[str, Any] = {}
+
+
+class WhatsAppWebhookAckOut(BaseModel):
+    """Accusé de réception du webhook Meta WhatsApp."""
+
+    status: str
+    processed: int
+    replies: list[WhatsAppReplyItemOut] = []
+
+
+@router.post("", response_model=WhatsAppWebhookAckOut)
 async def receive_whatsapp_webhook(
     request: Request,
     background_tasks: BackgroundTasks,

@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
+from app.modules.production_inventory.permissions import INGREDIENTS_READ, STOCK_MOVEMENTS_MANAGE
 from app.core.database import get_db
 from app.core.modules import require_module
 from app.models import Ingredient, StockMovement, User
@@ -14,13 +15,17 @@ router = APIRouter(prefix="/api/inventory", tags=["Stocks"], dependencies=[Depen
 
 @router.get("/alerts", response_model=list[IngredientOut])
 def list_stock_alerts(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_READ)),
 ):
     stmt = (
         select(Ingredient)
         .where(Ingredient.current_stock <= Ingredient.min_stock_alert)
         .order_by(Ingredient.current_stock.asc())
+        .offset(skip)
+        .limit(limit)
     )
     return list(db.scalars(stmt).all())
 
@@ -31,7 +36,7 @@ def list_movements(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(INGREDIENTS_READ)),
 ):
     stmt = select(StockMovement)
     if ingredient_id is not None:
@@ -43,6 +48,6 @@ def list_movements(
 def create_stock_movement(
     payload: StockMovementCreate,
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("admin", "stocks_finances", "production")),
+    staff: User = Depends(require_permission(STOCK_MOVEMENTS_MANAGE)),
 ):
     return inventory_service.apply_stock_movement(db, payload, staff.id)

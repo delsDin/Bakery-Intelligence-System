@@ -10,7 +10,7 @@ Fournit deux points d'entrée distincts :
 from typing import Any
 
 import jwt
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -108,12 +108,34 @@ def ask_staff_assistant(
     return AssistantAnswerOut(**result)
 
 
-@router.get("/staff/actions")
+class PendingActionOut(BaseModel):
+    """Action proposée par l'assistant personnel en attente de validation humaine."""
+
+    action_id: int
+    action_type: str
+    summary: str
+    status: str
+    expires_at: str
+
+
+class ActionResolutionOut(BaseModel):
+    """Résultat de confirmation ou d'annulation d'une action assistant."""
+
+    action_id: int
+    status: str
+    summary: str | None = None
+    result: dict[str, Any] | None = None
+    message: str | None = None
+
+
+@router.get("/staff/actions", response_model=list[PendingActionOut])
 def list_my_pending_actions(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
     staff: User = Depends(get_current_staff),
 ):
-    """Liste les actions en attente proposées au membre du personnel connecté."""
+    """Liste les actions en attente proposées au membre du personnel connecté (paginées)."""
     from sqlalchemy import select
 
     actions = list(
@@ -124,6 +146,8 @@ def list_my_pending_actions(
                 AssistantPendingAction.status == PendingActionStatus.PENDING,
             )
             .order_by(AssistantPendingAction.id.desc())
+            .offset(skip)
+            .limit(limit)
         ).all()
     )
     return [
@@ -138,7 +162,7 @@ def list_my_pending_actions(
     ]
 
 
-@router.post("/staff/actions/{action_id}/confirm")
+@router.post("/staff/actions/{action_id}/confirm", response_model=ActionResolutionOut)
 def confirm_staff_action(
     action_id: int,
     db: Session = Depends(get_db),
@@ -148,7 +172,7 @@ def confirm_staff_action(
     return assistant_actions_service.confirm_staff_action(db=db, action_id=action_id, staff=staff)
 
 
-@router.post("/staff/actions/{action_id}/cancel")
+@router.post("/staff/actions/{action_id}/cancel", response_model=ActionResolutionOut)
 def cancel_staff_action(
     action_id: int,
     db: Session = Depends(get_db),

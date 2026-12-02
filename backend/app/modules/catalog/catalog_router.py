@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
+from app.modules.catalog.permissions import CATALOG_MANAGE
 from app.core.database import get_db
 from app.models import AuditLog, Category, Product, ProductOption, User
 from app.modules.catalog.schemas import (
@@ -22,24 +23,30 @@ from app.modules.catalog.schemas import (
     ProductUpdate,
 )
 from app.modules.analytics_ml import ml_service
+from app.modules.analytics_ml.schemas import ProductRecommendationOut
 
 router = APIRouter(tags=["Catalogue"])
 
 
 @router.get("/api/categories", response_model=list[CategoryOut])
-def list_categories(active_only: bool = True, db: Session = Depends(get_db)):
-    """Retourne les catégories du catalogue."""
+def list_categories(
+    active_only: bool = True,
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+):
+    """Retourne les catégories du catalogue (paginées)."""
     stmt = select(Category)
     if active_only:
         stmt = stmt.where(Category.is_active.is_(True))
-    return list(db.scalars(stmt.order_by(Category.name)).all())
+    return list(db.scalars(stmt.order_by(Category.name).offset(skip).limit(limit)).all())
 
 
 @router.post("/api/categories", response_model=CategoryOut, status_code=status.HTTP_201_CREATED)
 def create_category(
     payload: CategoryCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Crée une nouvelle catégorie de produits."""
     if db.scalar(select(Category).where(Category.slug == payload.slug)) is not None:
@@ -56,7 +63,7 @@ def update_category(
     category_id: int,
     payload: CategoryUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Met à jour une catégorie existante."""
     category = db.get(Category, category_id)
@@ -105,7 +112,7 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
     return product
 
 
-@router.get("/api/products/{product_id}/recommendations")
+@router.get("/api/products/{product_id}/recommendations", response_model=list[ProductRecommendationOut])
 def get_product_recommendations(
     product_id: int,
     limit: int = Query(default=5, ge=1, le=20),
@@ -119,7 +126,7 @@ def get_product_recommendations(
 def create_product(
     payload: ProductCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_roles("admin")),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Crée une fiche produit et ses options de personnalisation."""
     if db.get(Category, payload.category_id) is None:
@@ -152,7 +159,7 @@ def update_product(
     product_id: int,
     payload: ProductUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_roles("admin")),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Met à jour partiellement une fiche produit et journalise les changements."""
     product = db.get(Product, product_id)
@@ -181,7 +188,7 @@ def add_product_option(
     product_id: int,
     payload: ProductOptionCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Ajoute une option de personnalisation à un produit existant."""
     if db.get(Product, product_id) is None:

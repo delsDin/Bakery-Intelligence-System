@@ -125,9 +125,13 @@ async def upload_product_image(
 
 
 @router.get("/gallery", response_model=list[GalleryItemOut])
-def list_gallery_images():
-    """Retourne la liste publique des photos de réalisations disponibles dans la galerie."""
-    return [GalleryItemOut(**item) for item in media_service.list_folder_images("gallery")]
+def list_gallery_images(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+):
+    """Retourne la liste publique paginée des photos de réalisations disponibles dans la galerie."""
+    items = media_service.list_folder_images("gallery")[skip : skip + limit]
+    return [GalleryItemOut(**item) for item in items]
 
 
 @router.delete("/{folder}/{filename}", status_code=status.HTTP_204_NO_CONTENT)

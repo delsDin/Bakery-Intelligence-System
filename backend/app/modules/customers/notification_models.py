@@ -21,7 +21,7 @@ class Notification(Base, TimestampMixin):
         Integer, ForeignKey("customers.id", ondelete="CASCADE"), nullable=True, index=True
     )
     order_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("orders.id", ondelete="SET NULL"), nullable=True, index=True
     )
     channel: Mapped[NotificationChannel] = mapped_column(
         Enum(NotificationChannel, native_enum=False), default=NotificationChannel.IN_APP, nullable=False

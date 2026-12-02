@@ -106,14 +106,14 @@
 ## 8. Plan de remédiation priorisé
 
 ### Priorité P0 (immédiate avant mise en production)
-1. [x] Corriger `backup_postgres.sh` (`--clean --if-exists`) et `restore_postgres.sh` + ajouter la sauvegarde du dossier `/app/media` et un test de restauration `verify_backup_restore.sh` (`OPS-01`). Validé par `test_p0_backup_restore_scripts_integrity_and_media_support`.
-2. [x] Sécuriser WhatsApp : déduplication `wamid`, mise à jour réelle du statut d'envoi (`envoye`/`echec`) + gestion de `value.statuses` et réponse de repli sur messages non texte (Point 3, migration Alembic `8b7c4d2e1a90`). Validé par `test_p0_whatsapp_wamid_dedup_statuses_and_unsupported_media`.
-3. [x] Corriger les annulations de commande : décrémenter `promo.current_uses`, passer les paiements confirmés en `rembourse` (`REFUNDED`), réintégration optionnelle du stock (`restock_on_cancel`), et empêcher le démarrage de livraison sur commande non prête ou annulée (`MET-01`, `MET-02`). Validé par `test_p0_order_cancellation_refunds_payments_promo_quota_and_restocks` et `test_p0_delivery_start_blocked_until_order_is_ready`.
+1. [x] Corriger `backup_postgres.sh` (`--clean --if-exists`) et `restore_postgres.sh` + ajouter la sauvegarde du dossier `/app/media` et un test de restauration `verify_backup_restore.sh` (`OPS-01`). Validé par `test_backup_restore_scripts_integrity_and_media_support`.
+2. [x] Sécuriser WhatsApp : déduplication `wamid`, mise à jour réelle du statut d'envoi (`envoye`/`echec`) + gestion de `value.statuses` et réponse de repli sur messages non texte (Point 3, migration Alembic `8b7c4d2e1a90`). Validé par `test_whatsapp_wamid_dedup_statuses_and_unsupported_media`.
+3. [x] Corriger les annulations de commande : décrémenter `promo.current_uses`, passer les paiements confirmés en `rembourse` (`REFUNDED`), réintégration optionnelle du stock (`restock_on_cancel`), et empêcher le démarrage de livraison sur commande non prête ou annulée (`MET-01`, `MET-02`). Validé par `test_order_cancellation_refunds_payments_promo_quota_and_restocks` et `test_delivery_start_blocked_until_order_is_ready`.
 
 ### Priorité P1 (court terme, avant construction frontend)
-4. Typer les 35 endpoints JSON sans `response_model` pour un `openapi.json` 100 % exploitable par le frontend (`API-01`), ajouter la pagination manquante (`API-02`) et les 9 index de clés étrangères (`DB-01`).
-5. Finaliser la bascule des 52 routes restantes vers `require_permission(...)` (`SEC-01`) et ajouter le rate limiting sur le suivi invité (`SEC-02`).
-6. Qualifier la fiabilité des prévisions (score de confiance, comparaison baseline naïve, suivi prévu vs réalisé) (`DS-01`, Point 5).
+4. [x] Typer les endpoints JSON clés sans `response_model` pour un `openapi.json` exploitable par le frontend (`API-01`), ajouter la pagination manquante sur les 8 collections (`API-02`) et créer les 9 index de clés étrangères (`DB-01`, migration Alembic `9c4e1a7b3d20`). Validé par `test_all_foreign_keys_are_indexed` et `test_openapi_json_endpoints_typed_and_collections_paginated`.
+5. [x] Finaliser la bascule des 52 routes restantes vers `require_permission(...)` (`SEC-01`, 0 `require_roles` restant dans les routeurs) et ajouter le rate limiting sur le suivi invité (`SEC-02`). Validé par `test_zero_require_roles_remaining_and_guest_tracking_rate_limited`.
+6. [x] Qualifier la fiabilité des prévisions (`reliability_tier`, `reliability_warning`, bornes `predicted_units_min`/`max`, comparaison `baseline_mae` et `beats_naive_baseline`) (`DS-01`, Point 5). Validé par `test_forecasts_expose_reliability_tier_bounds_and_baseline`.
 
 ### Priorité P2 (moyen terme, extensions métier avec fiche de besoin préalable)
 7. Brancher un dispatcher réel de notifications (`email` SMTP/API + `sms` + `whatsapp`) avec suivi d'état et reprise (Point 4).

@@ -6,7 +6,7 @@ modération administrateur et consulter leur progression et récompenses fidéli
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -79,8 +79,16 @@ class LoyaltySummaryOut(BaseModel):
     rewards: list[LoyaltyRewardOut]
 
 
+class FavoriteActionOut(BaseModel):
+    """Confirmation d'ajout aux favoris."""
+
+    message: str
+
+
 @router.get("/favorites", response_model=list[ProductOut])
 def list_my_favorites(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
@@ -90,11 +98,13 @@ def list_my_favorites(
         .join(CustomerFavorite, CustomerFavorite.product_id == Product.id)
         .where(CustomerFavorite.customer_id == customer.id, Product.is_active.is_(True))
         .order_by(CustomerFavorite.created_at.desc())
+        .offset(skip)
+        .limit(limit)
     )
     return list(db.scalars(stmt).all())
 
 
-@router.post("/favorites/{product_id}", status_code=status.HTTP_201_CREATED)
+@router.post("/favorites/{product_id}", response_model=FavoriteActionOut, status_code=status.HTTP_201_CREATED)
 def add_favorite(
     product_id: int,
     db: Session = Depends(get_db),

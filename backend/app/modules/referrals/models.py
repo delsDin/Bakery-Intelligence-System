@@ -77,6 +77,7 @@ class Referral(Base, TimestampMixin):
         Integer,
         ForeignKey("orders.id", name="fk_referrals_triggered_order_id", ondelete="SET NULL"),
         nullable=True,
+        index=True,
     )
     promo_code_generated: Mapped[str | None] = mapped_column(String(50), nullable=True)
 

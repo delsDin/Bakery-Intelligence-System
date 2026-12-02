@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
+from app.modules.procurement_finance.permissions import EXPENSES_MANAGE
 from app.core.database import get_db
 from app.core.modules import require_module
 from app.models import AuditLog, Expense, User
@@ -21,7 +22,7 @@ def list_expenses(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(EXPENSES_MANAGE)),
 ):
     stmt = select(Expense)
     if category:
@@ -39,7 +40,7 @@ def list_expenses(
 def create_expense(
     payload: ExpenseCreate,
     db: Session = Depends(get_db),
-    staff: User = Depends(require_roles("admin", "stocks_finances")),
+    staff: User = Depends(require_permission(EXPENSES_MANAGE)),
 ):
     expense = Expense(recorded_by_user_id=staff.id, **payload.model_dump())
     db.add(expense)

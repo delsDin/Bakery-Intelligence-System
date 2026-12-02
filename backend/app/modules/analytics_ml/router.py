@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.core.modules import require_module
 from app.models import (
@@ -32,6 +32,27 @@ from app.models import (
     User,
 )
 from app.modules.analytics_ml import export_service, ml_service
+from app.modules.analytics_ml.schemas import (
+    DashboardKpisOut,
+    DataReadinessOut,
+    IngredientForecastOut,
+    PromotionsEvaluationOut,
+    RefreshForecastsOut,
+    RefreshSegmentsOut,
+    RfmSegmentOut,
+    SalesForecastHistoryOut,
+    SalesForecastOut,
+)
+from app.modules.analytics_ml.permissions import (
+    ANALYTICS_DASHBOARD_READ,
+    ANALYTICS_EXPORTS_FINANCE_READ,
+    ANALYTICS_EXPORTS_ORDERS_READ,
+    ANALYTICS_FORECASTS_INGREDIENTS_READ,
+    ANALYTICS_FORECASTS_SALES_READ,
+    ANALYTICS_ML_REFRESH,
+    ANALYTICS_PROMOTIONS_READ,
+    ANALYTICS_SEGMENTS_READ,
+)
 
 router = APIRouter(prefix="/api/analytics", tags=["Tableau de bord et Statistiques"], dependencies=[Depends(require_module("analytics_ml"))])
 
@@ -60,7 +81,7 @@ def _build_export_response(
     )
 
 
-@router.get("/dashboard")
+@router.get("/dashboard", response_model=DashboardKpisOut)
 def get_dashboard_kpis(
     date_from: date | None = None,
     date_to: date | None = None,
@@ -69,7 +90,7 @@ def get_dashboard_kpis(
     product_id: int | None = None,
     category_id: int | None = None,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_DASHBOARD_READ)),
 ):
     now = datetime.now(timezone.utc)
     start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -232,7 +253,7 @@ def export_orders(
     channel: OrderChannel | None = None,
     status_filter: OrderStatus | None = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_EXPORTS_ORDERS_READ)),
 ):
     """Exporte les commandes filtrées au format CSV ou Excel."""
     headers, rows = export_service.build_orders_dataset(
@@ -251,7 +272,7 @@ def export_profitability(
     date_from: date | None = None,
     date_to: date | None = None,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_EXPORTS_FINANCE_READ)),
 ):
     """Exporte la rentabilité estimée par produit au format CSV ou Excel."""
     headers, rows = export_service.build_profitability_dataset(
@@ -269,7 +290,7 @@ def export_expenses(
     date_to: date | None = None,
     category: str | None = None,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_EXPORTS_FINANCE_READ)),
 ):
     """Exporte les dépenses opérationnelles au format CSV ou Excel."""
     headers, rows = export_service.build_expenses_dataset(
@@ -281,12 +302,12 @@ def export_expenses(
     return _build_export_response(export_format, "depenses", "Depenses", headers, rows)
 
 
-@router.get("/segments")
+@router.get("/segments", response_model=list[RfmSegmentOut])
 def get_customer_rfm_segments(
     segment: str | None = Query(default=None, description="Filtrer par segment RFM"),
     churn_only: bool = Query(default=False, description="Afficher uniquement les alertes de migration à risque"),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(ANALYTICS_SEGMENTS_READ)),
 ):
     """Calcule en lecture seule et retourne la segmentation RFM des clients."""
     return ml_service.compute_rfm_segments(
@@ -297,22 +318,22 @@ def get_customer_rfm_segments(
     )
 
 
-@router.post("/segments/refresh")
+@router.post("/segments/refresh", response_model=RefreshSegmentsOut)
 def refresh_customer_rfm_segments(
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(ANALYTICS_ML_REFRESH)),
 ):
     """Recalcule et persiste les segments RFM dans la table customer_segments."""
     segments = ml_service.compute_rfm_segments(db=db, segment_filter=None, persist=True)
     return {"segments_updated": len(segments)}
 
 
-@router.get("/forecasts/sales")
+@router.get("/forecasts/sales", response_model=list[SalesForecastOut])
 def get_sales_forecasts(
     horizon_days: int = Query(default=7, ge=1, le=90),
     product_id: int | None = None,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial", "production", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_FORECASTS_SALES_READ)),
 ):
     """Prévoit en lecture seule la demande et le chiffre d'affaires par produit."""
     return ml_service.forecast_product_sales(
@@ -323,11 +344,11 @@ def get_sales_forecasts(
     )
 
 
-@router.post("/forecasts/sales/refresh")
+@router.post("/forecasts/sales/refresh", response_model=RefreshForecastsOut)
 def refresh_sales_forecasts(
     horizon_days: int = Query(default=7, ge=1, le=90),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_permission(ANALYTICS_ML_REFRESH)),
 ):
     """Recalcule et persiste les prévisions de ventes dans la table sales_forecasts."""
     forecasts = ml_service.forecast_product_sales(
@@ -339,23 +360,23 @@ def refresh_sales_forecasts(
     return {"forecasts_updated": len(forecasts), "horizon_days": horizon_days}
 
 
-@router.get("/forecasts/history")
+@router.get("/forecasts/history", response_model=list[SalesForecastHistoryOut])
 def get_sales_forecast_history(
     product_id: int | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial", "production", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_FORECASTS_SALES_READ)),
 ):
     """Retourne l'historique des prévisions persistées et leurs métriques MAE/MAPE."""
     return ml_service.list_forecast_history(db=db, product_id=product_id, limit=limit)
 
 
-@router.get("/forecasts/ingredients")
+@router.get("/forecasts/ingredients", response_model=list[IngredientForecastOut])
 def get_ingredient_forecasts(
     horizon_days: int = Query(default=7, ge=1, le=90),
     safety_margin_pct: float = Query(default=10.0, ge=0.0, le=50.0),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_FORECASTS_INGREDIENTS_READ)),
 ):
     """Prévoit les besoins en matières premières avec pertes historiques et marge de sécurité."""
     return ml_service.forecast_ingredient_needs(
@@ -365,19 +386,19 @@ def get_ingredient_forecasts(
     )
 
 
-@router.get("/promotions")
+@router.get("/promotions", response_model=PromotionsEvaluationOut)
 def get_promotions_evaluation(
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial", "stocks_finances")),
+    _: User = Depends(require_permission(ANALYTICS_PROMOTIONS_READ)),
 ):
     """Évalue la performance, la marge nette et l'impact panier moyen des promotions."""
     return ml_service.evaluate_promotions_performance(db=db)
 
 
-@router.get("/data-readiness")
+@router.get("/data-readiness", response_model=DataReadinessOut)
 def get_ml_data_readiness(
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "commercial")),
+    _: User = Depends(require_permission(ANALYTICS_SEGMENTS_READ)),
 ):
     """Vérifie le niveau de collecte des données avant d'entraîner des modèles ML avancés."""
     return ml_service.compute_data_readiness(db=db)
