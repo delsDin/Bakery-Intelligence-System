@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.0",
-    "httpx>=0.28.0",
+    "httpx2>=0.1.0",
 ]
 
 [tool.pytest.ini_options]

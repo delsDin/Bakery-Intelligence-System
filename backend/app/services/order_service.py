@@ -34,7 +34,7 @@ from app.models import (
     StockMovementType,
 )
 from app.schemas.order import OrderCreate
-from app.services import referral_service
+from app.services import referral_service, tracking_service
 
 # Machine à états stricte du cycle de vie d'une commande (section 3.3)
 ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
@@ -257,6 +257,7 @@ def create_order(
             instructions=payload.delivery.instructions,
             fee=delivery_fee,
             scheduled_at=payload.delivery.scheduled_at,
+            delivery_pin=tracking_service.generate_delivery_pin(),
         )
 
     db.add(order)

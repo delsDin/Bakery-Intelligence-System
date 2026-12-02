@@ -1,7 +1,8 @@
-"""Modèles SQLAlchemy pour les livraisons, zones tarifaires et livreurs.
+"""Modèles SQLAlchemy pour les livraisons, zones tarifaires, livreurs et suivi GPS.
 
-Ce module définit les tables delivery_zones, couriers et deliveries afin de
-tarifer automatiquement les livraisons par zone et d'affecter des livreurs.
+Définit les tables delivery_zones, couriers (relié à un compte utilisateur
+livreur) et deliveries (incluant code PIN de confirmation, preuve photo et
+dernières coordonnées GPS temps réel).
 """
 
 from datetime import datetime
@@ -9,7 +10,7 @@ from decimal import Decimal
 import enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, Float, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -45,11 +46,18 @@ class DeliveryZone(Base, TimestampMixin):
 
 
 class Courier(Base, TimestampMixin):
-    """Livreur interne ou partenaire de l'atelier."""
+    """Livreur interne ou partenaire pouvant être associé à un compte utilisateur."""
 
     __tablename__ = "couriers"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", name="fk_couriers_user_id", ondelete="SET NULL"),
+        unique=True,
+        nullable=True,
+        index=True,
+    )
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     phone: Mapped[str] = mapped_column(String(30), unique=True, nullable=False, index=True)
     vehicle_type: Mapped[str | None] = mapped_column(String(60), nullable=True)
@@ -57,7 +65,7 @@ class Courier(Base, TimestampMixin):
 
 
 class Delivery(Base, TimestampMixin):
-    """Informations de livraison liées à une commande."""
+    """Informations de livraison, code PIN de remise et suivi GPS en temps réel."""
 
     __tablename__ = "deliveries"
     __table_args__ = (
@@ -91,5 +99,13 @@ class Delivery(Base, TimestampMixin):
     status: Mapped[DeliveryStatus] = mapped_column(
         Enum(DeliveryStatus, native_enum=False), default=DeliveryStatus.PENDING, nullable=False
     )
+
+    # Code de confirmation client et suivi GPS temps réel
+    delivery_pin: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    last_latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_location_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    proof_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     order: Mapped["Order"] = relationship("Order", back_populates="delivery")

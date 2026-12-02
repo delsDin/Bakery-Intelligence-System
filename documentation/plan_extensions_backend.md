@@ -66,7 +66,7 @@
 ## 3. Suivi d'avancement
 
 * [x] **Module A : Parrainage et portefeuille non retirable (100 %)**
-* [ ] **Module B : Portail livreur et suivi GPS temps réel (0 %)**
+* [x] **Module B : Portail livreur et suivi GPS temps réel (100 %)**
 * [ ] **Module C : Commande conversationnelle client (0 %)**
 * [ ] **Module D : Assistant personnel actionnable (0 %)**
 * [ ] **Module E : Automatisation WhatsApp Cloud API (0 %)**

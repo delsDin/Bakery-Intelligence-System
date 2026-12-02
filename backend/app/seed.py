@@ -10,6 +10,7 @@ DEFAULT_ROLES = [
     ("commercial", "Responsable commercial / vendeur", "Clients, commandes multicanales, paiements et catalogue"),
     ("production", "Responsable de production", "Commandes à fabriquer, préparation, recettes et besoins en ingrédients"),
     ("stocks_finances", "Responsable stocks et finances", "Stocks, dépenses, encaissements et marges"),
+    ("livreur", "Livreur", "Portail livreur : tournées assignées, position GPS et confirmation de livraison"),
 ]
 
 

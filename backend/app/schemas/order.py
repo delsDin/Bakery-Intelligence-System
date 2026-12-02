@@ -96,6 +96,12 @@ class DeliveryOut(BaseModel):
     scheduled_at: datetime | None
     courier_name: str | None
     status: DeliveryStatus
+    delivery_pin: str | None = None
+    last_latitude: float | None = None
+    last_longitude: float | None = None
+    last_location_at: datetime | None = None
+    confirmed_at: datetime | None = None
+    proof_image_url: str | None = None
 
 
 class DeliveryUpdate(BaseModel):

@@ -1,22 +1,39 @@
-"""Routeur REST pour les livraisons, les zones tarifaires et les livreurs.
+"""Routeur REST et WebSocket pour les livraisons, le portail livreur et le suivi GPS.
 
-Expose la gestion des zones de livraison (consultation publique et CRUD admin),
-le répertoire des livreurs et le suivi/affectation des livraisons de commandes.
+Expose la gestion des zones tarifaires, des livreurs (reliables à un compte
+utilisateur), le portail livreur (tournées assignées, démarrage, remontée GPS
+et confirmation sécurisée par code PIN client), ainsi que le suivi temps réel
+via REST et WebSocket.
 """
 
+from datetime import datetime, timezone
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import bearer_scheme, require_roles
 from app.core.database import get_db
-from app.models import Courier, Delivery, DeliveryStatus, DeliveryZone, User
+from app.core.security import decode_access_token
+from app.models import (
+    AuditLog,
+    Courier,
+    Customer,
+    Delivery,
+    DeliveryStatus,
+    DeliveryZone,
+    Order,
+    OrderStatus,
+    User,
+)
 from app.schemas.order import DeliveryOut, DeliveryUpdate
+from app.services.tracking_service import build_tracking_snapshot, tracking_hub
 
-router = APIRouter(prefix="/api/deliveries", tags=["Livraisons"])
+router = APIRouter(tags=["Livraisons et Suivi GPS"])
 
 
 class DeliveryZoneCreate(BaseModel):
@@ -45,8 +62,9 @@ class DeliveryZoneOut(DeliveryZoneCreate):
 
 
 class CourierCreate(BaseModel):
-    """Données de création d'un livreur."""
+    """Données de création d'un livreur avec liaison optionnelle à un compte utilisateur."""
 
+    user_id: int | None = None
     full_name: str = Field(min_length=2, max_length=150)
     phone: str = Field(min_length=6, max_length=30)
     vehicle_type: str | None = None
@@ -56,6 +74,7 @@ class CourierCreate(BaseModel):
 class CourierUpdate(BaseModel):
     """Données de mise à jour partielle d'un livreur."""
 
+    user_id: int | None = None
     full_name: str | None = None
     phone: str | None = None
     vehicle_type: str | None = None
@@ -69,7 +88,58 @@ class CourierOut(CourierCreate):
     id: int
 
 
-@router.get("/zones", response_model=list[DeliveryZoneOut])
+class LocationUpdateRequest(BaseModel):
+    """Coordonnées GPS transmises par l'appareil du livreur en cours de tournée."""
+
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+
+
+class DeliveryConfirmRequest(BaseModel):
+    """Confirmation de remise au client par code PIN et preuve photo optionnelle."""
+
+    pin: str = Field(min_length=4, max_length=10)
+    proof_image_url: str | None = Field(default=None, max_length=500)
+
+
+def _assert_courier_owns_delivery(db: Session, staff: User, delivery: Delivery) -> None:
+    """Vérifie que l'utilisateur connecté est admin ou le livreur affecté à cette livraison."""
+    if "admin" in staff.role_codes:
+        return
+    courier = db.scalar(select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True)))
+    if courier is None or delivery.courier_id != courier.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cette livraison n'est pas assignée à votre compte livreur",
+        )
+
+
+def _authorize_tracking_token(db: Session, token: str, order: Order) -> bool:
+    """Vérifie qu'un jeton JWT d'accès autorise le suivi de la commande ciblée."""
+    try:
+        payload = decode_access_token(token, expected_type="access")
+    except jwt.PyJWTError:
+        return False
+
+    account_type = payload.get("account_type")
+    subject_id = int(payload["sub"])
+    token_ver = payload.get("tv")
+
+    if account_type == "staff":
+        user = db.get(User, subject_id)
+        return user is not None and user.is_active and token_ver == user.token_version
+    if account_type == "customer":
+        customer = db.get(Customer, subject_id)
+        return (
+            customer is not None
+            and customer.is_active
+            and token_ver == customer.token_version
+            and order.customer_id == customer.id
+        )
+    return False
+
+
+@router.get("/api/deliveries/zones", response_model=list[DeliveryZoneOut])
 def list_delivery_zones(active_only: bool = True, db: Session = Depends(get_db)):
     """Liste les zones de livraison disponibles et leurs tarifs (accès public)."""
     stmt = select(DeliveryZone)
@@ -78,7 +148,7 @@ def list_delivery_zones(active_only: bool = True, db: Session = Depends(get_db))
     return list(db.scalars(stmt.order_by(DeliveryZone.name)).all())
 
 
-@router.post("/zones", response_model=DeliveryZoneOut, status_code=status.HTTP_201_CREATED)
+@router.post("/api/deliveries/zones", response_model=DeliveryZoneOut, status_code=status.HTTP_201_CREATED)
 def create_delivery_zone(
     payload: DeliveryZoneCreate,
     db: Session = Depends(get_db),
@@ -94,7 +164,7 @@ def create_delivery_zone(
     return zone
 
 
-@router.patch("/zones/{zone_id}", response_model=DeliveryZoneOut)
+@router.patch("/api/deliveries/zones/{zone_id}", response_model=DeliveryZoneOut)
 def update_delivery_zone(
     zone_id: int,
     payload: DeliveryZoneUpdate,
@@ -112,7 +182,7 @@ def update_delivery_zone(
     return zone
 
 
-@router.get("/couriers", response_model=list[CourierOut])
+@router.get("/api/deliveries/couriers", response_model=list[CourierOut])
 def list_couriers(
     active_only: bool = True,
     db: Session = Depends(get_db),
@@ -125,15 +195,20 @@ def list_couriers(
     return list(db.scalars(stmt.order_by(Courier.full_name)).all())
 
 
-@router.post("/couriers", response_model=CourierOut, status_code=status.HTTP_201_CREATED)
+@router.post("/api/deliveries/couriers", response_model=CourierOut, status_code=status.HTTP_201_CREATED)
 def create_courier(
     payload: CourierCreate,
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin", "commercial")),
 ):
-    """Enregistre un nouveau livreur."""
+    """Enregistre un nouveau livreur et vérifie l'unicité du téléphone et de user_id."""
     if db.scalar(select(Courier).where(Courier.phone == payload.phone)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce numéro de livreur existe déjà")
+    if payload.user_id is not None:
+        if db.get(User, payload.user_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte utilisateur introuvable")
+        if db.scalar(select(Courier).where(Courier.user_id == payload.user_id)) is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce compte est déjà lié à un livreur")
     courier = Courier(**payload.model_dump())
     db.add(courier)
     db.commit()
@@ -141,7 +216,7 @@ def create_courier(
     return courier
 
 
-@router.patch("/couriers/{courier_id}", response_model=CourierOut)
+@router.patch("/api/deliveries/couriers/{courier_id}", response_model=CourierOut)
 def update_courier(
     courier_id: int,
     payload: CourierUpdate,
@@ -159,7 +234,187 @@ def update_courier(
     return courier
 
 
-@router.get("", response_model=list[DeliveryOut])
+@router.get("/api/deliveries/courier/mine", response_model=list[DeliveryOut])
+def list_my_assigned_deliveries(
+    status_filter: DeliveryStatus | None = None,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_roles("livreur", "admin")),
+):
+    """Liste les livraisons assignées au compte livreur connecté."""
+    courier = db.scalar(select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True)))
+    if courier is None:
+        return []
+    stmt = select(Delivery).where(Delivery.courier_id == courier.id)
+    if status_filter is not None:
+        stmt = stmt.where(Delivery.status == status_filter)
+    return list(db.scalars(stmt.order_by(Delivery.id.desc())).all())
+
+
+@router.post("/api/deliveries/{delivery_id}/start", response_model=DeliveryOut)
+async def start_delivery(
+    delivery_id: int,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_roles("livreur", "admin")),
+):
+    """Démarre la livraison (en_cours), met la commande en livraison et notifie les abonnés."""
+    delivery = db.get(Delivery, delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
+    _assert_courier_owns_delivery(db, staff, delivery)
+
+    if delivery.status not in (DeliveryStatus.PENDING, DeliveryStatus.ASSIGNED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Impossible de démarrer une livraison au statut '{delivery.status.value}'",
+        )
+
+    delivery.status = DeliveryStatus.IN_TRANSIT
+    if delivery.order is not None and delivery.order.status not in (
+        OrderStatus.DELIVERED_OR_PICKED_UP,
+        OrderStatus.COMPLETED,
+        OrderStatus.CANCELLED,
+        OrderStatus.REFUSED,
+    ):
+        delivery.order.status = OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
+
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="start_delivery",
+            entity_type="delivery",
+            entity_id=str(delivery.id),
+        )
+    )
+    db.commit()
+    db.refresh(delivery)
+
+    await tracking_hub.broadcast(delivery.order_id, build_tracking_snapshot(delivery, event="started"))
+    return delivery
+
+
+@router.post("/api/deliveries/{delivery_id}/location")
+async def push_delivery_location(
+    delivery_id: int,
+    payload: LocationUpdateRequest,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_roles("livreur", "admin")),
+):
+    """Enregistre la position GPS du livreur en cours de tournée et la diffuse en temps réel."""
+    delivery = db.get(Delivery, delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
+    _assert_courier_owns_delivery(db, staff, delivery)
+
+    if delivery.status != DeliveryStatus.IN_TRANSIT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La mise à jour GPS n'est autorisée que lorsque la livraison est en cours",
+        )
+
+    delivery.last_latitude = payload.latitude
+    delivery.last_longitude = payload.longitude
+    delivery.last_location_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(delivery)
+
+    snapshot = build_tracking_snapshot(delivery, event="location")
+    await tracking_hub.broadcast(delivery.order_id, snapshot)
+    return snapshot
+
+
+@router.post("/api/deliveries/{delivery_id}/confirm", response_model=DeliveryOut)
+async def confirm_delivery(
+    delivery_id: int,
+    payload: DeliveryConfirmRequest,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_roles("livreur", "admin")),
+):
+    """Confirme la remise au client après vérification du code PIN et clôture le suivi GPS."""
+    delivery = db.get(Delivery, delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
+    _assert_courier_owns_delivery(db, staff, delivery)
+
+    if delivery.status == DeliveryStatus.DELIVERED:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cette livraison est déjà confirmée")
+
+    if delivery.delivery_pin and payload.pin.strip() != delivery.delivery_pin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code PIN de confirmation incorrect")
+
+    delivery.status = DeliveryStatus.DELIVERED
+    delivery.confirmed_at = datetime.now(timezone.utc)
+    if payload.proof_image_url:
+        delivery.proof_image_url = payload.proof_image_url
+
+    if delivery.order is not None and delivery.order.status not in (
+        OrderStatus.COMPLETED,
+        OrderStatus.CANCELLED,
+        OrderStatus.REFUSED,
+    ):
+        delivery.order.status = OrderStatus.DELIVERED_OR_PICKED_UP
+
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="confirm_delivery",
+            entity_type="delivery",
+            entity_id=str(delivery.id),
+            details=f"order_id={delivery.order_id}",
+        )
+    )
+    db.commit()
+    db.refresh(delivery)
+
+    await tracking_hub.broadcast(delivery.order_id, build_tracking_snapshot(delivery, event="delivered"))
+    return delivery
+
+
+@router.get("/api/deliveries/order/{order_id}/tracking")
+def get_order_tracking(
+    order_id: int,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    """Retourne l'état et la dernière position GPS d'une livraison pour son propriétaire ou le staff."""
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentification requise")
+
+    order = db.get(Order, order_id)
+    if order is None or order.delivery is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable pour cette commande")
+
+    if not _authorize_tracking_token(db, credentials.credentials, order):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")
+
+    return build_tracking_snapshot(order.delivery, event="snapshot")
+
+
+@router.websocket("/api/ws/deliveries/{order_id}")
+async def websocket_order_tracking(
+    websocket: WebSocket,
+    order_id: int,
+    token: str = Query(..., description="Jeton JWT d'accès client propriétaire ou personnel"),
+    db: Session = Depends(get_db),
+):
+    """Flux WebSocket diffusant en temps réel la position GPS et les statuts d'une livraison."""
+    order = db.get(Order, order_id)
+    if order is None or order.delivery is None or not _authorize_tracking_token(db, token, order):
+        await websocket.close(code=1008)
+        return
+
+    await tracking_hub.connect(order_id, websocket)
+    try:
+        await websocket.send_json(build_tracking_snapshot(order.delivery, event="snapshot"))
+        while True:
+            # Maintien de la connexion ouverte jusqu'à fermeture côté client
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        tracking_hub.disconnect(order_id, websocket)
+    except Exception:
+        tracking_hub.disconnect(order_id, websocket)
+
+
+@router.get("/api/deliveries", response_model=list[DeliveryOut])
 def list_deliveries(
     status_filter: DeliveryStatus | None = None,
     skip: int = 0,
@@ -174,7 +429,7 @@ def list_deliveries(
     return list(db.scalars(stmt.order_by(Delivery.id.desc()).offset(skip).limit(limit)).all())
 
 
-@router.patch("/{delivery_id}", response_model=DeliveryOut)
+@router.patch("/api/deliveries/{delivery_id}", response_model=DeliveryOut)
 def update_delivery(
     delivery_id: int,
     payload: DeliveryUpdate,
