@@ -3153,6 +3153,7 @@
           "Paiements"
         ],
         "summary": "Record Payment",
+        "description": "Enregistre manuellement un paiement espèces ou Mobile Money.",
         "operationId": "record_payment_api_payments_post",
         "security": [
           {
@@ -3197,6 +3198,7 @@
           "Paiements"
         ],
         "summary": "List Payments",
+        "description": "Liste paginée des paiements pour le back-office.",
         "operationId": "list_payments_api_payments_get",
         "security": [
           {
@@ -3276,6 +3278,7 @@
           "Paiements"
         ],
         "summary": "Update Payment Status",
+        "description": "Met à jour le statut d'un paiement et recalcule le solde de la commande.",
         "operationId": "update_payment_status_api_payments__payment_id__patch",
         "security": [
           {
@@ -3333,6 +3336,7 @@
           "Paiements"
         ],
         "summary": "List My Payments",
+        "description": "Retourne l'historique paginé des paiements du client connecté.",
         "operationId": "list_my_payments_api_payments_customer_mine_get",
         "security": [
           {
@@ -3383,6 +3387,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/payments/mobile-money/status": {
+      "get": {
+        "tags": [
+          "Paiements"
+        ],
+        "summary": "Get Mobile Money Status",
+        "description": "Retourne l'état opérationnel de l'adaptateur Mobile Money.",
+        "operationId": "get_mobile_money_status_api_payments_mobile_money_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileMoneyProviderStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/payments/mobile-money/initiate": {
+      "post": {
+        "tags": [
+          "Paiements"
+        ],
+        "summary": "Initiate Mobile Money",
+        "description": "Initie un paiement Mobile Money pour une commande (client, invité avec guest_token ou staff).",
+        "operationId": "initiate_mobile_money_api_payments_mobile_money_initiate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileMoneyInitiateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/payments/mobile-money/webhook": {
+      "post": {
+        "tags": [
+          "Paiements"
+        ],
+        "summary": "Receive Mobile Money Webhook",
+        "description": "Reçoit et réconcilie les callbacks opérateur Mobile Money après vérification HMAC.",
+        "operationId": "receive_mobile_money_webhook_api_payments_mobile_money_webhook_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileMoneyWebhookAckOut"
                 }
               }
             }
@@ -10883,6 +10983,158 @@
         "title": "MessageOut",
         "description": "Réponse textuelle standard d'une opération d'authentification ou de sécurité."
       },
+      "MobileMoneyInitiateRequest": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "phone_number": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 6,
+            "title": "Phone Number"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "guest_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guest Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "phone_number"
+        ],
+        "title": "MobileMoneyInitiateRequest",
+        "description": "Demande d'initiation d'un paiement Mobile Money auprès d'un opérateur/agrégateur."
+      },
+      "MobileMoneyProviderStatusOut": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "configured",
+          "provider",
+          "currency",
+          "mode"
+        ],
+        "title": "MobileMoneyProviderStatusOut",
+        "description": "État opérationnel de l'adaptateur Mobile Money (sans secrets)."
+      },
+      "MobileMoneyWebhookAckOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "processed": {
+            "type": "boolean",
+            "title": "Processed"
+          },
+          "idempotent_replay": {
+            "type": "boolean",
+            "title": "Idempotent Replay",
+            "default": false
+          },
+          "payment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Id"
+          },
+          "payment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Status"
+          },
+          "order_balance_due": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Balance Due"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "processed"
+        ],
+        "title": "MobileMoneyWebhookAckOut",
+        "description": "Accusé de réception d'un webhook opérateur Mobile Money."
+      },
       "ModuleManifestOut": {
         "properties": {
           "name": {
@@ -11753,7 +12005,8 @@
           "amount",
           "method"
         ],
-        "title": "PaymentCreate"
+        "title": "PaymentCreate",
+        "description": "Données d'enregistrement manuel d'un paiement par le personnel."
       },
       "PaymentMethod": {
         "type": "string",
@@ -11799,6 +12052,50 @@
             ],
             "title": "External Reference"
           },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          },
+          "provider_transaction_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Transaction Id"
+          },
+          "checkout_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkout Url"
+          },
+          "provider_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Error"
+          },
           "paid_at": {
             "type": "string",
             "format": "date-time",
@@ -11816,7 +12113,8 @@
           "external_reference",
           "paid_at"
         ],
-        "title": "PaymentOut"
+        "title": "PaymentOut",
+        "description": "Représentation complète d'un paiement enregistré."
       },
       "PaymentStatus": {
         "type": "string",
@@ -11851,7 +12149,8 @@
         "required": [
           "status"
         ],
-        "title": "PaymentUpdate"
+        "title": "PaymentUpdate",
+        "description": "Mise à jour du statut ou de la référence externe d'un paiement."
       },
       "PendingActionOut": {
         "properties": {

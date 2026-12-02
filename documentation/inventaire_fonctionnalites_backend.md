@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend (regroupé par module)
 
 **Application :** Bakery Intelligence System API (moteur modulaire FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 137 opérations REST réparties sur 116 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 11 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 70 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 140 opérations REST réparties sur 119 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 12 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 73 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## Partie 1. Modules socles obligatoires (`required=True`)
 
@@ -103,6 +103,9 @@
   * `PATCH /api/payments/{payment_id}` : validation, rejet ou annulation d'un paiement (`en_attente`, `confirme`, `rejete`, `annule`) avec recalcul automatique du solde (bloqué sur commande annulée ou refusée).
   * `GET /api/payments` : liste paginée des paiements filtrable par commande.
   * `GET /api/payments/customer/mine` : historique paginé des paiements du client connecté.
+  * `GET /api/payments/mobile-money/status` : état opérationnel de l'adaptateur Mobile Money (fournisseur, devise, mode `live`/`simule`).
+  * `POST /api/payments/mobile-money/initiate` : initiation idempotente d'un paiement Mobile Money (client connecté, invité avec `guest_token` ou personnel) retournant `provider_transaction_id` et `checkout_url`.
+  * `POST /api/payments/mobile-money/webhook` : réconciliation atomique et idempotente des callbacks opérateur/agrégateur après vérification HMAC SHA-256 (`X-MobileMoney-Signature`, politique fail closed).
 
 ### 6. Module `promotions` : Promotions, Coupons et Liens Partageables
 
@@ -227,8 +230,8 @@
 ## Partie 3. Socle technique transversal et exploitation
 
 * **Système** : `GET /health` (disponibilité de l'API et connexion PostgreSQL `SELECT 1`).
-* **Base de données et migrations** : 37 tables SQLAlchemy 2.0 avec contraintes `CHECK`, toutes les clés étrangères indexées et index composites, gérées par 11 migrations Alembic vérifiées en `upgrade head`, `alembic check` et `downgrade base`.
+* **Base de données et migrations** : 37 tables SQLAlchemy 2.0 avec contraintes `CHECK`, toutes les clés étrangères indexées et index composites, gérées par 12 migrations Alembic vérifiées en `upgrade head`, `alembic check` et `downgrade base`.
 * **Documentation et contrats** : spécification OpenAPI enrichie exportée vers `documentation/openapi.json` via `backend/scripts/export_openapi.py`, documentation métier `README.md` dans chacun des 14 modules et gabarit préalable `documentation/modules/TEMPLATE_BESOIN_METIER.md`.
 * **Sécurité HTTP et observabilité** : en-têtes `X-Request-ID`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` (prod), désactivation de `/docs` et `/redoc` en production, journalisation JSON structurée et gestionnaire global 500.
 * **Exploitation et sauvegardes** : conteneur non root (`backend/Dockerfile`), `deployment/docker-compose.prod.yml` (seeding idempotent `python -m app.seed`, Uvicorn 1 worker + en-têtes proxy), `deployment/reverse-proxy/Caddyfile` (HTTPS Let's Encrypt), `analytics/run_analytics.py` (RFM, prévisions et politique de rétention) et scripts `backup_postgres.sh` / `restore_postgres.sh`.
-* **Qualité** : 70 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).
+* **Qualité** : 73 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).

@@ -14,4 +14,4 @@
 * **Modèles** : `Payment`, `PaymentMethod`, `PaymentStatus`.
 * **Endpoints** : `/api/payments/*`.
 * **Permissions** : `payments:read`, `payments:record`, `payments:update`.
-* **Tests associés** : `tests/test_compliance.py`, `tests/test_production_hardening.py`.
+* **Tests associés** : `tests/test_compliance.py`, `tests/test_production_hardening.py`, `tests/test_mobile_money_provider.py`.

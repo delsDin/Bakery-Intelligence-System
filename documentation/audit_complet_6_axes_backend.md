@@ -80,7 +80,7 @@
 * **Statut : Non couvert (extension métier P2)**. Seul le besoin global en matières premières (`GET /api/recipes/production-needs`) et le statut global de commande existent. La mise en place d'un planning de fournées, de tâches affectées aux pâtissiers, d'étapes d'avancement et de capacités par créneau nécessite une fiche de besoin métier préalable selon `TEMPLATE_BESOIN_METIER.md`.
 
 ### Point 2 : Paiements (intégration directe Mobile Money)
-* **Statut : Partiel (enregistrement déclaratif + statut `rembourse`, intégration opérateur en P2)**. L'encaissement manuel et le remboursement automatique sur annulation sont opérationnels, mais l'initiation directe et les webhooks signés d'un agrégateur/opérateur (FedaPay, Kkiapay, MTN MoMo, Moov Money, Wave) restent à développer via un adaptateur `PaymentProvider`.
+* **Statut : Résolu et testé**. L'adaptateur Mobile Money (`provider_service.py`, migration `d7a3f5c82e14`) supporte désormais l'initiation idempotente (`POST /api/payments/mobile-money/initiate` pour client connecté, invité ou staff), la consultation d'état (`GET /api/payments/mobile-money/status`) et la réconciliation atomique par webhook signé HMAC SHA-256 (`POST /api/payments/mobile-money/webhook`, fail closed) avec recalcul du solde et notification client. Validé par `tests/test_mobile_money_provider.py`.
 
 ### Point 3 : WhatsApp (gestion des conversations, erreurs de livraison et reprise)
 * **Statut : Largement fiabilisé en P0, reste l'évolution templates 24 h**. La déduplication idempotente par `wamid`, le traitement des accusés de livraison Meta (`value.statuses`), la mise à jour asynchrone des statuts d'envoi avec reprise bornée et la réponse polie aux médias non textuels sont désormais opérationnels et testés. Il restera à ajouter la gestion des templates approuvés Meta pour relancer un client au-delà de la fenêtre de session de 24 h.
@@ -100,6 +100,6 @@
 
 ### Extensions métier structurantes (chacune précédée de sa fiche `TEMPLATE_BESOIN_METIER.md`)
 4. [x] Dispatcher réel de notifications multi-canaux (Email SMTP/API, SMS, WhatsApp) branché sur les événements métier clés (Point 4, fiche `documentation/modules/notifications_dispatcher.md`).
-5. Adaptateur de paiement Mobile Money opérateur/agrégateur avec webhook signé et idempotence (Point 2).
+5. [x] Adaptateur de paiement Mobile Money opérateur/agrégateur avec webhook signé et idempotence (Point 2, fiche `documentation/modules/mobile_money_provider.md`).
 6. Planning de fabrication atelier : fournées, affectation tâches, suivi d'avancement et capacité journalière (Point 1).
 7. Mesure prévue vs réalisée sur `sales_forecasts` et prise en compte des jours de fermeture / promotions dans les prévisions (`DS-R1`, `DS-R2`).

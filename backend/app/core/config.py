@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     SMS_API_KEY: str = ""
     SMS_SENDER_ID: str = "Bakery"
 
+    # Configuration Mobile Money (opérateur ou agrégateur HTTP)
+    MOBILE_MONEY_ENABLED: bool = False
+    MOBILE_MONEY_PROVIDER: str = "generic"
+    MOBILE_MONEY_API_URL: str = ""
+    MOBILE_MONEY_API_KEY: str = ""
+    MOBILE_MONEY_WEBHOOK_SECRET: str = ""
+    MOBILE_MONEY_CURRENCY: str = "XOF"
+
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = "ChangeMe123!"
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"

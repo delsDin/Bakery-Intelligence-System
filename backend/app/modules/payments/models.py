@@ -9,7 +9,7 @@ from decimal import Decimal
 import enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, utcnow
@@ -59,6 +59,12 @@ class Payment(Base, TimestampMixin):
         Enum(PaymentStatus, native_enum=False), default=PaymentStatus.CONFIRMED, nullable=False
     )
     external_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    provider_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    provider_transaction_id: Mapped[str | None] = mapped_column(
+        String(128), unique=True, nullable=True, index=True
+    )
+    checkout_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    provider_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     order: Mapped["Order"] = relationship("Order", back_populates="payments")
