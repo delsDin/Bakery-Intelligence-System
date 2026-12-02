@@ -1,0 +1,11 @@
+pyproject.toml
+app/__init__.py
+app/core/__init__.py
+app/core/config.py
+app/core/database.py
+app/core/security.py
+bakery_intelligence_backend.egg-info/PKG-INFO
+bakery_intelligence_backend.egg-info/SOURCES.txt
+bakery_intelligence_backend.egg-info/dependency_links.txt
+bakery_intelligence_backend.egg-info/requires.txt
+bakery_intelligence_backend.egg-info/top_level.txt

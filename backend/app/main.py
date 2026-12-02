@@ -1,0 +1,80 @@
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.api.routers import (
+    analytics,
+    audit,
+    auth,
+    catalog,
+    customers,
+    deliveries,
+    expenses,
+    inventory,
+    notifications,
+    orders,
+    payments,
+    promotions,
+    recipes,
+    users,
+)
+from app.core.config import settings
+from app.core.database import SessionLocal, engine, get_db
+from app.models import Base
+from app.seed import seed_roles_and_admin
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if settings.ENVIRONMENT == "development":
+        Base.metadata.create_all(bind=engine)
+        with SessionLocal() as db:
+            seed_roles_and_admin(db)
+    yield
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version="0.2.0",
+    description="API REST de gestion et de vente pour atelier de pâtisserie (MVP)",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health", tags=["Système"])
+def health_check(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Base de données inaccessible",
+        ) from exc
+    return {"status": "ok", "database": "connected", "environment": settings.ENVIRONMENT}
+
+
+app.include_router(auth.router)
+app.include_router(users.router)
+app.include_router(customers.router)
+app.include_router(catalog.router)
+app.include_router(recipes.router)
+app.include_router(orders.router)
+app.include_router(payments.router)
+app.include_router(promotions.router)
+app.include_router(inventory.router)
+app.include_router(deliveries.router)
+app.include_router(expenses.router)
+app.include_router(analytics.router)
+app.include_router(notifications.router)
+app.include_router(audit.router)

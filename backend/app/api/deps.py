@@ -1,0 +1,81 @@
+from collections.abc import Callable
+
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import decode_access_token
+from app.models import Customer, User
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _decode_token_or_401(credentials: HTTPAuthorizationCredentials | None) -> dict:
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentification requise",
+        )
+    try:
+        return decode_access_token(credentials.credentials)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Jeton d'authentification invalide ou expiré",
+        ) from exc
+
+
+def get_current_staff(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    payload = _decode_token_or_401(credentials)
+    if payload.get("account_type") != "staff":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accès réservé au personnel de l'atelier",
+        )
+    user = db.get(User, int(payload["sub"]))
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Compte personnel introuvable ou désactivé",
+        )
+    return user
+
+
+def get_current_customer(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> Customer:
+    payload = _decode_token_or_401(credentials)
+    if payload.get("account_type") != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accès réservé aux comptes clients",
+        )
+    customer = db.get(Customer, int(payload["sub"]))
+    if customer is None or not customer.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Compte client introuvable ou désactivé",
+        )
+    return customer
+
+
+def require_roles(*allowed_roles: str) -> Callable[[User], User]:
+    allowed = set(allowed_roles)
+
+    def checker(current_user: User = Depends(get_current_staff)) -> User:
+        user_roles = current_user.role_codes
+        if "admin" in user_roles or bool(user_roles & allowed):
+            return current_user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permissions insuffisantes pour cette opération",
+        )
+
+    return checker
+

@@ -1,0 +1,9 @@
+_tmp_*
+*.pdf
+*__pycache__*
+.venv/
+.vscode/*
+.env
+*.log
+*.db
+.pytest_cache

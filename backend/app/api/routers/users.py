@@ -1,0 +1,85 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import require_roles
+from app.core.database import get_db
+from app.core.security import hash_password
+from app.models import AuditLog, Role, User
+from app.schemas.auth import RoleOut, UserCreate, UserOut, UserUpdate
+
+router = APIRouter(prefix="/api/users", tags=["Personnel et Rôles"])
+
+
+@router.get("/roles", response_model=list[RoleOut])
+def list_roles(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin")),
+):
+    return list(db.scalars(select(Role).order_by(Role.id)).all())
+
+
+@router.get("", response_model=list[UserOut])
+def list_users(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin")),
+):
+    return list(db.scalars(select(User).order_by(User.id)).all())
+
+
+@router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: UserCreate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_roles("admin")),
+):
+    if db.scalar(select(User).where(User.email == payload.email)) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cet e-mail est déjà utilisé")
+
+    roles = list(db.scalars(select(Role).where(Role.code.in_(payload.role_codes))).all())
+    if len(roles) != len(set(payload.role_codes)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Un ou plusieurs rôles sont invalides")
+
+    user = User(
+        full_name=payload.full_name,
+        email=payload.email,
+        phone=payload.phone,
+        password_hash=hash_password(payload.password),
+        roles=roles,
+    )
+    db.add(user)
+    db.flush()
+    db.add(AuditLog(user_id=admin.id, action="create_user", entity_type="user", entity_id=str(user.id)))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.patch("/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_roles("admin")),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Utilisateur introuvable")
+
+    if payload.full_name is not None:
+        user.full_name = payload.full_name
+    if payload.phone is not None:
+        user.phone = payload.phone
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    if payload.role_codes is not None:
+        roles = list(db.scalars(select(Role).where(Role.code.in_(payload.role_codes))).all())
+        if len(roles) != len(set(payload.role_codes)):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Rôles invalides")
+        user.roles = roles
+
+    db.add(AuditLog(user_id=admin.id, action="update_user", entity_type="user", entity_id=str(user.id)))
+    db.commit()
+    db.refresh(user)
+    return user
+
