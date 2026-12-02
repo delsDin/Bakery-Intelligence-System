@@ -18,6 +18,7 @@ class DeliveryInput(BaseModel):
     recipient_name: str
     recipient_phone: str
     address: str
+    zone_id: int | None = None
     zone: str | None = None
     instructions: str | None = None
     fee: Decimal = Field(default=Decimal("0.00"), ge=0)
@@ -38,6 +39,7 @@ class OrderCreate(BaseModel):
 
 class OrderStatusUpdate(BaseModel):
     status: OrderStatus
+    auto_deduct_stock: bool = False
 
 
 class OrderItemOut(BaseModel):
@@ -82,6 +84,8 @@ class DeliveryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     order_id: int
+    zone_id: int | None
+    courier_id: int | None
     recipient_name: str
     recipient_phone: str
     address: str
@@ -94,6 +98,7 @@ class DeliveryOut(BaseModel):
 
 
 class DeliveryUpdate(BaseModel):
+    courier_id: int | None = None
     courier_name: str | None = None
     status: DeliveryStatus | None = None
     scheduled_at: datetime | None = None

@@ -1,3 +1,12 @@
+"""Service métier de gestion des commandes multicanales.
+
+Ce module gère la création de commandes avec historisation des prix et coûts,
+le calcul des promotions ciblées, la tarification par zone de livraison, la
+machine à états des statuts et le déstockage optionnel des ingrédients en
+production.
+"""
+
+from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 import secrets
@@ -10,7 +19,9 @@ from app.models import (
     AuditLog,
     Customer,
     Delivery,
+    DeliveryZone,
     DiscountType,
+    Ingredient,
     Order,
     OrderItem,
     OrderStatus,
@@ -18,10 +29,12 @@ from app.models import (
     ProductOption,
     Promotion,
     ReceptionMode,
+    StockMovement,
+    StockMovementType,
 )
 from app.schemas.order import OrderCreate
 
-# Machine à états stricte du cycle de vie d'une commande (§3.3)
+# Machine à états stricte du cycle de vie d'une commande (section 3.3)
 ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
     OrderStatus.NEW: {OrderStatus.CONFIRMED, OrderStatus.CANCELLED, OrderStatus.REFUSED},
     OrderStatus.CONFIRMED: {OrderStatus.PENDING_PRODUCTION, OrderStatus.IN_PREPARATION, OrderStatus.CANCELLED},
@@ -37,6 +50,7 @@ ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 
 
 def compute_product_production_cost(product: Product) -> tuple[Decimal, Decimal, Decimal]:
+    """Calcule le coût unitaire des ingrédients, de l'emballage et le coût total."""
     ingredients_cost = Decimal("0.00")
     if product.recipe and product.recipe.yield_quantity > 0:
         batch_cost = sum(
@@ -50,11 +64,13 @@ def compute_product_production_cost(product: Product) -> tuple[Decimal, Decimal,
 
 
 def _generate_order_ref() -> str:
+    """Génère une référence unique horodatée pour une nouvelle commande."""
     now = datetime.now(timezone.utc)
     return f"CMD-{now.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
 
 
 def _ensure_aware(dt: datetime) -> datetime:
+    """Normalise une date naïve en UTC si nécessaire."""
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
@@ -64,6 +80,7 @@ def create_order(
     customer_id: int,
     created_by_user_id: int | None,
 ) -> Order:
+    """Crée une commande complète en validant produits, options, promo et zone de livraison."""
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
@@ -126,7 +143,6 @@ def create_order(
     discount_amount = Decimal("0.00")
     promotion_id: int | None = None
     if payload.promotion_code:
-        # Verrouillage de ligne (with_for_update) pour éviter les race conditions sur max_uses
         promo = db.scalar(
             select(Promotion).where(Promotion.code == payload.promotion_code).with_for_update()
         )
@@ -149,7 +165,6 @@ def create_order(
                 detail=f"Montant minimum requis : {promo.min_order_amount}",
             )
 
-        # Vérification du ciblage produit (promotion_products)
         if promo.products:
             eligible_product_ids = {pp.product_id for pp in promo.products}
             eligible_subtotal = sum(
@@ -174,7 +189,26 @@ def create_order(
         promo.current_uses += 1
         promotion_id = promo.id
 
-    delivery_fee = payload.delivery.fee if payload.delivery else Decimal("0.00")
+    # Résolution automatique du tarif de livraison si une zone tarifaire est sélectionnée
+    delivery_fee = Decimal("0.00")
+    resolved_zone_id: int | None = None
+    resolved_zone_name: str | None = None
+
+    if payload.reception_mode == ReceptionMode.DELIVERY and payload.delivery is not None:
+        if payload.delivery.zone_id is not None:
+            zone_obj = db.get(DeliveryZone, payload.delivery.zone_id)
+            if zone_obj is None or not zone_obj.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Zone de livraison introuvable ou inactive",
+                )
+            resolved_zone_id = zone_obj.id
+            resolved_zone_name = zone_obj.name
+            delivery_fee = zone_obj.fee
+        else:
+            resolved_zone_name = payload.delivery.zone
+            delivery_fee = payload.delivery.fee
+
     total_amount = (subtotal - discount_amount + delivery_fee).quantize(Decimal("0.01"))
 
     order = Order(
@@ -199,12 +233,13 @@ def create_order(
 
     if payload.reception_mode == ReceptionMode.DELIVERY and payload.delivery is not None:
         order.delivery = Delivery(
+            zone_id=resolved_zone_id,
             recipient_name=payload.delivery.recipient_name,
             recipient_phone=payload.delivery.recipient_phone,
             address=payload.delivery.address,
-            zone=payload.delivery.zone,
+            zone=resolved_zone_name,
             instructions=payload.delivery.instructions,
-            fee=payload.delivery.fee,
+            fee=delivery_fee,
             scheduled_at=payload.delivery.scheduled_at,
         )
 
@@ -224,12 +259,56 @@ def create_order(
     return order
 
 
+def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: int) -> None:
+    """Déduit atomiquement les ingrédients des recettes d'une commande mise en production."""
+    required_by_ingredient: dict[int, Decimal] = defaultdict(lambda: Decimal("0.000"))
+
+    for item in order.items:
+        if item.product_id is None:
+            continue
+        product = db.get(Product, item.product_id)
+        if product is None or product.recipe is None or product.recipe.yield_quantity <= 0:
+            continue
+        factor = Decimal(item.quantity) / Decimal(product.recipe.yield_quantity)
+        for recipe_item in product.recipe.items:
+            qty = (recipe_item.quantity * factor).quantize(Decimal("0.001"))
+            if qty > Decimal("0.000"):
+                required_by_ingredient[recipe_item.ingredient_id] += qty
+
+    for ing_id, required_qty in required_by_ingredient.items():
+        ingredient = db.scalar(
+            select(Ingredient).where(Ingredient.id == ing_id).with_for_update()
+        )
+        if ingredient is None:
+            continue
+        if ingredient.current_stock < required_qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Stock insuffisant pour {ingredient.name} "
+                    f"(requis : {required_qty} {ingredient.unit}, disponible : {ingredient.current_stock})"
+                ),
+            )
+        ingredient.current_stock -= required_qty
+        db.add(
+            StockMovement(
+                ingredient_id=ingredient.id,
+                user_id=staff_user_id,
+                movement_type=StockMovementType.OUT,
+                quantity=required_qty,
+                reason=f"Production commande {order.reference}",
+            )
+        )
+
+
 def transition_order_status(
     db: Session,
     order_id: int,
     new_status: OrderStatus,
     staff_user_id: int,
+    auto_deduct_stock: bool = False,
 ) -> Order:
+    """Fait évoluer le statut d'une commande selon la machine à états et déstocke si demandé."""
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande introuvable")
@@ -241,8 +320,11 @@ def transition_order_status(
     if new_status not in allowed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Transition de statut interdite : {order.status.value} -> {new_status.value}",
+            detail=f"Transition de statut interdite : {order.status.value} vers {new_status.value}",
         )
+
+    if auto_deduct_stock and new_status == OrderStatus.IN_PREPARATION:
+        _deduct_order_recipe_ingredients(db, order, staff_user_id)
 
     old_status = order.status
     order.status = new_status
@@ -252,10 +334,9 @@ def transition_order_status(
             action="update_order_status",
             entity_type="order",
             entity_id=str(order.id),
-            details=f"{old_status.value} -> {new_status.value}",
+            details=f"{old_status.value} vers {new_status.value} (auto_deduct={auto_deduct_stock})",
         )
     )
     db.commit()
     db.refresh(order)
     return order
-

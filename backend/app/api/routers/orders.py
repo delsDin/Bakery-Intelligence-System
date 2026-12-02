@@ -105,4 +105,10 @@ def update_order_status(
     db: Session = Depends(get_db),
     staff: User = Depends(require_roles("admin", "commercial", "production")),
 ):
-    return order_service.transition_order_status(db, order_id, payload.status, staff.id)
+    return order_service.transition_order_status(
+        db,
+        order_id,
+        payload.status,
+        staff.id,
+        auto_deduct_stock=payload.auto_deduct_stock,
+    )

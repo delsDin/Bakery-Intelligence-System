@@ -1,8 +1,8 @@
-"""Tests automatisés des fonctionnalités avancées d'authentification (tâche 1.3).
+"""Tests automatisés des fonctionnalités avancées d'authentification.
 
-Ce fichier couvre le renouvellement de session par refresh token, l'isolation des
-types de jetons JWT, le changement de mot de passe et la réinitialisation par
-jeton temporaire signé pour le personnel et les clients.
+Couvre le renouvellement de session par refresh token, l'isolation des types de
+jetons JWT, le changement de mot de passe et la réinitialisation par jeton
+temporaire signé pour le personnel et les clients.
 """
 
 from app.core.config import settings

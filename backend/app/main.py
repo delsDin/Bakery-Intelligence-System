@@ -20,14 +20,17 @@ from app.api.routers import (
     catalog,
     customers,
     deliveries,
+    engagement,
     expenses,
     inventory,
     media,
     notifications,
     orders,
     payments,
+    procurement,
     promotions,
     recipes,
+    settings as shop_settings_router,
     users,
 )
 from app.core.config import settings
@@ -50,8 +53,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.2.0",
-    description="API REST de gestion et de vente pour atelier de pâtisserie (MVP)",
+    version="0.3.0",
+    description="API REST de gestion et de vente pour atelier de pâtisserie",
     lifespan=lifespan,
 )
 
@@ -99,3 +102,6 @@ app.include_router(analytics.router)
 app.include_router(notifications.router)
 app.include_router(audit.router)
 app.include_router(media.router)
+app.include_router(procurement.router)
+app.include_router(engagement.router)
+app.include_router(shop_settings_router.router)

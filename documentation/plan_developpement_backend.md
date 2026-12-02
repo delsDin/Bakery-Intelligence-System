@@ -37,10 +37,11 @@ backend/
       payment_service.py       # Acomptes, soldes, validation paiements, anti-surpaiement
       inventory_service.py     # Mouvements avec verrous, alertes, besoins production
       media_service.py         # Validation MIME/taille, redimensionnement et compression WebP
+      procurement_service.py   # Achats fournisseurs, CUMP, mouvements stock et dépenses
     seed.py                    # Rôles par défaut et compte administrateur initial
     main.py                    # Point d'entrée FastAPI, CORS, médias statiques, /health
-  migrations/                  # Migrations Alembic versionnées
-  tests/                       # Suite Pytest (11 tests automatisés actifs)
+  migrations/                  # Migrations Alembic versionnées (Phase 1 et Phase 2)
+  tests/                       # Suite Pytest (12 tests automatisés actifs)
   alembic.ini
   pyproject.toml
   Dockerfile
@@ -51,7 +52,7 @@ backend/
 
 * **Socle initial MVP** : 100 % terminé.
 * **Phase 1 (Fondations et MVP)** : **100 %** (5 tâches sur 5 terminées à 100 %).
-* **Phase 2 (Gestion opérationnelle complète)** : **27 %** (1 tâche terminée à 100 %, 1 tâche à 60 %, 4 tâches à 0 %).
+* **Phase 2 (Gestion opérationnelle complète)** : **100 %** (6 tâches sur 6 terminées à 100 %).
 * **Phase 3 (Reporting, Sécurité et Production)** : **44 %** (3 tâches abordées entre 35 % et 75 %, 1 tâche à 0 %).
 * **Phase 4 (Data Science et ML)** : **0 %** (prévue après collecte des données réelles).
 
@@ -68,11 +69,11 @@ backend/
 ### Phase 2 : Gestion opérationnelle complète (Semaines 3 et 4)
 
 * [x] **2.1 Machine à états des commandes (100 %)** : Validation stricte des transitions (`ALLOWED_STATUS_TRANSITIONS`) avec rejet HTTP 400 des transitions interdites et journalisation systématique dans `audit_logs`.
-* [ ] **2.2 Production et Déstockage (60 %)** : Lecture détaillée des recettes (`GET /api/recipes/product/{id}`) et calcul des besoins matières premières (`GET /api/recipes/production-needs`) avec détection de rupture opérationnels. Reste : déstockage automatique optionnel au passage en préparation.
-* [ ] **2.3 Fournisseurs et Achats (0 %)** : Modèles et routes `suppliers` et `purchases` liés aux mouvements de stock, au coût unitaire moyen pondéré (CUMP) et aux dépenses.
-* [ ] **2.4 Zones de livraison et Livreurs (0 %)** : Tables `delivery_zones` et `couriers` avec calcul automatique des frais selon la zone choisie.
-* [ ] **2.5 Fidélité, Favoris et Avis (0 %)** : Tables `favorites`, `reviews` (modération admin) et calcul de récompenses après un nombre défini de commandes terminées.
-* [ ] **2.6 Paramètres de l'atelier (0 %)** : Table `shop_settings` (horaires, délais min., créneaux, moyens de paiement actifs, textes du site vitrine).
+* [x] **2.2 Production et Déstockage (100 %)** : Lecture détaillée des recettes (`GET /api/recipes/product/{id}`), calcul des besoins matières premières (`GET /api/recipes/production-needs`) et déstockage automatique optionnel (`auto_deduct_stock=True`) lors du passage en `en_preparation`.
+* [x] **2.3 Fournisseurs et Achats (100 %)** : Modèles et routes `/api/suppliers` et `/api/purchases` liés atomiquement aux entrées de stock, au recalcul du coût unitaire moyen pondéré (CUMP), aux dépenses (`matieres_premieres`) et aux journaux d'audit.
+* [x] **2.4 Zones de livraison et Livreurs (100 %)** : Tables `delivery_zones` et `couriers`, tarification automatique par `zone_id` dans les commandes, endpoints `/api/deliveries/zones` et `/api/deliveries/couriers` et affectation d'un livreur via `courier_id`.
+* [x] **2.5 Fidélité, Favoris et Avis (100 %)** : Tables `customer_favorites`, `product_reviews` (modération administrateur) et `loyalty_rewards`, endpoints `/api/engagement/*` avec déblocage automatique des récompenses selon le seuil configuré.
+* [x] **2.6 Paramètres de l'atelier (100 %)** : Table singleton `shop_settings` et endpoints `/api/settings/public`, `/api/settings` (lecture et mise à jour administrateur journalisée).
 
 ### Phase 3 : Reporting, Sécurité et Mise en production (Semaine 5)
 
@@ -101,7 +102,10 @@ backend/
 * **Paiements (`/api/payments`)** : Client (`customer/mine`), Commercial, Stocks/Finances et Admin (enregistrement, validation `PATCH` et lecture).
 * **Promotions (`/api/promotions`)** : Public (offres actives), Commercial/Stocks/Finances (stats), Administrateur (CRUD).
 * **Stocks (`/api/inventory`)** : Production (alertes et mouvements), Stocks/Finances et Admin (CRUD).
-* **Livraisons (`/api/deliveries`)** : Production (lecture), Commercial et Admin (CRUD).
+* **Livraisons (`/api/deliveries`)** : Public en lecture sur `/zones`, Production en lecture, Commercial et Admin en gestion (livraisons et livreurs), Admin sur `/zones`.
+* **Fournisseurs et Achats (`/api/suppliers`, `/api/purchases`)** : Stocks/Finances et Admin (CRUD et achats avec CUMP).
+* **Fidélité, Favoris et Avis (`/api/engagement`)** : Public (avis approuvés), Client (favoris, soumission d'avis, fidélité `loyalty/me`), Admin (modération des avis).
+* **Paramètres atelier (`/api/settings`)** : Public sur `/public`, Admin en lecture et modification.
 * **Dépenses (`/api/expenses`)** : Stocks/Finances et Admin (CRUD avec filtres de dates).
 * **Statistiques (`/api/analytics`)** : Commercial, Stocks/Finances et Admin (dashboard filtré et rentabilité).
 * **Notifications (`/api/notifications`)** : Client (`customer/mine`), Commercial et Admin (création).
