@@ -1,17 +1,26 @@
-"""Utilitaires de sécurité pour le hachage de mots de passe et les jetons JWT.
+"""Utilitaires de sécurité pour le hachage, la normalisation et les jetons JWT.
 
-Ce module fournit les fonctions de hachage et vérification bcrypt ainsi que la
-génération et la validation des jetons JWT d'accès, de rafraîchissement et de
-réinitialisation de mot de passe.
+Fournit le hachage bcrypt, la normalisation canonique des numéros de téléphone
+ainsi que la génération et la validation des jetons JWT d'accès, de
+rafraîchissement et de réinitialisation de mot de passe liés à token_version.
 """
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 
 import bcrypt
 import jwt
 
 from app.core.config import settings
+
+_PHONE_STRIP_RE = re.compile(r"[\s().-]+")
+
+
+def normalize_phone(raw_phone: str) -> str:
+    """Normalise un numéro de téléphone en supprimant espaces et ponctuation."""
+    cleaned = _PHONE_STRIP_RE.sub("", raw_phone.strip())
+    return cleaned
 
 
 def hash_password(password: str) -> str:
@@ -67,28 +76,21 @@ def create_refresh_token(
 def create_password_reset_token(
     subject: str | int,
     account_type: str,
+    token_version: int,
     expires_delta: timedelta | None = None,
 ) -> str:
-    """Génère un jeton JWT temporaire dédié à la réinitialisation de mot de passe."""
+    """Génère un jeton temporaire à usage unique lié à la version de session du compte."""
     delta = expires_delta or timedelta(minutes=settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES)
     return _build_token(
         subject=subject,
         token_type="password_reset",
         expires_delta=delta,
-        extra_claims={"account_type": account_type},
+        extra_claims={"account_type": account_type, "tv": token_version},
     )
 
 
 def decode_access_token(token: str, expected_type: str | None = "access") -> dict[str, Any]:
-    """Décode un jeton JWT et vérifie optionnellement son type attendu.
-
-    Args:
-        token: Chaîne JWT encodée.
-        expected_type: Type attendu (access, refresh, password_reset) ou None.
-
-    Raises:
-        jwt.InvalidTokenError: Si le jeton est invalide, expiré ou de mauvais type.
-    """
+    """Décode un jeton JWT et vérifie optionnellement son type attendu."""
     payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
     if expected_type is not None and payload.get("type") != expected_type:
         raise jwt.InvalidTokenError(f"Type de jeton invalide : attendu {expected_type}")

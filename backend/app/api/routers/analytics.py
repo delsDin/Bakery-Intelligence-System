@@ -30,7 +30,7 @@ from app.models import (
     Product,
     User,
 )
-from app.services import export_service
+from app.services import export_service, ml_service
 
 router = APIRouter(prefix="/api/analytics", tags=["Tableau de bord et Statistiques"])
 
@@ -278,3 +278,74 @@ def export_expenses(
         category=category,
     )
     return _build_export_response(export_format, "depenses", "Depenses", headers, rows)
+
+
+@router.get("/segments")
+def get_customer_rfm_segments(
+    segment: str | None = Query(default=None, description="Filtrer par segment RFM"),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "commercial")),
+):
+    """Calcule en lecture seule et retourne la segmentation RFM des clients."""
+    return ml_service.compute_rfm_segments(db=db, segment_filter=segment, persist=False)
+
+
+@router.post("/segments/refresh")
+def refresh_customer_rfm_segments(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin")),
+):
+    """Recalcule et persiste les segments RFM dans la table customer_segments."""
+    segments = ml_service.compute_rfm_segments(db=db, segment_filter=None, persist=True)
+    return {"segments_updated": len(segments)}
+
+
+@router.get("/forecasts/sales")
+def get_sales_forecasts(
+    horizon_days: int = Query(default=7, ge=1, le=90),
+    product_id: int | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "commercial", "production", "stocks_finances")),
+):
+    """Prévoit en lecture seule la demande et le chiffre d'affaires par produit."""
+    return ml_service.forecast_product_sales(
+        db=db,
+        horizon_days=horizon_days,
+        product_id=product_id,
+        persist=False,
+    )
+
+
+@router.post("/forecasts/sales/refresh")
+def refresh_sales_forecasts(
+    horizon_days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin")),
+):
+    """Recalcule et persiste les prévisions de ventes dans la table sales_forecasts."""
+    forecasts = ml_service.forecast_product_sales(
+        db=db,
+        horizon_days=horizon_days,
+        product_id=None,
+        persist=True,
+    )
+    return {"forecasts_updated": len(forecasts), "horizon_days": horizon_days}
+
+
+@router.get("/forecasts/ingredients")
+def get_ingredient_forecasts(
+    horizon_days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "production", "stocks_finances")),
+):
+    """Prévoit les besoins en matières premières et quantités à acheter sur l'horizon demandé."""
+    return ml_service.forecast_ingredient_needs(db=db, horizon_days=horizon_days)
+
+
+@router.get("/promotions")
+def get_promotions_evaluation(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "commercial", "stocks_finances")),
+):
+    """Évalue la performance, la marge nette et l'impact panier moyen des promotions."""
+    return ml_service.evaluate_promotions_performance(db=db)

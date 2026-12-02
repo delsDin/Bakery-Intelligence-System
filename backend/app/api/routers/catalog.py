@@ -1,10 +1,16 @@
+"""Routeur REST du catalogue produits, des catégories, options et recommandations.
+
+Expose la consultation publique des catégories, produits et recommandations
+complémentaires ainsi que le CRUD administrateur du catalogue.
+"""
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
 from app.core.database import get_db
-from app.models import Category, Product, ProductOption, User
+from app.models import AuditLog, Category, Product, ProductOption, User
 from app.schemas.catalog import (
     CategoryCreate,
     CategoryOut,
@@ -15,12 +21,14 @@ from app.schemas.catalog import (
     ProductOut,
     ProductUpdate,
 )
+from app.services import ml_service
 
 router = APIRouter(tags=["Catalogue"])
 
 
 @router.get("/api/categories", response_model=list[CategoryOut])
 def list_categories(active_only: bool = True, db: Session = Depends(get_db)):
+    """Retourne les catégories du catalogue."""
     stmt = select(Category)
     if active_only:
         stmt = stmt.where(Category.is_active.is_(True))
@@ -33,6 +41,7 @@ def create_category(
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin")),
 ):
+    """Crée une nouvelle catégorie de produits."""
     if db.scalar(select(Category).where(Category.slug == payload.slug)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce slug de catégorie existe déjà")
     category = Category(**payload.model_dump())
@@ -49,6 +58,7 @@ def update_category(
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin")),
 ):
+    """Met à jour une catégorie existante."""
     category = db.get(Category, category_id)
     if category is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
@@ -70,6 +80,7 @@ def list_products(
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
 ):
+    """Liste les produits du catalogue avec filtres et pagination."""
     stmt = select(Product).where(Product.is_active.is_(True))
     if available_only:
         stmt = stmt.where(Product.is_available.is_(True))
@@ -87,18 +98,30 @@ def list_products(
 
 @router.get("/api/products/{product_id}", response_model=ProductOut)
 def get_product(product_id: int, db: Session = Depends(get_db)):
+    """Retourne le détail d'un produit actif."""
     product = db.get(Product, product_id)
     if product is None or not product.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
     return product
 
 
+@router.get("/api/products/{product_id}/recommendations")
+def get_product_recommendations(
+    product_id: int,
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+):
+    """Retourne les produits complémentaires fréquemment achetés avec ce produit (accès public)."""
+    return ml_service.recommend_complementary_products(db=db, product_id=product_id, limit=limit)
+
+
 @router.post("/api/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
 def create_product(
     payload: ProductCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    admin: User = Depends(require_roles("admin")),
 ):
+    """Crée une fiche produit et ses options de personnalisation."""
     if db.get(Category, payload.category_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
     if db.scalar(select(Product).where(Product.slug == payload.slug)) is not None:
@@ -109,6 +132,16 @@ def create_product(
     for opt in payload.options:
         product.options.append(ProductOption(**opt.model_dump()))
     db.add(product)
+    db.flush()
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="create_product",
+            entity_type="product",
+            entity_id=str(product.id),
+            details=f"name={product.name}, base_price={product.base_price}",
+        )
+    )
     db.commit()
     db.refresh(product)
     return product
@@ -119,13 +152,25 @@ def update_product(
     product_id: int,
     payload: ProductUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    admin: User = Depends(require_roles("admin")),
 ):
+    """Met à jour partiellement une fiche produit et journalise les changements."""
     product = db.get(Product, product_id)
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    old_price = product.base_price
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
         setattr(product, field, value)
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="update_product",
+            entity_type="product",
+            entity_id=str(product.id),
+            details=f"fields={sorted(updates.keys())}, price={old_price} vers {product.base_price}",
+        )
+    )
     db.commit()
     db.refresh(product)
     return product
@@ -138,6 +183,7 @@ def add_product_option(
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin")),
 ):
+    """Ajoute une option de personnalisation à un produit existant."""
     if db.get(Product, product_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
     option = ProductOption(product_id=product_id, **payload.model_dump())
@@ -145,4 +191,3 @@ def add_product_option(
     db.commit()
     db.refresh(option)
     return option
-

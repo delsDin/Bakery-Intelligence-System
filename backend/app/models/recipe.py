@@ -5,11 +5,15 @@ contraintes de positivité sur les coûts, stocks et quantités.
 """
 
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy import CheckConstraint, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.catalog import Product
 
 
 class Ingredient(Base, TimestampMixin):

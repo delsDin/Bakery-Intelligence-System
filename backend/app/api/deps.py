@@ -47,10 +47,10 @@ def get_current_staff(
             detail="Accès réservé au personnel de l'atelier",
         )
     user = db.get(User, int(payload["sub"]))
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or payload.get("tv") != user.token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Compte personnel introuvable ou désactivé",
+            detail="Session personnel invalide, expirée ou révoquée",
         )
     return user
 
@@ -67,10 +67,10 @@ def get_current_customer(
             detail="Accès réservé aux comptes clients",
         )
     customer = db.get(Customer, int(payload["sub"]))
-    if customer is None or not customer.is_active:
+    if customer is None or not customer.is_active or payload.get("tv") != customer.token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Compte client introuvable ou désactivé",
+            detail="Session client invalide, expirée ou révoquée",
         )
     return customer
 

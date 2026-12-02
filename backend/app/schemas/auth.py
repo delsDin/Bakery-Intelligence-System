@@ -6,7 +6,9 @@ jetons JWT, aux mots de passe, aux comptes personnel et aux fiches clients.
 
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.core.security import normalize_phone
 
 
 class TokenResponse(BaseModel):
@@ -29,7 +31,7 @@ class ChangePasswordRequest(BaseModel):
     """Requête de changement de mot de passe pour un compte authentifié."""
 
     current_password: str = Field(min_length=6)
-    new_password: str = Field(min_length=6)
+    new_password: str = Field(min_length=8)
 
 
 class PasswordResetRequest(BaseModel):
@@ -50,7 +52,7 @@ class PasswordResetConfirmRequest(BaseModel):
     """Requête de confirmation de réinitialisation avec jeton temporaire."""
 
     reset_token: str = Field(min_length=10)
-    new_password: str = Field(min_length=6)
+    new_password: str = Field(min_length=8)
 
 
 class StaffLoginRequest(BaseModel):
@@ -67,7 +69,13 @@ class CustomerRegisterRequest(BaseModel):
     last_name: str = Field(min_length=1, max_length=100)
     phone: str = Field(min_length=6, max_length=30)
     email: EmailStr | None = None
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=8)
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        """Normalise le numéro de téléphone pour éviter les doublons."""
+        return normalize_phone(value)
 
 
 class CustomerLoginRequest(BaseModel):
@@ -75,6 +83,12 @@ class CustomerLoginRequest(BaseModel):
 
     phone: str = Field(min_length=6, max_length=30)
     password: str = Field(min_length=6)
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        """Normalise le numéro de téléphone avant recherche."""
+        return normalize_phone(value)
 
 
 class RoleOut(BaseModel):
@@ -93,7 +107,7 @@ class UserCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=150)
     email: EmailStr
     phone: str | None = None
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=8)
     role_codes: list[str] = Field(min_length=1)
 
 
@@ -146,6 +160,12 @@ class CustomerCreate(BaseModel):
     email: EmailStr | None = None
     preferences: str | None = None
     notes: str | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        """Normalise le numéro de téléphone lors de la saisie manuelle."""
+        return normalize_phone(value)
 
 
 class CustomerUpdate(BaseModel):

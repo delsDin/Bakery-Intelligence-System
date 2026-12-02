@@ -7,7 +7,7 @@ production.
 """
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import secrets
 
@@ -29,6 +29,7 @@ from app.models import (
     ProductOption,
     Promotion,
     ReceptionMode,
+    ShopSettings,
     StockMovement,
     StockMovementType,
 )
@@ -93,6 +94,7 @@ def create_order(
 
     order_items: list[OrderItem] = []
     subtotal = Decimal("0.00")
+    max_product_prep_hours = 0
 
     for item_in in payload.items:
         product = db.get(Product, item_in.product_id)
@@ -101,6 +103,7 @@ def create_order(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Produit {item_in.product_id} indisponible ou introuvable",
             )
+        max_product_prep_hours = max(max_product_prep_hours, product.min_prep_hours)
 
         unit_price = product.base_price
         options_labels: list[str] = []
@@ -139,6 +142,18 @@ def create_order(
                 line_total=line_total,
             )
         )
+
+    # Vérification du délai minimum de préparation si une date souhaitée est fournie
+    if payload.requested_datetime is not None:
+        shop_cfg = db.get(ShopSettings, 1)
+        shop_min_hours = shop_cfg.min_order_hours if shop_cfg else 0
+        required_hours = max(max_product_prep_hours, shop_min_hours)
+        earliest_allowed = datetime.now(timezone.utc) + timedelta(hours=required_hours)
+        if _ensure_aware(payload.requested_datetime) < earliest_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Délai minimum de préparation non respecté ({required_hours} heures requises)",
+            )
 
     discount_amount = Decimal("0.00")
     promotion_id: int | None = None

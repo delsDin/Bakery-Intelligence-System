@@ -4,6 +4,7 @@ L'import de ce module enregistre toutes les tables sur Base.metadata afin
 qu'Alembic et SQLAlchemy disposent du schéma relationnel complet.
 """
 
+from app.models.analytics import CustomerSegment, SalesForecast
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.catalog import Category, Product, ProductOption
@@ -62,4 +63,6 @@ __all__ = [
     "ProductReview",
     "LoyaltyReward",
     "ShopSettings",
+    "CustomerSegment",
+    "SalesForecast",
 ]

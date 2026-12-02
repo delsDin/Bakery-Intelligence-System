@@ -11,6 +11,7 @@ import time
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -80,6 +81,7 @@ app.add_middleware(
 async def security_headers_and_access_log(request: Request, call_next):
     """Ajoute les en-têtes de sécurité HTTP et journalise chaque requête en JSON."""
     request_id = request.headers.get("X-Request-ID") or secrets.token_hex(8)
+    request.state.request_id = request_id
     start = time.perf_counter()
     response = await call_next(request)
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
@@ -104,6 +106,26 @@ async def security_headers_and_access_log(request: Request, call_next):
         },
     )
     return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Capture toute erreur non gérée pour la journaliser en JSON sans exposer de trace."""
+    request_id = getattr(request.state, "request_id", "unknown")
+    logger.exception(
+        "unhandled_exception",
+        exc_info=exc,
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": 500,
+        },
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Erreur interne du serveur", "request_id": request_id},
+    )
 
 
 # Montage du dossier statique pour servir les images WebP compressées

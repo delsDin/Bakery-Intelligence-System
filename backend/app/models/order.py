@@ -8,11 +8,17 @@ index composites utilisés par le tableau de bord et le suivi client.
 from datetime import datetime
 from decimal import Decimal
 import enum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.customer import Customer
+    from app.models.delivery import Delivery
+    from app.models.payment import Payment
 
 
 class OrderChannel(str, enum.Enum):

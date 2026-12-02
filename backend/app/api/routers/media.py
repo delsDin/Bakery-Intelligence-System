@@ -76,6 +76,7 @@ async def upload_product_image(
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
 
+    old_url = product.image_url
     result = await media_service.process_and_save_image(file=file, folder="products")
     product.image_url = str(result["url"])
     db.add(
@@ -88,6 +89,16 @@ async def upload_product_image(
         )
     )
     db.commit()
+
+    # Supprime l'ancienne image locale afin d'éviter l'accumulation de fichiers orphelins
+    if old_url and old_url.startswith("/media/products/"):
+        old_filename = old_url.rsplit("/", 1)[-1]
+        if old_filename != result["filename"]:
+            try:
+                media_service.delete_image(folder="products", filename=old_filename)
+            except HTTPException:
+                pass
+
     return MediaUploadOut(**result)
 
 

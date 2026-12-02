@@ -39,10 +39,11 @@ backend/
       media_service.py         # Validation MIME/taille, redimensionnement et compression WebP
       procurement_service.py   # Achats fournisseurs, CUMP, mouvements stock et dépenses
       export_service.py        # Exports tabulaires CSV et Excel (openpyxl)
+      ml_service.py            # Segmentation RFM, prévisions, recommandations et promos
     seed.py                    # Rôles par défaut et compte administrateur initial
     main.py                    # Point d'entrée FastAPI, CORS, sécurité HTTP, médias, /health
   migrations/                  # Migrations Alembic versionnées
-  tests/                       # Suite Pytest (16 tests automatisés actifs)
+  tests/                       # Suite Pytest (18 tests automatisés actifs)
   alembic.ini
   pyproject.toml
   Dockerfile
@@ -55,7 +56,7 @@ backend/
 * **Phase 1 (Fondations et MVP)** : **100 %** (5 tâches sur 5 terminées à 100 %).
 * **Phase 2 (Gestion opérationnelle complète)** : **100 %** (6 tâches sur 6 terminées à 100 %).
 * **Phase 3 (Reporting, Sécurité et Production)** : **100 %** (4 tâches sur 4 terminées à 100 %).
-* **Phase 4 (Data Science et ML)** : **0 %** (prévue après collecte des données réelles).
+* **Phase 4 (Data Science et ML)** : **100 %** (5 tâches sur 5 terminées à 100 %).
 
 ## 4. Plan de développement détaillé par phases
 
@@ -85,11 +86,11 @@ backend/
 
 ### Phase 4 : Module Data Science et Machine Learning (Semaine 6 et suivantes)
 
-* [ ] **4.1 Segmentation RFM (0 %)** : Script Pandas calculant Récence, Fréquence et Montant par client, table `customer_segments` et endpoint `GET /api/analytics/segments`.
-* [ ] **4.2 Prévision des ventes (0 %)** : Modèles séries temporelles par produit et période, table `sales_forecasts` et endpoint `GET /api/analytics/forecasts/sales`.
-* [ ] **4.3 Prévision matières premières (0 %)** : Croisement `sales_forecasts` et `recipes` via `GET /api/analytics/forecasts/ingredients`.
-* [ ] **4.4 Recommandations produits (0 %)** : Règles d'association sur `order_items` via `GET /api/products/{id}/recommendations`.
-* [ ] **4.5 Évaluation avancée des promotions (0 %)** : Comparaison automatisée CA, volume et marge nette avec et sans promotion.
+* [x] **4.1 Segmentation RFM (100 %)** : Calcul des scores Récence, Fréquence et Montant, classification en segments (`Champions`, `Fideles`, `A potentiel`, `A risque`, `Inactifs`), persistance dans `customer_segments` et endpoint `GET /api/analytics/segments`.
+* [x] **4.2 Prévision des ventes (100 %)** : Prévision par moyenne pondérée et tendance linéaire amortie par produit sur horizon configurable (1 à 90 jours), indicateur de confiance, persistance dans `sales_forecasts` et endpoint `GET /api/analytics/forecasts/sales`.
+* [x] **4.3 Prévision matières premières (100 %)** : Croisement des prévisions de ventes avec les recettes et stocks disponibles pour calculer les quantités à acheter et leur coût estimé via `GET /api/analytics/forecasts/ingredients`.
+* [x] **4.4 Recommandations produits (100 %)** : Analyse de co-occurrence de panier (support, confiance, lift) excluant les produits indisponibles via l'endpoint public `GET /api/products/{id}/recommendations`.
+* [x] **4.5 Évaluation avancée des promotions (100 %)** : Comparaison CA, remises accordées, marge brute estimée et écart de panier moyen par rapport aux commandes hors promotion via `GET /api/analytics/promotions`, plus script périodique `analytics/run_analytics.py`.
 
 ## 5. Matrice des endpoints REST et permissions (RBAC)
 

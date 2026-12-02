@@ -32,7 +32,10 @@ def serialize_to_xlsx(sheet_title: str, headers: list[str], rows: list[list[Any]
     """Sérialise un tableau de données en classeur Excel (.xlsx) avec en-têtes en gras."""
     wb = Workbook()
     ws = wb.active
-    ws.title = sheet_title[:31]
+    if ws is None:
+        ws = wb.create_sheet(title=sheet_title[:31])
+    else:
+        ws.title = sheet_title[:31]
     ws.append(headers)
 
     bold_font = Font(bold=True)

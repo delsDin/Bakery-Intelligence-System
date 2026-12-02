@@ -7,11 +7,15 @@ tarifer automatiquement les livraisons par zone et d'affecter des livreurs.
 from datetime import datetime
 from decimal import Decimal
 import enum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.order import Order
 
 
 class DeliveryStatus(str, enum.Enum):

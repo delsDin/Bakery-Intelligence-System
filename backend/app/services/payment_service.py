@@ -6,7 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditLog, Order, OrderStatus, Payment, PaymentStatus
+from app.models import AuditLog, Order, OrderStatus, Payment, PaymentMethod, PaymentStatus, ShopSettings
 from app.schemas.order import PaymentCreate
 
 
@@ -34,6 +34,19 @@ def record_payment(db: Session, payload: PaymentCreate, staff_user_id: int) -> P
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Impossible d'enregistrer un paiement sur une commande annulée ou refusée",
         )
+
+    shop_cfg = db.get(ShopSettings, 1)
+    if shop_cfg is not None:
+        if payload.method == PaymentMethod.CASH and not shop_cfg.accept_cash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le paiement en espèces est actuellement désactivé",
+            )
+        if payload.method == PaymentMethod.MOBILE_MONEY and not shop_cfg.accept_mobile_money:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le paiement Mobile Money est actuellement désactivé",
+            )
 
     amount = payload.amount.quantize(Decimal("0.01"))
     if payload.status == PaymentStatus.CONFIRMED and amount > order.balance_due:

@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 import re
 import secrets
+from typing import TypedDict
 
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -18,6 +19,27 @@ from app.core.config import settings
 ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
 ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions"})
 SAFE_FILENAME_PATTERN = re.compile(r"^[a-f0-9]{24}\.webp$")
+
+
+class UploadedImageResult(TypedDict):
+    """Métadonnées retournées après enregistrement et compression WebP d'une image."""
+
+    filename: str
+    folder: str
+    url: str
+    content_type: str
+    width: int
+    height: int
+    size_bytes: int
+
+
+class GalleryImageItem(TypedDict):
+    """Métadonnées d'une image listée dans un dossier média."""
+
+    filename: str
+    folder: str
+    url: str
+    size_bytes: int
 
 
 def get_media_root() -> Path:
@@ -38,7 +60,7 @@ def validate_folder(folder: str) -> str:
     return normalized
 
 
-async def process_and_save_image(file: UploadFile, folder: str) -> dict[str, str | int]:
+async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImageResult:
     """Valide, redimensionne, compresse en WebP et enregistre une image uploadée.
 
     Args:
@@ -113,7 +135,7 @@ async def process_and_save_image(file: UploadFile, folder: str) -> dict[str, str
     }
 
 
-def list_folder_images(folder: str) -> list[dict[str, str | int]]:
+def list_folder_images(folder: str) -> list[GalleryImageItem]:
     """Liste les images WebP présentes dans un dossier média autorisé."""
     safe_folder = validate_folder(folder)
     target_dir = get_media_root() / safe_folder

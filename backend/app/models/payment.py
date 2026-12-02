@@ -7,11 +7,15 @@ avec contrainte de montant strictement positif.
 from datetime import datetime
 from decimal import Decimal
 import enum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, utcnow
+
+if TYPE_CHECKING:
+    from app.models.order import Order
 
 
 class PaymentMethod(str, enum.Enum):

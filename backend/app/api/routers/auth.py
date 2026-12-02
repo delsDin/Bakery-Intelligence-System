@@ -1,8 +1,9 @@
-"""Routeur REST d'authentification et de gestion des mots de passe.
+"""Routeur REST d'authentification, révocation de sessions et mots de passe.
 
 Gère la connexion staff et client avec limitation de tentatives, l'inscription
-client avec rapprochement par téléphone, le renouvellement par refresh token,
-le changement de mot de passe et la réinitialisation par jeton temporaire signé.
+client avec normalisation téléphonique, le renouvellement par refresh token,
+la révocation globale de sessions, le changement de mot de passe et la
+réinitialisation par jeton temporaire à usage unique.
 """
 
 import jwt
@@ -20,6 +21,7 @@ from app.core.security import (
     create_refresh_token,
     decode_access_token,
     hash_password,
+    normalize_phone,
     verify_password,
 )
 from app.models import AuditLog, Customer, User
@@ -40,16 +42,23 @@ from app.schemas.auth import (
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
 
 
+def _client_ip(request: Request) -> str:
+    """Extrait l'adresse IP réelle du client en tenant compte du reverse proxy."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def _rate_key(request: Request, identifier: str) -> str:
-    """Construit la clé de limitation à partir de l'IP client et de l'identifiant."""
-    client_ip = request.client.host if request.client else "unknown"
-    return f"{client_ip}:{identifier.lower()}"
+    """Construit la clé de limitation à partir de l'IP réelle et de l'identifiant."""
+    return f"{_client_ip(request)}:{identifier.lower()}"
 
 
 def _issue_staff_tokens(user: User) -> TokenResponse:
     """Génère une paire de jetons d'accès et de rafraîchissement pour le personnel."""
     roles = sorted(user.role_codes)
-    claims = {"account_type": "staff", "roles": roles}
+    claims = {"account_type": "staff", "roles": roles, "tv": user.token_version}
     return TokenResponse(
         access_token=create_access_token(subject=user.id, extra_claims=claims),
         refresh_token=create_refresh_token(subject=user.id, extra_claims=claims),
@@ -60,7 +69,7 @@ def _issue_staff_tokens(user: User) -> TokenResponse:
 
 def _issue_customer_tokens(customer: Customer) -> TokenResponse:
     """Génère une paire de jetons d'accès et de rafraîchissement pour un client."""
-    claims = {"account_type": "customer", "roles": ["customer"]}
+    claims = {"account_type": "customer", "roles": ["customer"], "tv": customer.token_version}
     return TokenResponse(
         access_token=create_access_token(subject=customer.id, extra_claims=claims),
         refresh_token=create_refresh_token(subject=customer.id, extra_claims=claims),
@@ -92,19 +101,39 @@ def staff_me(current_user: User = Depends(get_current_staff)):
     return current_user
 
 
+@router.post("/staff/logout-all")
+def staff_logout_all(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_staff),
+):
+    """Révoque immédiatement toutes les sessions actives du membre du personnel."""
+    current_user.token_version += 1
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="logout_all_sessions",
+            entity_type="user",
+            entity_id=str(current_user.id),
+        )
+    )
+    db.commit()
+    return {"message": "Toutes les sessions ont été révoquées"}
+
+
 @router.post("/staff/change-password")
 def staff_change_password(
     payload: ChangePasswordRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_staff),
 ):
-    """Permet à un membre du personnel connecté de modifier son mot de passe."""
+    """Modifie le mot de passe du personnel et invalide toutes les sessions antérieures."""
     if not verify_password(payload.current_password, current_user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Mot de passe actuel incorrect",
         )
     current_user.password_hash = hash_password(payload.new_password)
+    current_user.token_version += 1
     db.add(
         AuditLog(
             user_id=current_user.id,
@@ -114,12 +143,16 @@ def staff_change_password(
         )
     )
     db.commit()
-    return {"message": "Mot de passe mis à jour avec succès"}
+    return {"message": "Mot de passe mis à jour et sessions précédentes révoquées"}
 
 
 @router.post("/customer/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def customer_register(payload: CustomerRegisterRequest, db: Session = Depends(get_db)):
+def customer_register(payload: CustomerRegisterRequest, request: Request, db: Session = Depends(get_db)):
     """Crée un compte client ou rattache une fiche existante par numéro de téléphone."""
+    key = _rate_key(request, "customer_register")
+    login_rate_limiter.check(key)
+    login_rate_limiter.record_failure(key)
+
     existing = db.scalar(select(Customer).where(Customer.phone == payload.phone))
     if existing is not None:
         if existing.password_hash is not None:
@@ -175,13 +208,24 @@ def customer_me(current_customer: Customer = Depends(get_current_customer)):
     return current_customer
 
 
+@router.post("/customer/logout-all")
+def customer_logout_all(
+    db: Session = Depends(get_db),
+    current_customer: Customer = Depends(get_current_customer),
+):
+    """Révoque immédiatement toutes les sessions actives du client connecté."""
+    current_customer.token_version += 1
+    db.commit()
+    return {"message": "Toutes les sessions ont été révoquées"}
+
+
 @router.post("/customer/change-password")
 def customer_change_password(
     payload: ChangePasswordRequest,
     db: Session = Depends(get_db),
     current_customer: Customer = Depends(get_current_customer),
 ):
-    """Permet à un client connecté de modifier son mot de passe."""
+    """Modifie le mot de passe du client et invalide toutes les sessions antérieures."""
     if not current_customer.password_hash or not verify_password(
         payload.current_password, current_customer.password_hash
     ):
@@ -190,13 +234,14 @@ def customer_change_password(
             detail="Mot de passe actuel incorrect",
         )
     current_customer.password_hash = hash_password(payload.new_password)
+    current_customer.token_version += 1
     db.commit()
-    return {"message": "Mot de passe mis à jour avec succès"}
+    return {"message": "Mot de passe mis à jour et sessions précédentes révoquées"}
 
 
 @router.post("/refresh", response_model=TokenResponse)
 def refresh_session(payload: RefreshTokenRequest, db: Session = Depends(get_db)):
-    """Renouvelle les jetons d'accès et de rafraîchissement à partir d'un refresh token valide."""
+    """Renouvelle les jetons d'accès et de rafraîchissement si la session n'est pas révoquée."""
     try:
         claims = decode_access_token(payload.refresh_token, expected_type="refresh")
     except jwt.PyJWTError as exc:
@@ -207,40 +252,49 @@ def refresh_session(payload: RefreshTokenRequest, db: Session = Depends(get_db))
 
     account_type = claims.get("account_type")
     subject_id = int(claims["sub"])
+    token_ver = claims.get("tv")
 
     if account_type == "staff":
         user = db.get(User, subject_id)
-        if user is None or not user.is_active:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Compte personnel inactif")
+        if user is None or not user.is_active or token_ver != user.token_version:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session personnel révoquée")
         return _issue_staff_tokens(user)
 
     if account_type == "customer":
         customer = db.get(Customer, subject_id)
-        if customer is None or not customer.is_active:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Compte client inactif")
+        if customer is None or not customer.is_active or token_ver != customer.token_version:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session client révoquée")
         return _issue_customer_tokens(customer)
 
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Type de compte inconnu")
 
 
 @router.post("/password-reset/request", response_model=PasswordResetRequestOut)
-def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(get_db)):
-    """Initie une réinitialisation de mot de passe sans exposer l'existence du compte en production."""
+def request_password_reset(payload: PasswordResetRequest, request: Request, db: Session = Depends(get_db)):
+    """Initie une réinitialisation à usage unique sous contrôle de débit."""
+    key = _rate_key(request, f"reset:{payload.account_type}")
+    login_rate_limiter.check(key)
+    login_rate_limiter.record_failure(key)
+
     generic_message = "Si un compte actif correspond à cet identifiant, un jeton de réinitialisation a été généré."
     reset_token: str | None = None
 
     if payload.account_type == "staff":
         user = db.scalar(select(User).where(User.email == payload.identifier, User.is_active.is_(True)))
         if user is not None:
-            reset_token = create_password_reset_token(subject=user.id, account_type="staff")
+            reset_token = create_password_reset_token(
+                subject=user.id, account_type="staff", token_version=user.token_version
+            )
     else:
+        normalized = normalize_phone(payload.identifier)
         customer = db.scalar(
-            select(Customer).where(Customer.phone == payload.identifier, Customer.is_active.is_(True))
+            select(Customer).where(Customer.phone == normalized, Customer.is_active.is_(True))
         )
         if customer is not None:
-            reset_token = create_password_reset_token(subject=customer.id, account_type="customer")
+            reset_token = create_password_reset_token(
+                subject=customer.id, account_type="customer", token_version=customer.token_version
+            )
 
-    # En production, le jeton ne doit jamais être renvoyé dans la réponse HTTP
     expose_debug_token = settings.ENVIRONMENT.lower() in ("development", "test")
     return PasswordResetRequestOut(
         message=generic_message,
@@ -250,7 +304,7 @@ def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(
 
 @router.post("/password-reset/confirm")
 def confirm_password_reset(payload: PasswordResetConfirmRequest, db: Session = Depends(get_db)):
-    """Valide un jeton temporaire de réinitialisation et applique le nouveau mot de passe."""
+    """Valide un jeton temporaire à usage unique, met à jour le mot de passe et révoque les sessions."""
     try:
         claims = decode_access_token(payload.reset_token, expected_type="password_reset")
     except jwt.PyJWTError as exc:
@@ -261,12 +315,17 @@ def confirm_password_reset(payload: PasswordResetConfirmRequest, db: Session = D
 
     account_type = claims.get("account_type")
     subject_id = int(claims["sub"])
+    token_ver = claims.get("tv")
 
     if account_type == "staff":
         user = db.get(User, subject_id)
-        if user is None or not user.is_active:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte personnel introuvable")
+        if user is None or not user.is_active or token_ver != user.token_version:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Jeton de réinitialisation déjà utilisé ou invalide",
+            )
         user.password_hash = hash_password(payload.new_password)
+        user.token_version += 1
         db.add(
             AuditLog(
                 user_id=user.id,
@@ -280,9 +339,13 @@ def confirm_password_reset(payload: PasswordResetConfirmRequest, db: Session = D
 
     if account_type == "customer":
         customer = db.get(Customer, subject_id)
-        if customer is None or not customer.is_active:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte client introuvable")
+        if customer is None or not customer.is_active or token_ver != customer.token_version:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Jeton de réinitialisation déjà utilisé ou invalide",
+            )
         customer.password_hash = hash_password(payload.new_password)
+        customer.token_version += 1
         db.commit()
         return {"message": "Mot de passe réinitialisé avec succès"}
 
