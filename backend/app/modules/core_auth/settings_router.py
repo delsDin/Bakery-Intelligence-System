@@ -17,7 +17,7 @@ from app.modules.core_auth.permissions import CORE_SETTINGS_MANAGE
 from app.core.database import get_db
 from app.models import AuditLog, ShopSettings, User
 
-router = APIRouter(prefix="/api/settings", tags=["Paramètres de l'atelier"])
+router = APIRouter(prefix="/api/settings", tags=["Paramètres Atelier"])
 
 
 class ShopSettingsOut(BaseModel):

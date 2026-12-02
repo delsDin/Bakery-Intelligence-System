@@ -28,7 +28,7 @@ from app.models import (
 )
 from app.modules.catalog.schemas import ProductOut
 
-router = APIRouter(prefix="/api/engagement", tags=["Fidélité, Favoris et Avis"], dependencies=[Depends(require_module("engagement"))])
+router = APIRouter(prefix="/api/engagement", tags=["Engagement et Fidélité"], dependencies=[Depends(require_module("engagement"))])
 
 
 class ReviewCreate(BaseModel):

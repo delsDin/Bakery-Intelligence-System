@@ -16,6 +16,7 @@ from app.core.rate_limit import tracking_rate_limiter
 from app.models import Customer, User
 from app.modules.tracking.permissions import TRACKING_ANALYTICS_READ
 from app.modules.tracking.schemas import (
+    AnonymizeBehaviorOut,
     BehaviorAnalyticsSummaryOut,
     BehaviorBatchOut,
     BehaviorEventBatchCreate,
@@ -91,6 +92,16 @@ def link_anonymous_session(
         customer_id=customer.id,
         linked_events_count=linked,
     )
+
+
+@router.delete("/me", response_model=AnonymizeBehaviorOut)
+def anonymize_my_behavior_history(
+    db: Session = Depends(get_db),
+    customer: Customer = Depends(get_current_customer),
+):
+    """Anonymise à la demande l'historique comportemental du client connecté (RGPD)."""
+    count = behavior_service.anonymize_customer_behavior(db=db, customer_id=customer.id)
+    return AnonymizeBehaviorOut(customer_id=customer.id, anonymized_events_count=count)
 
 
 @router.get("/analytics/summary", response_model=BehaviorAnalyticsSummaryOut)

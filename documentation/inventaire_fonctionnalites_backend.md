@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend (regroupé par module)
 
 **Application :** Bakery Intelligence System API (moteur modulaire FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 133 opérations REST réparties sur 113 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 9 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 58 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 134 opérations REST réparties sur 114 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 11 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 67 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## Partie 1. Modules socles obligatoires (`required=True`)
 
@@ -187,6 +187,7 @@
   * `POST /api/tracking/events` : collecte publique ou authentifiée (rate limitée) d'un événement comportemental (`page_view`, `product_view`, `product_dwell`, `click`, `search`, `add_to_cart`, `remove_from_cart`, `promo_link_visit`, `checkout_start`, `order_completed`) avec temps passé (`duration_ms`), profondeur de défilement (`scroll_depth_pct`) et élément cliqué (`element_id`).
   * `POST /api/tracking/events/batch` : ingestion par lot jusqu'à 50 événements comportementaux en une seule requête.
   * `POST /api/tracking/link-session` : rattachement rétroactif des événements anonymes d'une `session_id` au compte client connecté.
+  * `DELETE /api/tracking/me` : anonymisation RGPD à la demande de l'historique comportemental du client connecté.
   * `GET /api/tracking/analytics/summary` : synthèse comportementale (volumes, sessions uniques, top produits consultés, top produits regardés longtemps, éléments les plus cliqués, top recherches et entonnoir de conversion).
   * `GET /api/tracking/analytics/customers/{customer_id}` : profil comportemental et centres d'intérêt d'un client.
 
@@ -222,8 +223,8 @@
 ## Partie 3. Socle technique transversal et exploitation
 
 * **Système** : `GET /health` (disponibilité de l'API et connexion PostgreSQL `SELECT 1`).
-* **Base de données et migrations** : 37 tables SQLAlchemy 2.0 avec contraintes `CHECK`, clés étrangères nommées et index composites, gérées par 9 migrations Alembic vérifiées en `upgrade head` et `downgrade base`.
+* **Base de données et migrations** : 37 tables SQLAlchemy 2.0 avec contraintes `CHECK`, toutes les clés étrangères indexées et index composites, gérées par 11 migrations Alembic vérifiées en `upgrade head`, `alembic check` et `downgrade base`.
 * **Documentation et contrats** : spécification OpenAPI enrichie exportée vers `documentation/openapi.json` via `backend/scripts/export_openapi.py`, documentation métier `README.md` dans chacun des 14 modules et gabarit préalable `documentation/modules/TEMPLATE_BESOIN_METIER.md`.
 * **Sécurité HTTP et observabilité** : en-têtes `X-Request-ID`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` (prod), désactivation de `/docs` et `/redoc` en production, journalisation JSON structurée et gestionnaire global 500.
 * **Exploitation et sauvegardes** : conteneur non root (`backend/Dockerfile`), `deployment/docker-compose.prod.yml` (seeding idempotent `python -m app.seed`, Uvicorn 1 worker + en-têtes proxy), `deployment/reverse-proxy/Caddyfile` (HTTPS Let's Encrypt), `analytics/run_analytics.py` (RFM, prévisions et politique de rétention) et scripts `backup_postgres.sh` / `restore_postgres.sh`.
-* **Qualité** : 58 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).
+* **Qualité** : 67 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).

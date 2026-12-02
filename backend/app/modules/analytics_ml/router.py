@@ -54,7 +54,19 @@ from app.modules.analytics_ml.permissions import (
     ANALYTICS_SEGMENTS_READ,
 )
 
-router = APIRouter(prefix="/api/analytics", tags=["Tableau de bord et Statistiques"], dependencies=[Depends(require_module("analytics_ml"))])
+router = APIRouter(prefix="/api/analytics", tags=["Tableau de Bord et Analytique"], dependencies=[Depends(require_module("analytics_ml"))])
+
+EXPORT_OPENAPI_RESPONSES: dict[int | str, dict[str, object]] = {
+    200: {
+        "description": "Fichier CSV ou Excel téléchargeable",
+        "content": {
+            "text/csv": {"schema": {"type": "string", "format": "binary"}},
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {"type": "string", "format": "binary"}
+            },
+        },
+    }
+}
 
 
 def _build_export_response(
@@ -245,7 +257,7 @@ def get_dashboard_kpis(
     }
 
 
-@router.get("/exports/orders")
+@router.get("/exports/orders", response_class=Response, responses=EXPORT_OPENAPI_RESPONSES)
 def export_orders(
     export_format: Literal["csv", "xlsx"] = Query(default="csv", alias="format"),
     date_from: date | None = None,
@@ -266,7 +278,7 @@ def export_orders(
     return _build_export_response(export_format, "commandes", "Commandes", headers, rows)
 
 
-@router.get("/exports/profitability")
+@router.get("/exports/profitability", response_class=Response, responses=EXPORT_OPENAPI_RESPONSES)
 def export_profitability(
     export_format: Literal["csv", "xlsx"] = Query(default="csv", alias="format"),
     date_from: date | None = None,
@@ -283,7 +295,7 @@ def export_profitability(
     return _build_export_response(export_format, "rentabilite_produits", "Rentabilite", headers, rows)
 
 
-@router.get("/exports/expenses")
+@router.get("/exports/expenses", response_class=Response, responses=EXPORT_OPENAPI_RESPONSES)
 def export_expenses(
     export_format: Literal["csv", "xlsx"] = Query(default="csv", alias="format"),
     date_from: date | None = None,

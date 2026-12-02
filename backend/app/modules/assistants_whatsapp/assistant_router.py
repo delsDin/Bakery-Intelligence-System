@@ -15,15 +15,16 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import bearer_scheme, get_current_staff
+from app.api.deps import bearer_scheme, require_permission
 from app.core.database import get_db
 from app.core.modules import require_module
 from app.core.rate_limit import assistant_rate_limiter
 from app.core.security import decode_access_token
 from app.models import AssistantPendingAction, AuditLog, Customer, PendingActionStatus, User
 from app.modules.assistants_whatsapp import actions_service as assistant_actions_service, assistant_service
+from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
 
-router = APIRouter(prefix="/api/assistant", tags=["Assistants intelligents"], dependencies=[Depends(require_module("assistants_whatsapp"))])
+router = APIRouter(prefix="/api/assistant", tags=["Assistants Intelligents"], dependencies=[Depends(require_module("assistants_whatsapp"))])
 
 
 class AssistantQuestionRequest(BaseModel):
@@ -87,7 +88,7 @@ def ask_customer_assistant(
 def ask_staff_assistant(
     payload: AssistantQuestionRequest,
     db: Session = Depends(get_db),
-    staff: User = Depends(get_current_staff),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Interroge l'assistant interne destiné au personnel de l'atelier."""
     result = assistant_service.answer_staff_question(
@@ -133,7 +134,7 @@ def list_my_pending_actions(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    staff: User = Depends(get_current_staff),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Liste les actions en attente proposées au membre du personnel connecté (paginées)."""
     from sqlalchemy import select
@@ -166,7 +167,7 @@ def list_my_pending_actions(
 def confirm_staff_action(
     action_id: int,
     db: Session = Depends(get_db),
-    staff: User = Depends(get_current_staff),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Confirme et exécute une action précédemment proposée par l'assistant personnel."""
     return assistant_actions_service.confirm_staff_action(db=db, action_id=action_id, staff=staff)
@@ -176,7 +177,7 @@ def confirm_staff_action(
 def cancel_staff_action(
     action_id: int,
     db: Session = Depends(get_db),
-    staff: User = Depends(get_current_staff),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Annule une action en attente sans modifier la base de données."""
     return assistant_actions_service.cancel_staff_action(db=db, action_id=action_id, staff=staff)

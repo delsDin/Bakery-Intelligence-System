@@ -896,7 +896,7 @@
     "/api/settings/public": {
       "get": {
         "tags": [
-          "Paramètres de l'atelier"
+          "Paramètres Atelier"
         ],
         "summary": "Get Public Settings",
         "description": "Retourne les paramètres publics nécessaires au site vitrine et au checkout.",
@@ -918,7 +918,7 @@
     "/api/settings": {
       "get": {
         "tags": [
-          "Paramètres de l'atelier"
+          "Paramètres Atelier"
         ],
         "summary": "Get Admin Settings",
         "description": "Retourne les paramètres de l'atelier pour le back-office administrateur.",
@@ -943,7 +943,7 @@
       },
       "patch": {
         "tags": [
-          "Paramètres de l'atelier"
+          "Paramètres Atelier"
         ],
         "summary": "Update Admin Settings",
         "description": "Met à jour les paramètres globaux de l'atelier et journalise l'opération.",
@@ -5289,7 +5289,7 @@
     "/api/engagement/favorites": {
       "get": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "List My Favorites",
         "description": "Retourne les produits enregistrés en favoris par le client connecté.",
@@ -5353,7 +5353,7 @@
     "/api/engagement/favorites/{product_id}": {
       "post": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "Add Favorite",
         "description": "Ajoute un produit aux favoris du client connecté (idempotent).",
@@ -5399,7 +5399,7 @@
       },
       "delete": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "Remove Favorite",
         "description": "Retire un produit des favoris du client connecté.",
@@ -5440,7 +5440,7 @@
     "/api/engagement/reviews": {
       "post": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "Create Review",
         "description": "Soumet un avis client (en attente de modération administrateur).",
@@ -5487,7 +5487,7 @@
     "/api/engagement/products/{product_id}/reviews": {
       "get": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "List Approved Product Reviews",
         "description": "Retourne les avis approuvés d'un produit (accès public).",
@@ -5534,7 +5534,7 @@
     "/api/engagement/reviews/{review_id}/moderate": {
       "patch": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "Moderate Review",
         "description": "Approuve ou masque un avis client depuis le back-office.",
@@ -5592,7 +5592,7 @@
     "/api/engagement/loyalty/me": {
       "get": {
         "tags": [
-          "Fidélité, Favoris et Avis"
+          "Engagement et Fidélité"
         ],
         "summary": "Get My Loyalty Summary",
         "description": "Calcule le solde de fidélité et débloque les récompenses dues selon le seuil configuré.",
@@ -5924,6 +5924,33 @@
         ]
       }
     },
+    "/api/tracking/me": {
+      "delete": {
+        "tags": [
+          "Suivi Comportemental"
+        ],
+        "summary": "Anonymize My Behavior History",
+        "description": "Anonymise à la demande l'historique comportemental du client connecté (RGPD).",
+        "operationId": "anonymize_my_behavior_history_api_tracking_me_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnonymizeBehaviorOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/tracking/analytics/summary": {
       "get": {
         "tags": [
@@ -6050,7 +6077,7 @@
     "/api/analytics/dashboard": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Dashboard Kpis",
         "operationId": "get_dashboard_kpis_api_analytics_dashboard_get",
@@ -6186,7 +6213,7 @@
     "/api/analytics/exports/orders": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Export Orders",
         "description": "Exporte les commandes filtrées au format CSV ou Excel.",
@@ -6280,10 +6307,19 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Fichier CSV ou Excel téléchargeable",
             "content": {
-              "application/json": {
-                "schema": {}
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -6303,7 +6339,7 @@
     "/api/analytics/exports/profitability": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Export Profitability",
         "description": "Exporte la rentabilité estimée par produit au format CSV ou Excel.",
@@ -6365,10 +6401,19 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Fichier CSV ou Excel téléchargeable",
             "content": {
-              "application/json": {
-                "schema": {}
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -6388,7 +6433,7 @@
     "/api/analytics/exports/expenses": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Export Expenses",
         "description": "Exporte les dépenses opérationnelles au format CSV ou Excel.",
@@ -6466,10 +6511,19 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Fichier CSV ou Excel téléchargeable",
             "content": {
-              "application/json": {
-                "schema": {}
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -6489,7 +6543,7 @@
     "/api/analytics/segments": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Customer Rfm Segments",
         "description": "Calcule en lecture seule et retourne la segmentation RFM des clients.",
@@ -6562,7 +6616,7 @@
     "/api/analytics/segments/refresh": {
       "post": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Refresh Customer Rfm Segments",
         "description": "Recalcule et persiste les segments RFM dans la table customer_segments.",
@@ -6589,7 +6643,7 @@
     "/api/analytics/forecasts/sales": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Sales Forecasts",
         "description": "Prévoit en lecture seule la demande et le chiffre d'affaires par produit.",
@@ -6660,7 +6714,7 @@
     "/api/analytics/forecasts/sales/refresh": {
       "post": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Refresh Sales Forecasts",
         "description": "Recalcule et persiste les prévisions de ventes dans la table sales_forecasts.",
@@ -6711,7 +6765,7 @@
     "/api/analytics/forecasts/history": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Sales Forecast History",
         "description": "Retourne l'historique des prévisions persistées et leurs métriques MAE/MAPE.",
@@ -6782,7 +6836,7 @@
     "/api/analytics/forecasts/ingredients": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Ingredient Forecasts",
         "description": "Prévoit les besoins en matières premières avec pertes historiques et marge de sécurité.",
@@ -6849,7 +6903,7 @@
     "/api/analytics/promotions": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Promotions Evaluation",
         "description": "Évalue la performance, la marge nette et l'impact panier moyen des promotions.",
@@ -6876,7 +6930,7 @@
     "/api/analytics/data-readiness": {
       "get": {
         "tags": [
-          "Tableau de bord et Statistiques"
+          "Tableau de Bord et Analytique"
         ],
         "summary": "Get Ml Data Readiness",
         "description": "Vérifie le niveau de collecte des données avant d'entraîner des modèles ML avancés.",
@@ -6903,7 +6957,7 @@
     "/api/assistant/customer": {
       "post": {
         "tags": [
-          "Assistants intelligents"
+          "Assistants Intelligents"
         ],
         "summary": "Ask Customer Assistant",
         "description": "Interroge l'assistant destiné aux visiteurs et aux clients de la boutique sous rate limiting.",
@@ -6950,7 +7004,7 @@
     "/api/assistant/staff": {
       "post": {
         "tags": [
-          "Assistants intelligents"
+          "Assistants Intelligents"
         ],
         "summary": "Ask Staff Assistant",
         "description": "Interroge l'assistant interne destiné au personnel de l'atelier.",
@@ -6997,7 +7051,7 @@
     "/api/assistant/staff/actions": {
       "get": {
         "tags": [
-          "Assistants intelligents"
+          "Assistants Intelligents"
         ],
         "summary": "List My Pending Actions",
         "description": "Liste les actions en attente proposées au membre du personnel connecté (paginées).",
@@ -7061,7 +7115,7 @@
     "/api/assistant/staff/actions/{action_id}/confirm": {
       "post": {
         "tags": [
-          "Assistants intelligents"
+          "Assistants Intelligents"
         ],
         "summary": "Confirm Staff Action",
         "description": "Confirme et exécute une action précédemment proposée par l'assistant personnel.",
@@ -7109,7 +7163,7 @@
     "/api/assistant/staff/actions/{action_id}/cancel": {
       "post": {
         "tags": [
-          "Assistants intelligents"
+          "Assistants Intelligents"
         ],
         "summary": "Cancel Staff Action",
         "description": "Annule une action en attente sans modifier la base de données.",
@@ -7293,6 +7347,25 @@
         ],
         "title": "ActionResolutionOut",
         "description": "Résultat de confirmation ou d'annulation d'une action assistant."
+      },
+      "AnonymizeBehaviorOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "anonymized_events_count": {
+            "type": "integer",
+            "title": "Anonymized Events Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "anonymized_events_count"
+        ],
+        "title": "AnonymizeBehaviorOut",
+        "description": "Résultat d'anonymisation RGPD de l'historique comportemental d'un client."
       },
       "AssistantAnswerOut": {
         "properties": {

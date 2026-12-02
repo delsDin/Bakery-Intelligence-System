@@ -195,3 +195,80 @@ def test_forecasts_expose_reliability_tier_bounds_and_baseline(client):
     t4, beats4, w4 = _classify_forecast_reliability(35, Decimal("1.0"), Decimal("12.0"), Decimal("2.0"))
     assert t4 == "elevee" and beats4 is True and w4 is None
 
+
+def test_openapi_tags_aligned_binary_exports_assistant_perm_rgpd_and_healthcheck(client):
+    """Vérifie l'alignement des tags OpenAPI, les exports binaires, ASSISTANT_STAFF_USE, RGPD et healthcheck."""
+    spec = client.get("/openapi.json").json()
+    declared_tags = {t["name"] for t in spec.get("tags", [])}
+    used_tags: set[str] = set()
+    for methods in spec["paths"].values():
+        for op in methods.values():
+            used_tags.update(op.get("tags", []))
+    assert used_tags - declared_tags == set()
+    assert declared_tags - used_tags == set()
+
+    # Les 3 exports exposent explicitement text/csv et xlsx dans OpenAPI
+    for export_path in (
+        "/api/analytics/exports/orders",
+        "/api/analytics/exports/profitability",
+        "/api/analytics/exports/expenses",
+    ):
+        content_types = spec["paths"][export_path]["get"]["responses"]["200"]["content"]
+        assert "text/csv" in content_types
+        assert "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" in content_types
+
+    # Un utilisateur uniquement livreur est refusé (403) sur /api/assistant/staff
+    admin_headers = _admin_headers(client)
+    client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Livreur Assistant Check",
+            "email": "livreur.asst@bakery.com",
+            "password": "Password123!",
+            "role_codes": ["livreur"],
+        },
+    )
+    liv_tok = client.post(
+        "/api/auth/staff/login",
+        json={"email": "livreur.asst@bakery.com", "password": "Password123!"},
+    ).json()["access_token"]
+    liv_headers = {"Authorization": f"Bearer {liv_tok}"}
+    denied_asst = client.post("/api/assistant/staff", headers=liv_headers, json={"question": "Résumé ventes"})
+    assert denied_asst.status_code == 403
+    assert "assistants_whatsapp:staff:use" in denied_asst.json()["detail"]
+
+    # Anonymisation RGPD comportementale par le client connecté
+    reg = client.post(
+        "/api/auth/customer/register",
+        json={
+            "first_name": "Clara",
+            "last_name": "Rgpd",
+            "phone": "+22997776655",
+            "password": "Password123!",
+        },
+    )
+    assert reg.status_code == 201
+    cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    ev = client.post(
+        "/api/tracking/events",
+        headers=cust_headers,
+        json={
+            "session_id": "sess-rgpd-1",
+            "event_type": "search",
+            "search_query": "tarte fraise",
+        },
+    )
+    assert ev.status_code == 201
+    anon_resp = client.delete("/api/tracking/me", headers=cust_headers)
+    assert anon_resp.status_code == 200
+    assert anon_resp.json()["anonymized_events_count"] == 1
+
+    # Vérification du healthcheck backend dans docker-compose.prod.yml
+    compose_prod = (
+        Path(__file__).resolve().parents[2] / "deployment" / "docker-compose.prod.yml"
+    ).read_text(encoding="utf-8")
+    backend_block = compose_prod.split("backend:", 1)[1].split("caddy:", 1)[0]
+    assert "healthcheck:" in backend_block
+    assert "http://127.0.0.1:8000/health" in backend_block
+

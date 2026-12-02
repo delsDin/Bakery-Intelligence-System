@@ -132,6 +132,24 @@ def link_session_to_customer(db: Session, session_id: str, customer_id: int) -> 
     return int(res.rowcount or 0)
 
 
+def anonymize_customer_behavior(db: Session, customer_id: int) -> int:
+    """Dissocie et anonymise les événements comportementaux d'un client (droit à l'oubli)."""
+    res = cast(
+        CursorResult[Any],
+        db.execute(
+            update(UserBehaviorEvent)
+            .where(UserBehaviorEvent.customer_id == customer_id)
+            .values(
+                customer_id=None,
+                search_query=None,
+                metadata_json=None,
+            )
+        ),
+    )
+    db.commit()
+    return int(res.rowcount or 0)
+
+
 def get_behavior_analytics_summary(
     db: Session,
     days: int = 30,

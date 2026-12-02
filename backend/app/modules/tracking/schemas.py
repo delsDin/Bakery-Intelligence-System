@@ -75,6 +75,13 @@ class LinkSessionOut(BaseModel):
     linked_events_count: int
 
 
+class AnonymizeBehaviorOut(BaseModel):
+    """Résultat d'anonymisation RGPD de l'historique comportemental d'un client."""
+
+    customer_id: int
+    anonymized_events_count: int
+
+
 class BehaviorAnalyticsSummaryOut(BaseModel):
     """Synthèse globale d'engagement comportemental et d'entonnoir de conversion."""
 
