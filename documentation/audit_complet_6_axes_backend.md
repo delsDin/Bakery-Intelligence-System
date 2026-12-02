@@ -86,7 +86,7 @@
 * **Statut : Largement fiabilisé en P0, reste l'évolution templates 24 h**. La déduplication idempotente par `wamid`, le traitement des accusés de livraison Meta (`value.statuses`), la mise à jour asynchrone des statuts d'envoi avec reprise bornée et la réponse polie aux médias non textuels sont désormais opérationnels et testés. Il restera à ajouter la gestion des templates approuvés Meta pour relancer un client au-delà de la fenêtre de session de 24 h.
 
 ### Point 4 : Notifications (fournisseurs d'envoi et configuration opérationnelle)
-* **Statut : Non branché sur fournisseurs externes (extension métier P2)**. La table `notifications` dispose désormais de `external_message_id` et `error_detail`, mais aucun fournisseur réel SMTP/Email ni passerelle SMS n'est encore configuré, et les événements métier (confirmation commande, code PIN, réinitialisation mot de passe) ne déclenchent pas encore d'envoi automatique via un dispatcher unifié.
+* **Statut : Résolu et testé**. Un dispatcher réel multi-canaux (`notification_service.py`) gère `in_app`, `email` (SMTP TLS/SSL et API HTTP JSON), `sms` (passerelle HTTP JSON) et `whatsapp` (Meta Cloud API) en tâche de fond avec suivi `external_message_id` / `error_detail`, endpoints `GET /api/notifications`, `GET /api/notifications/channels-status` et `POST /api/notifications/{id}/retry`, et branchement automatique sur création commande (avec PIN), statuts commande, livraisons et réinitialisation mot de passe. Validé par `tests/test_notification_dispatcher.py`.
 
 ### Point 5 : Prévisions (mesure de fiabilité avant recommandation opérationnelle)
 * **Statut : Fiabilité qualifiée en P1, reste le suivi prévu vs réalisé**. Les sorties de prévision exposent désormais le palier de fiabilité, les avertissements, les bornes d'incertitude et la comparaison à la baseline naïve. Il restera à ajouter le contrôle a posteriori (prévu vs vendu réel sur `sales_forecasts`) et l'exclusion des jours de fermeture atelier.
@@ -99,7 +99,7 @@
 3. [x] Ajouter le `healthcheck` Docker sur `backend` dans `docker-compose.prod.yml` (`OPS-R1`) et l'endpoint d'anonymisation RGPD comportementale `DELETE /api/tracking/me` (`SEC-R2`). Validé par `test_openapi_tags_aligned_binary_exports_assistant_perm_rgpd_and_healthcheck`.
 
 ### Extensions métier structurantes (chacune précédée de sa fiche `TEMPLATE_BESOIN_METIER.md`)
-4. Dispatcher réel de notifications multi-canaux (Email SMTP/API, SMS, WhatsApp) branché sur les événements métier clés (Point 4).
+4. [x] Dispatcher réel de notifications multi-canaux (Email SMTP/API, SMS, WhatsApp) branché sur les événements métier clés (Point 4, fiche `documentation/modules/notifications_dispatcher.md`).
 5. Adaptateur de paiement Mobile Money opérateur/agrégateur avec webhook signé et idempotence (Point 2).
 6. Planning de fabrication atelier : fournées, affectation tâches, suivi d'avancement et capacité journalière (Point 1).
 7. Mesure prévue vs réalisée sur `sales_forecasts` et prise en compte des jours de fermeture / promotions dans les prévisions (`DS-R1`, `DS-R2`).

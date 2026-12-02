@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend (regroupé par module)
 
 **Application :** Bakery Intelligence System API (moteur modulaire FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 134 opérations REST réparties sur 114 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 11 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 67 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 137 opérations REST réparties sur 116 chemins, 1 endpoint WebSocket temps réel, 37 tables relationnelles, 11 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 70 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## Partie 1. Modules socles obligatoires (`required=True`)
 
@@ -50,9 +50,13 @@
   * `POST /api/customers/me/addresses` : ajout d'une adresse de livraison au carnet du client.
   * `DELETE /api/customers/me/addresses/{address_id}` : suppression d'une adresse du client connecté.
   * `GET /api/customers/me/recommendations` : recommandations produits personnalisées basées sur l'historique d'achats, les favoris et les co-occurrences (avec repli sur les meilleures ventes).
-* **Notifications (`/api/notifications`)** :
+* **Notifications multi-canaux (`/api/notifications`)** :
   * `GET /api/notifications/customer/mine` : liste paginée des notifications du client connecté.
-  * `POST /api/notifications` : création d'une notification (`in_app`, `email`, `whatsapp`, `sms`) par le personnel (`admin`, `commercial`).
+  * `GET /api/notifications` : liste paginée back-office filtrable par canal, statut, client et commande (`customers:notifications:send`).
+  * `GET /api/notifications/channels-status` : état d'activation et de configuration des 4 canaux (`in_app`, `email` SMTP/API HTTP, `sms` passerelle HTTP, `whatsapp`).
+  * `POST /api/notifications` : création et envoi réel (ou simulé si canal désactivé) via le dispatcher multi-canaux en arrière-plan (`BackgroundTasks`) avec journalisation `external_message_id` et `error_detail`.
+  * `POST /api/notifications/{notification_id}/retry` : reprise manuelle d'une notification marquée en échec.
+  * Déclenchement automatique sur les événements métier clés : création de commande (avec code PIN livraison), transitions de statut commande, démarrage/confirmation livraison et demande de réinitialisation mot de passe.
 
 ### 3. Module `catalog` : Catalogue Produits et Médias WebP
 
@@ -227,4 +231,4 @@
 * **Documentation et contrats** : spécification OpenAPI enrichie exportée vers `documentation/openapi.json` via `backend/scripts/export_openapi.py`, documentation métier `README.md` dans chacun des 14 modules et gabarit préalable `documentation/modules/TEMPLATE_BESOIN_METIER.md`.
 * **Sécurité HTTP et observabilité** : en-têtes `X-Request-ID`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` (prod), désactivation de `/docs` et `/redoc` en production, journalisation JSON structurée et gestionnaire global 500.
 * **Exploitation et sauvegardes** : conteneur non root (`backend/Dockerfile`), `deployment/docker-compose.prod.yml` (seeding idempotent `python -m app.seed`, Uvicorn 1 worker + en-têtes proxy), `deployment/reverse-proxy/Caddyfile` (HTTPS Let's Encrypt), `analytics/run_analytics.py` (RFM, prévisions et politique de rétention) et scripts `backup_postgres.sh` / `restore_postgres.sh`.
-* **Qualité** : 67 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).
+* **Qualité** : 70 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).

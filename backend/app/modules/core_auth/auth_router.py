@@ -25,6 +25,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models import AuditLog, Customer, User
+from app.modules.customers import notification_service
 from app.modules.referrals import service as referral_service
 from app.modules.customers.schemas import CustomerOut
 from app.modules.core_auth.schemas import (
@@ -291,6 +292,9 @@ def request_password_reset(payload: PasswordResetRequest, request: Request, db: 
             reset_token = create_password_reset_token(
                 subject=user.id, account_type="staff", token_version=user.token_version
             )
+            notification_service.notify_password_reset(
+                db, reset_token=reset_token, recipient_email=user.email
+            )
     else:
         normalized = normalize_phone(payload.identifier)
         customer = db.scalar(
@@ -299,6 +303,9 @@ def request_password_reset(payload: PasswordResetRequest, request: Request, db: 
         if customer is not None:
             reset_token = create_password_reset_token(
                 subject=customer.id, account_type="customer", token_version=customer.token_version
+            )
+            notification_service.notify_password_reset(
+                db, reset_token=reset_token, customer=customer
             )
 
     expose_debug_token = settings.ENVIRONMENT.lower() in ("development", "test")

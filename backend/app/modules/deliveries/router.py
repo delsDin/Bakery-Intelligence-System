@@ -33,6 +33,7 @@ from app.models import (
     OrderStatus,
     User,
 )
+from app.modules.customers import notification_service
 from app.modules.deliveries.permissions import (
     DELIVERIES_COURIERS_MANAGE,
     DELIVERIES_COURIER_PORTAL,
@@ -344,6 +345,9 @@ async def start_delivery(
     delivery.status = DeliveryStatus.IN_TRANSIT
     if delivery.order is not None:
         delivery.order.status = OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
+        notification_service.notify_order_status_changed(
+            db, delivery.order, OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
+        )
 
     db.add(
         AuditLog(
@@ -425,6 +429,9 @@ async def confirm_delivery(
         OrderStatus.REFUSED,
     ):
         delivery.order.status = OrderStatus.DELIVERED_OR_PICKED_UP
+        notification_service.notify_order_status_changed(
+            db, delivery.order, OrderStatus.DELIVERED_OR_PICKED_UP
+        )
 
     db.add(
         AuditLog(

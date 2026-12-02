@@ -1,0 +1,506 @@
+"""Service dispatcher unifié de notifications multi-canaux (In-App, Email, SMS, WhatsApp).
+
+Fournit des adaptateurs légers sans dépendance externe (smtplib pour Email SMTP,
+urllib pour Email API HTTP, passerelle SMS HTTP et WhatsApp Cloud API), gère
+l'envoi asynchrone via BackgroundTasks, la mise à jour fiable des statuts et
+erreurs en base, la relance des échecs et les notifications automatiques sur
+les événements métier clés.
+"""
+
+from email.message import EmailMessage
+import json
+import smtplib
+from typing import Any
+from urllib import error as url_error
+from urllib import request as url_request
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import settings
+from app.core.database import SessionLocal
+from app.models import Customer, Notification, NotificationChannel, Order, OrderStatus
+
+
+def get_channels_status() -> dict[str, dict[str, Any]]:
+    """Retourne l'état opérationnel de chaque canal sans exposer de secrets."""
+    email_configured = (
+        bool(settings.SMTP_HOST)
+        if settings.EMAIL_PROVIDER.lower() == "smtp"
+        else bool(settings.EMAIL_API_URL and settings.EMAIL_API_KEY)
+    )
+    sms_configured = bool(settings.SMS_API_URL and settings.SMS_API_KEY)
+    whatsapp_configured = bool(settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
+
+    return {
+        "in_app": {"enabled": True, "configured": True, "mode": "live"},
+        "email": {
+            "enabled": settings.EMAIL_ENABLED,
+            "configured": email_configured,
+            "provider": settings.EMAIL_PROVIDER.lower(),
+            "mode": "live" if (settings.EMAIL_ENABLED and email_configured) else "simule",
+        },
+        "sms": {
+            "enabled": settings.SMS_ENABLED,
+            "configured": sms_configured,
+            "mode": "live" if (settings.SMS_ENABLED and sms_configured) else "simule",
+        },
+        "whatsapp": {
+            "enabled": settings.WHATSAPP_ENABLED,
+            "configured": whatsapp_configured,
+            "mode": "live" if (settings.WHATSAPP_ENABLED and whatsapp_configured) else "simule",
+        },
+    }
+
+
+def dispatch_email_smtp(to_email: str, subject: str, body: str) -> tuple[bool, str | None, str | None]:
+    """Envoie un e-mail via SMTP (TLS ou SSL) en utilisant la bibliothèque standard."""
+    if not settings.SMTP_HOST:
+        return False, None, "SMTP_HOST non configuré"
+    msg = EmailMessage()
+    msg["From"] = settings.EMAIL_FROM
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg.set_content(body)
+
+    try:
+        if settings.SMTP_PORT == 465:
+            with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as smtp:
+                if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+                    smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+                smtp.send_message(msg)
+        else:
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as smtp:
+                if settings.SMTP_USE_TLS:
+                    smtp.starttls()
+                if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+                    smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+                smtp.send_message(msg)
+        return True, None, None
+    except Exception as exc:
+        return False, None, f"Erreur SMTP : {str(exc)[:280]}"
+
+
+def dispatch_email_http(to_email: str, subject: str, body: str) -> tuple[bool, str | None, str | None]:
+    """Envoie un e-mail via une API HTTP JSON générique (Resend, Brevo, Mailgun)."""
+    if not (settings.EMAIL_API_URL and settings.EMAIL_API_KEY):
+        return False, None, "EMAIL_API_URL ou EMAIL_API_KEY non configuré"
+    payload = json.dumps(
+        {
+            "from": settings.EMAIL_FROM,
+            "to": [to_email],
+            "subject": subject,
+            "text": body,
+        }
+    ).encode("utf-8")
+    req = url_request.Request(
+        url=settings.EMAIL_API_URL,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {settings.EMAIL_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with url_request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            if 200 <= resp.status < 300:
+                ext_id: str | None = None
+                try:
+                    parsed = json.loads(raw)
+                    val = parsed.get("id") or parsed.get("messageId")
+                    ext_id = str(val) if val else None
+                except Exception:
+                    ext_id = None
+                return True, ext_id, None
+            return False, None, f"HTTP {resp.status}"
+    except url_error.HTTPError as exc:
+        return False, None, f"HTTPError {exc.code}"
+    except Exception as exc:
+        return False, None, f"Erreur HTTP Email : {str(exc)[:280]}"
+
+
+def dispatch_sms_http(to_phone: str, message: str) -> tuple[bool, str | None, str | None]:
+    """Envoie un SMS via une passerelle HTTP JSON configurable."""
+    if not (settings.SMS_API_URL and settings.SMS_API_KEY):
+        return False, None, "SMS_API_URL ou SMS_API_KEY non configuré"
+    payload = json.dumps(
+        {
+            "sender": settings.SMS_SENDER_ID,
+            "to": to_phone,
+            "message": message,
+        }
+    ).encode("utf-8")
+    req = url_request.Request(
+        url=settings.SMS_API_URL,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {settings.SMS_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with url_request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            if 200 <= resp.status < 300:
+                ext_id: str | None = None
+                try:
+                    parsed = json.loads(raw)
+                    val = parsed.get("id") or parsed.get("sid") or parsed.get("message_id")
+                    ext_id = str(val) if val else None
+                except Exception:
+                    ext_id = None
+                return True, ext_id, None
+            return False, None, f"HTTP {resp.status}"
+    except url_error.HTTPError as exc:
+        return False, None, f"HTTPError {exc.code}"
+    except Exception as exc:
+        return False, None, f"Erreur HTTP SMS : {str(exc)[:280]}"
+
+
+def _dispatch_to_provider(
+    channel: NotificationChannel,
+    recipient: str,
+    title: str,
+    message: str,
+) -> tuple[bool, str | None, str | None]:
+    """Aiguille l'envoi réel vers l'adaptateur correspondant au canal."""
+    if channel == NotificationChannel.EMAIL:
+        if settings.EMAIL_PROVIDER.lower() == "http_api":
+            return dispatch_email_http(recipient, title, message)
+        return dispatch_email_smtp(recipient, title, message)
+    if channel == NotificationChannel.SMS:
+        return dispatch_sms_http(recipient, message)
+    if channel == NotificationChannel.WHATSAPP:
+        from app.modules.assistants_whatsapp import whatsapp_service
+
+        return whatsapp_service.dispatch_whatsapp_http(recipient, message)
+    return True, None, None
+
+
+def _is_channel_live(channel: NotificationChannel) -> bool:
+    """Indique si un canal externe est activé et prêt pour l'envoi réel."""
+    if channel == NotificationChannel.IN_APP:
+        return True
+    if channel == NotificationChannel.EMAIL:
+        return settings.EMAIL_ENABLED
+    if channel == NotificationChannel.SMS:
+        return settings.SMS_ENABLED
+    if channel == NotificationChannel.WHATSAPP:
+        return bool(
+            settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID
+        )
+    return False
+
+
+def _resolve_recipient(
+    channel: NotificationChannel,
+    customer: Customer | None,
+    recipient_email: str | None,
+    recipient_phone: str | None,
+) -> str | None:
+    """Résout l'adresse e-mail ou le numéro de téléphone cible selon le canal."""
+    if channel == NotificationChannel.EMAIL:
+        return recipient_email or (customer.email if customer else None)
+    if channel in (NotificationChannel.SMS, NotificationChannel.WHATSAPP):
+        return recipient_phone or (customer.phone if customer else None)
+    return None
+
+
+def dispatch_notification_and_update_status(
+    notification_id: int,
+    channel: NotificationChannel,
+    recipient: str,
+    title: str,
+    message: str,
+    session_factory: Any = SessionLocal,
+) -> bool:
+    """Exécute l'envoi externe en tâche de fond et met à jour le statut en base."""
+    ok, ext_id, err_detail = _dispatch_to_provider(channel, recipient, title, message)
+    with session_factory() as db:
+        notif = db.get(Notification, notification_id)
+        if notif is not None:
+            notif.status = "envoye" if ok else "echec"
+            notif.error_detail = err_detail
+            if ext_id and not notif.external_message_id:
+                existing = db.scalar(
+                    select(Notification).where(Notification.external_message_id == ext_id)
+                )
+                if existing is None:
+                    notif.external_message_id = ext_id
+            db.commit()
+    return ok
+
+
+def send_notification(
+    db: Session,
+    *,
+    channel: NotificationChannel,
+    title: str,
+    message: str,
+    customer: Customer | None = None,
+    customer_id: int | None = None,
+    order_id: int | None = None,
+    recipient_email: str | None = None,
+    recipient_phone: str | None = None,
+    background_tasks: Any = None,
+    commit: bool = True,
+) -> Notification:
+    """Enregistre et distribue une notification sur le canal demandé sans jamais lever d'erreur fournisseur."""
+    if customer is None and customer_id is not None:
+        customer = db.get(Customer, customer_id)
+    resolved_customer_id = customer.id if customer is not None else customer_id
+
+    delivery_status = "envoye"
+    ext_id: str | None = None
+    err_detail: str | None = None
+    should_dispatch_bg = False
+    target_recipient: str | None = None
+
+    if channel != NotificationChannel.IN_APP:
+        target_recipient = _resolve_recipient(channel, customer, recipient_email, recipient_phone)
+        if not _is_channel_live(channel):
+            delivery_status = "simule"
+        elif not target_recipient:
+            delivery_status = "echec"
+            err_detail = f"Destinataire manquant pour le canal {channel.value}"
+        elif background_tasks is not None:
+            delivery_status = "en_cours"
+            should_dispatch_bg = True
+        else:
+            ok, ext_id, err_detail = _dispatch_to_provider(channel, target_recipient, title, message)
+            delivery_status = "envoye" if ok else "echec"
+
+    notif = Notification(
+        customer_id=resolved_customer_id,
+        order_id=order_id,
+        channel=channel,
+        title=title[:160],
+        message=message,
+        status=delivery_status,
+        external_message_id=ext_id,
+        error_detail=err_detail,
+    )
+    db.add(notif)
+    if commit:
+        db.commit()
+        db.refresh(notif)
+    else:
+        db.flush()
+
+    if should_dispatch_bg and target_recipient is not None and background_tasks is not None:
+        bind = db.get_bind()
+        session_factory = sessionmaker(autocommit=False, autoflush=False, bind=bind)
+        background_tasks.add_task(
+            dispatch_notification_and_update_status,
+            notif.id,
+            channel,
+            target_recipient,
+            notif.title,
+            notif.message,
+            session_factory,
+        )
+
+    return notif
+
+
+def retry_failed_notification(
+    db: Session,
+    notification_id: int,
+    background_tasks: Any = None,
+) -> Notification:
+    """Relance l'envoi d'une notification précédemment marquée en échec."""
+    notif = db.get(Notification, notification_id)
+    if notif is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification introuvable")
+    if notif.status != "echec":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Seule une notification en échec peut être relancée",
+        )
+    if notif.channel == NotificationChannel.IN_APP:
+        notif.status = "envoye"
+        notif.error_detail = None
+        db.commit()
+        db.refresh(notif)
+        return notif
+
+    customer = db.get(Customer, notif.customer_id) if notif.customer_id is not None else None
+    recipient = _resolve_recipient(notif.channel, customer, None, None)
+    if not recipient:
+        notif.error_detail = f"Destinataire introuvable pour le canal {notif.channel.value}"
+        db.commit()
+        db.refresh(notif)
+        return notif
+
+    if not _is_channel_live(notif.channel):
+        notif.status = "simule"
+        notif.error_detail = None
+        db.commit()
+        db.refresh(notif)
+        return notif
+
+    if background_tasks is not None:
+        notif.status = "en_cours"
+        notif.error_detail = None
+        db.commit()
+        db.refresh(notif)
+        bind = db.get_bind()
+        session_factory = sessionmaker(autocommit=False, autoflush=False, bind=bind)
+        background_tasks.add_task(
+            dispatch_notification_and_update_status,
+            notif.id,
+            notif.channel,
+            recipient,
+            notif.title,
+            notif.message,
+            session_factory,
+        )
+        return notif
+
+    ok, ext_id, err_detail = _dispatch_to_provider(notif.channel, recipient, notif.title, notif.message)
+    notif.status = "envoye" if ok else "echec"
+    notif.error_detail = err_detail
+    if ext_id and not notif.external_message_id:
+        notif.external_message_id = ext_id
+    db.commit()
+    db.refresh(notif)
+    return notif
+
+
+def _notify_customer_multichannel(
+    db: Session,
+    *,
+    customer: Customer | None,
+    order_id: int | None,
+    title: str,
+    message: str,
+    commit: bool = False,
+) -> None:
+    """Envoie la notification in-app et relaye sur le meilleur canal externe actif."""
+    if customer is None:
+        return
+    send_notification(
+        db,
+        channel=NotificationChannel.IN_APP,
+        title=title,
+        message=message,
+        customer=customer,
+        order_id=order_id,
+        commit=commit,
+    )
+    if settings.EMAIL_ENABLED and customer.email:
+        send_notification(
+            db,
+            channel=NotificationChannel.EMAIL,
+            title=title,
+            message=message,
+            customer=customer,
+            order_id=order_id,
+            commit=commit,
+        )
+    if settings.SMS_ENABLED and customer.phone:
+        send_notification(
+            db,
+            channel=NotificationChannel.SMS,
+            title=title,
+            message=message,
+            customer=customer,
+            order_id=order_id,
+            commit=commit,
+        )
+    elif settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID and customer.phone:
+        send_notification(
+            db,
+            channel=NotificationChannel.WHATSAPP,
+            title=title,
+            message=message,
+            customer=customer,
+            order_id=order_id,
+            commit=commit,
+        )
+
+
+def notify_order_created(db: Session, order: Order) -> None:
+    """Notifie le client de l'enregistrement de sa commande et lui transmet son code PIN si livraison."""
+    customer = db.get(Customer, order.customer_id)
+    pin_info = (
+        f" Votre code PIN de réception à remettre au livreur est : {order.delivery.delivery_pin}."
+        if order.delivery is not None and order.delivery.delivery_pin
+        else ""
+    )
+    message = (
+        f"Votre commande {order.reference} d'un montant de {order.total_amount} a bien été enregistrée."
+        f"{pin_info}"
+    )
+    _notify_customer_multichannel(
+        db,
+        customer=customer,
+        order_id=order.id,
+        title=f"Confirmation de commande {order.reference}",
+        message=message,
+        commit=False,
+    )
+
+
+def notify_order_status_changed(db: Session, order: Order, new_status: OrderStatus) -> None:
+    """Notifie le client lors des jalons importants du cycle de vie de sa commande."""
+    labels: dict[OrderStatus, str] = {
+        OrderStatus.CONFIRMED: "Votre commande a été confirmée par l'atelier.",
+        OrderStatus.READY: "Votre commande est prête.",
+        OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP: "Votre commande est en cours de livraison ou disponible au retrait.",
+        OrderStatus.DELIVERED_OR_PICKED_UP: "Votre commande a été remise. Merci de votre confiance.",
+        OrderStatus.CANCELLED: "Votre commande a été annulée.",
+        OrderStatus.REFUSED: "Votre commande n'a pas pu être acceptée par l'atelier.",
+    }
+    text = labels.get(new_status)
+    if not text:
+        return
+    customer = db.get(Customer, order.customer_id)
+    _notify_customer_multichannel(
+        db,
+        customer=customer,
+        order_id=order.id,
+        title=f"Suivi commande {order.reference}",
+        message=f"Commande {order.reference} : {text}",
+        commit=False,
+    )
+
+
+def notify_password_reset(
+    db: Session,
+    *,
+    reset_token: str,
+    customer: Customer | None = None,
+    recipient_email: str | None = None,
+) -> None:
+    """Envoie le jeton de réinitialisation de mot de passe par e-mail ou SMS/WhatsApp."""
+    title = "Réinitialisation de votre mot de passe"
+    message = (
+        f"Utilisez ce jeton temporaire (valable {settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES} min) "
+        f"pour réinitialiser votre mot de passe : {reset_token}"
+    )
+    if recipient_email or (customer is not None and customer.email):
+        send_notification(
+            db,
+            channel=NotificationChannel.EMAIL,
+            title=title,
+            message=message,
+            customer=customer,
+            recipient_email=recipient_email,
+            commit=True,
+        )
+    elif customer is not None and customer.phone:
+        channel = NotificationChannel.SMS if settings.SMS_ENABLED else NotificationChannel.WHATSAPP
+        send_notification(
+            db,
+            channel=channel,
+            title=title,
+            message=message,
+            customer=customer,
+            commit=True,
+        )
+

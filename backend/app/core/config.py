@@ -60,6 +60,24 @@ class Settings(BaseSettings):
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_API_VERSION: str = "v21.0"
 
+    # Configuration Email (SMTP ou API HTTP JSON)
+    EMAIL_ENABLED: bool = False
+    EMAIL_PROVIDER: str = "smtp"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_USE_TLS: bool = True
+    EMAIL_FROM: str = "no-reply@bakery.local"
+    EMAIL_API_URL: str = ""
+    EMAIL_API_KEY: str = ""
+
+    # Configuration SMS (passerelle HTTP JSON)
+    SMS_ENABLED: bool = False
+    SMS_API_URL: str = ""
+    SMS_API_KEY: str = ""
+    SMS_SENDER_ID: str = "Bakery"
+
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = "ChangeMe123!"
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"

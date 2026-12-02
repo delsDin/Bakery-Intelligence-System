@@ -39,6 +39,7 @@ from app.models import (
     UserBehaviorEvent,
 )
 from app.modules.orders.schemas import GuestOrderCreate, OrderCreate
+from app.modules.customers import notification_service
 from app.modules.deliveries import service as tracking_service
 from app.modules.referrals import service as referral_service
 
@@ -325,6 +326,7 @@ def create_order(
             details=f"channel={order.channel.value}, guest={is_guest_order}, total={order.total_amount}, wallet={order.wallet_credit_used}",
         )
     )
+    notification_service.notify_order_created(db, order)
     db.commit()
     db.refresh(order)
     return order
@@ -532,6 +534,7 @@ def transition_order_status(
             ),
         )
     )
+    notification_service.notify_order_status_changed(db, order, new_status)
     db.commit()
     db.refresh(order)
     return order

@@ -1488,6 +1488,7 @@
           "Notifications"
         ],
         "summary": "List My Notifications",
+        "description": "Retourne l'historique paginé des notifications du client connecté.",
         "operationId": "list_my_notifications_api_notifications_customer_mine_get",
         "security": [
           {
@@ -1545,22 +1546,181 @@
         }
       }
     },
+    "/api/notifications/channels-status": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Get Notification Channels Status",
+        "description": "Retourne l'état d'activation et de configuration de chaque canal d'envoi.",
+        "operationId": "get_notification_channels_status_api_notifications_channels_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationChannelsStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/notifications": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "List Notifications",
+        "description": "Liste paginée et filtrable des notifications pour le suivi back-office.",
+        "operationId": "list_notifications_api_notifications_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/NotificationChannel"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Customer Id"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationOut"
+                  },
+                  "title": "Response List Notifications Api Notifications Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "Notifications"
         ],
         "summary": "Create Notification",
+        "description": "Crée et distribue une notification via le dispatcher multi-canaux.",
         "operationId": "create_notification_api_notifications_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NotificationCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1583,12 +1743,55 @@
               }
             }
           }
-        },
+        }
+      }
+    },
+    "/api/notifications/{notification_id}/retry": {
+      "post": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Retry Notification",
+        "description": "Relance l'envoi d'une notification marquée en échec.",
+        "operationId": "retry_notification_api_notifications__notification_id__retry_post",
         "security": [
           {
             "HTTPBearer": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "notification_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Notification Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/categories": {
@@ -10849,6 +11052,39 @@
           "sms"
         ],
         "title": "NotificationChannel"
+      },
+      "NotificationChannelsStatusOut": {
+        "properties": {
+          "in_app": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "In App"
+          },
+          "email": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Email"
+          },
+          "sms": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Sms"
+          },
+          "whatsapp": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Whatsapp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "in_app",
+          "email",
+          "sms",
+          "whatsapp"
+        ],
+        "title": "NotificationChannelsStatusOut",
+        "description": "État opérationnel des canaux de notification (sans exposition de secrets)."
       },
       "NotificationCreate": {
         "properties": {
