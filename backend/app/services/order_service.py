@@ -12,17 +12,20 @@ from decimal import Decimal
 import secrets
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app.core.security import normalize_phone
 from app.models import (
     AuditLog,
+    BehaviorEventType,
     Customer,
     Delivery,
     DeliveryZone,
     DiscountType,
     Ingredient,
     Order,
+    OrderChannel,
     OrderItem,
     OrderStatus,
     Product,
@@ -32,8 +35,9 @@ from app.models import (
     ShopSettings,
     StockMovement,
     StockMovementType,
+    UserBehaviorEvent,
 )
-from app.schemas.order import OrderCreate
+from app.schemas.order import GuestOrderCreate, OrderCreate
 from app.services import referral_service, tracking_service
 
 # Machine à états stricte du cycle de vie d'une commande (section 3.3)
@@ -81,8 +85,10 @@ def create_order(
     payload: OrderCreate,
     customer_id: int,
     created_by_user_id: int | None,
+    *,
+    is_guest_order: bool = False,
 ) -> Order:
-    """Crée une commande complète en validant produits, options, promo et zone de livraison."""
+    """Crée une commande complète en validant produits, options, promo/lien promo et livraison."""
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
@@ -158,13 +164,21 @@ def create_order(
 
     discount_amount = Decimal("0.00")
     promotion_id: int | None = None
-    if payload.promotion_code:
-        promo = db.scalar(
-            select(Promotion).where(Promotion.code == payload.promotion_code).with_for_update()
-        )
+    if payload.promotion_code or payload.promotion_link_token:
+        if payload.promotion_code:
+            promo = db.scalar(
+                select(Promotion).where(Promotion.code == payload.promotion_code.strip()).with_for_update()
+            )
+        else:
+            token = (payload.promotion_link_token or "").strip()
+            promo = db.scalar(
+                select(Promotion)
+                .where(or_(Promotion.share_token == token, Promotion.code == token))
+                .with_for_update()
+            )
         now = datetime.now(timezone.utc)
         if promo is None or not promo.is_active:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code promotionnel invalide")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code ou lien promotionnel invalide")
         if now < _ensure_aware(promo.start_date) or now > _ensure_aware(promo.end_date):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -227,6 +241,8 @@ def create_order(
 
     total_amount = (subtotal - discount_amount + delivery_fee).quantize(Decimal("0.01"))
 
+    guest_token = secrets.token_urlsafe(24) if is_guest_order else None
+
     order = Order(
         reference=_generate_order_ref(),
         customer_id=customer_id,
@@ -238,6 +254,8 @@ def create_order(
         requested_datetime=payload.requested_datetime,
         requested_slot=payload.requested_slot,
         special_instructions=payload.special_instructions,
+        is_guest_order=is_guest_order,
+        guest_access_token=guest_token,
         subtotal_amount=subtotal,
         discount_amount=discount_amount,
         delivery_fee=delivery_fee,
@@ -263,8 +281,8 @@ def create_order(
     db.add(order)
     db.flush()
 
-    # Déduction optionnelle du crédit portefeuille interne (non retirable)
-    if payload.use_wallet_credit:
+    # Déduction optionnelle du crédit portefeuille interne (interdite en mode invité)
+    if payload.use_wallet_credit and not is_guest_order:
         wallet_used = referral_service.debit_wallet_for_order(
             db=db,
             customer_id=customer_id,
@@ -275,18 +293,81 @@ def create_order(
             order.wallet_credit_used = wallet_used
             order.balance_due = max(Decimal("0.00"), order.total_amount - wallet_used).quantize(Decimal("0.01"))
 
+    if payload.session_id and payload.session_id.strip():
+        cleaned_session = payload.session_id.strip()
+        db.execute(
+            update(UserBehaviorEvent)
+            .where(
+                UserBehaviorEvent.session_id == cleaned_session,
+                UserBehaviorEvent.customer_id.is_(None),
+            )
+            .values(customer_id=customer_id)
+        )
+        db.add(
+            UserBehaviorEvent(
+                session_id=cleaned_session,
+                customer_id=customer_id,
+                event_type=BehaviorEventType.ORDER_COMPLETED,
+                promotion_id=promotion_id,
+                page_path="/checkout",
+                metadata_json=f'{{"order_reference": "{order.reference}"}}',
+            )
+        )
+
     db.add(
         AuditLog(
             user_id=created_by_user_id,
-            action="create_order",
+            action="create_guest_order" if is_guest_order else "create_order",
             entity_type="order",
             entity_id=str(order.id),
-            details=f"channel={order.channel.value}, total={order.total_amount}, wallet={order.wallet_credit_used}",
+            details=f"channel={order.channel.value}, guest={is_guest_order}, total={order.total_amount}, wallet={order.wallet_credit_used}",
         )
     )
     db.commit()
     db.refresh(order)
     return order
+
+
+def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
+    """Crée une commande web sans compte utilisateur et rattache ou crée une fiche client CRM."""
+    normalized_phone = normalize_phone(payload.guest_phone)
+    customer = db.scalar(select(Customer).where(Customer.phone == normalized_phone))
+    if customer is None:
+        guest_email = str(payload.guest_email) if payload.guest_email else None
+        if guest_email and db.scalar(select(Customer).where(Customer.email == guest_email)) is not None:
+            guest_email = None
+        customer = Customer(
+            first_name=payload.guest_first_name.strip(),
+            last_name=payload.guest_last_name.strip(),
+            phone=normalized_phone,
+            email=guest_email,
+            password_hash=None,
+            is_active=True,
+        )
+        db.add(customer)
+        db.flush()
+
+    order_payload = OrderCreate(
+        customer_id=customer.id,
+        channel=OrderChannel.WEB,
+        reception_mode=payload.reception_mode,
+        requested_datetime=payload.requested_datetime,
+        requested_slot=payload.requested_slot,
+        special_instructions=payload.special_instructions,
+        promotion_code=payload.promotion_code,
+        promotion_link_token=payload.promotion_link_token,
+        session_id=payload.session_id,
+        use_wallet_credit=False,
+        items=payload.items,
+        delivery=payload.delivery,
+    )
+    return create_order(
+        db=db,
+        payload=order_payload,
+        customer_id=customer.id,
+        created_by_user_id=None,
+        is_guest_order=True,
+    )
 
 
 def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: int) -> None:

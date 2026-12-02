@@ -411,16 +411,22 @@ async def confirm_delivery(
 @router.get("/api/deliveries/order/{order_id}/tracking")
 def get_order_tracking(
     order_id: int,
+    guest_token: str | None = Query(default=None, description="Jeton de suivi pour une commande invité"),
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
-    """Retourne l'état et la dernière position GPS d'une livraison pour son propriétaire ou le staff."""
-    if credentials is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentification requise")
-
+    """Retourne l'état et la dernière position GPS d'une livraison pour le client, l'invité ou le staff."""
     order = db.get(Order, order_id)
     if order is None or order.delivery is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable pour cette commande")
+
+    if guest_token is not None:
+        if order.guest_access_token and hmac.compare_digest(guest_token.strip(), order.guest_access_token):
+            return build_tracking_snapshot(order.delivery, event="snapshot")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")
+
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentification requise")
 
     if not _authorize_tracking_token(db, credentials.credentials, order):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")

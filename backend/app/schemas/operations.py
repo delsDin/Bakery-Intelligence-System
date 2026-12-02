@@ -87,6 +87,7 @@ class StockMovementOut(StockMovementCreate):
 class PromotionCreate(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     code: str | None = None
+    share_token: str | None = Field(default=None, min_length=4, max_length=64)
     description: str | None = None
     image_url: str | None = None
     discount_type: DiscountType
@@ -134,6 +135,7 @@ class PromotionOut(BaseModel):
     id: int
     name: str
     code: str | None
+    share_token: str | None = None
     description: str | None
     discount_type: DiscountType
     discount_value: Decimal
@@ -143,6 +145,51 @@ class PromotionOut(BaseModel):
     max_uses: int | None
     current_uses: int
     is_active: bool
+
+
+class PromotionLinkOut(BaseModel):
+    """Détails publics d'une promotion résolue depuis un lien de partage ou un code."""
+
+    id: int
+    name: str
+    code: str | None
+    share_token: str | None
+    description: str | None
+    discount_type: DiscountType
+    discount_value: Decimal
+    min_order_amount: Decimal
+    start_date: datetime
+    end_date: datetime
+    eligible_product_ids: list[int] = []
+    share_path: str
+
+
+class PromotionValidateItem(BaseModel):
+    """Ligne de panier pour simuler l'application d'une promotion ou d'un lien promo."""
+
+    product_id: int
+    quantity: int = Field(default=1, ge=1)
+
+
+class PromotionValidateRequest(BaseModel):
+    """Demande publique de validation d'un coupon ou d'un lien de promotion."""
+
+    promotion_code: str | None = None
+    promotion_link_token: str | None = None
+    items: list[PromotionValidateItem] = Field(min_length=1)
+
+
+class PromotionValidateOut(BaseModel):
+    """Résultat de validation et remise estimée d'une promotion sur un panier."""
+
+    valid: bool
+    promotion_id: int
+    promotion_name: str
+    promotion_code: str | None
+    share_token: str | None
+    subtotal_amount: Decimal
+    discount_amount: Decimal
+    total_after_discount: Decimal
 
 
 class PromotionStatsOut(BaseModel):

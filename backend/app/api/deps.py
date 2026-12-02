@@ -75,6 +75,25 @@ def get_current_customer(
     return customer
 
 
+def get_optional_customer(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> Customer | None:
+    """Retourne le client authentifié si un jeton client valide est présent, sinon None."""
+    if credentials is None:
+        return None
+    try:
+        payload = decode_access_token(credentials.credentials, expected_type="access")
+    except jwt.PyJWTError:
+        return None
+    if payload.get("account_type") != "customer":
+        return None
+    customer = db.get(Customer, int(payload["sub"]))
+    if customer is None or not customer.is_active or payload.get("tv") != customer.token_version:
+        return None
+    return customer
+
+
 def require_roles(*allowed_roles: str) -> Callable[[User], User]:
     """Vérifie que l'utilisateur personnel possède le rôle admin ou un rôle autorisé."""
     allowed = set(allowed_roles)

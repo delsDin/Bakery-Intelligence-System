@@ -1,14 +1,34 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import get_optional_customer, require_roles
 from app.core.database import get_db
-from app.models import AuditLog, Order, OrderStatus, Promotion, PromotionProduct, User
-from app.schemas.operations import PromotionCreate, PromotionOut, PromotionStatsOut, PromotionUpdate
+from app.models import (
+    AuditLog,
+    BehaviorEventType,
+    Customer,
+    Order,
+    OrderStatus,
+    Product,
+    Promotion,
+    PromotionProduct,
+    User,
+    UserBehaviorEvent,
+)
+from app.schemas.operations import (
+    PromotionCreate,
+    PromotionLinkOut,
+    PromotionOut,
+    PromotionStatsOut,
+    PromotionUpdate,
+    PromotionValidateOut,
+    PromotionValidateRequest,
+)
 
 router = APIRouter(prefix="/api/promotions", tags=["Promotions"])
 
@@ -40,8 +60,12 @@ def create_promotion(
     if payload.code and db.scalar(select(Promotion).where(Promotion.code == payload.code)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce code promo existe déjà")
 
-    data = payload.model_dump(exclude={"product_ids"})
-    promo = Promotion(**data)
+    share_token = payload.share_token.strip() if payload.share_token else secrets.token_urlsafe(12)
+    if db.scalar(select(Promotion).where(Promotion.share_token == share_token)) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce lien de promotion existe déjà")
+
+    data = payload.model_dump(exclude={"product_ids", "share_token"})
+    promo = Promotion(**data, share_token=share_token)
     for pid in payload.product_ids:
         promo.products.append(PromotionProduct(product_id=pid))
     db.add(promo)
@@ -135,4 +159,143 @@ def get_promotion_stats(
         total_sales=float(total_sales),
         total_discount_given=float(total_discount),
         estimated_gross_margin=float(estimated_margin),
+    )
+
+
+def _ensure_aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _resolve_active_promotion(
+    db: Session,
+    *,
+    promotion_code: str | None = None,
+    promotion_link_token: str | None = None,
+) -> Promotion:
+    """Résout une promotion active par code coupon ou par jeton de lien partageable."""
+    if promotion_code:
+        promo = db.scalar(select(Promotion).where(Promotion.code == promotion_code.strip()))
+    elif promotion_link_token:
+        token = promotion_link_token.strip()
+        promo = db.scalar(
+            select(Promotion).where(or_(Promotion.share_token == token, Promotion.code == token))
+        )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Un code promotionnel ou un lien de promotion est requis",
+        )
+
+    now = datetime.now(timezone.utc)
+    if promo is None or not promo.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Promotion introuvable ou inactive")
+    if now < _ensure_aware(promo.start_date) or now > _ensure_aware(promo.end_date):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cette promotion est expirée ou non encore active",
+        )
+    if promo.max_uses is not None and promo.current_uses >= promo.max_uses:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Limite d'utilisation de la promotion atteinte",
+        )
+    return promo
+
+
+@router.get("/link/{token_or_code}", response_model=PromotionLinkOut)
+def resolve_promotion_link(
+    token_or_code: str,
+    session_id: str | None = Query(default=None, max_length=100),
+    db: Session = Depends(get_db),
+    customer: Customer | None = Depends(get_optional_customer),
+):
+    """Résout un lien de promotion public et journalise optionnellement la visite."""
+    promo = _resolve_active_promotion(db, promotion_link_token=token_or_code)
+    if session_id and session_id.strip():
+        db.add(
+            UserBehaviorEvent(
+                session_id=session_id.strip(),
+                customer_id=customer.id if customer else None,
+                event_type=BehaviorEventType.PROMO_LINK_VISIT,
+                promotion_id=promo.id,
+                page_path=f"/promo/{promo.share_token or promo.code}",
+            )
+        )
+        db.commit()
+
+    return PromotionLinkOut(
+        id=promo.id,
+        name=promo.name,
+        code=promo.code,
+        share_token=promo.share_token,
+        description=promo.description,
+        discount_type=promo.discount_type,
+        discount_value=promo.discount_value,
+        min_order_amount=promo.min_order_amount,
+        start_date=promo.start_date,
+        end_date=promo.end_date,
+        eligible_product_ids=[pp.product_id for pp in promo.products],
+        share_path=f"/promo/{promo.share_token or promo.code}",
+    )
+
+
+@router.post("/validate", response_model=PromotionValidateOut)
+def validate_promotion_for_cart(
+    payload: PromotionValidateRequest,
+    db: Session = Depends(get_db),
+):
+    """Valide un code promo ou un lien de promotion sur un panier et estime la remise."""
+    promo = _resolve_active_promotion(
+        db,
+        promotion_code=payload.promotion_code,
+        promotion_link_token=payload.promotion_link_token,
+    )
+
+    subtotal = Decimal("0.00")
+    line_totals_by_product: dict[int, Decimal] = {}
+    for item in payload.items:
+        product = db.get(Product, item.product_id)
+        if product is None or not product.is_active or not product.is_available:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Produit {item.product_id} indisponible ou introuvable",
+            )
+        line_total = (product.base_price * Decimal(item.quantity)).quantize(Decimal("0.01"))
+        subtotal += line_total
+        line_totals_by_product[product.id] = line_totals_by_product.get(product.id, Decimal("0.00")) + line_total
+
+    if subtotal < promo.min_order_amount:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Montant minimum requis : {promo.min_order_amount}",
+        )
+
+    if promo.products:
+        eligible_ids = {pp.product_id for pp in promo.products}
+        eligible_subtotal = sum(
+            (amt for pid, amt in line_totals_by_product.items() if pid in eligible_ids),
+            Decimal("0.00"),
+        )
+        if eligible_subtotal <= Decimal("0.00"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cette promotion ne s'applique à aucun produit du panier",
+            )
+    else:
+        eligible_subtotal = subtotal
+
+    if promo.discount_type.value == "percentage":
+        discount = (eligible_subtotal * promo.discount_value / Decimal("100")).quantize(Decimal("0.01"))
+    else:
+        discount = min(eligible_subtotal, promo.discount_value).quantize(Decimal("0.01"))
+
+    return PromotionValidateOut(
+        valid=True,
+        promotion_id=promo.id,
+        promotion_name=promo.name,
+        promotion_code=promo.code,
+        share_token=promo.share_token,
+        subtotal_amount=subtotal,
+        discount_amount=discount,
+        total_after_discount=max(Decimal("0.00"), subtotal - discount).quantize(Decimal("0.01")),
     )

@@ -54,4 +54,6 @@ assistant_rate_limiter = SlidingWindowRateLimiter(
     max_requests=settings.ASSISTANT_RATE_LIMIT_MAX_REQUESTS,
     window_seconds=settings.ASSISTANT_RATE_LIMIT_WINDOW_SECONDS,
 )
+tracking_rate_limiter = SlidingWindowRateLimiter(max_requests=120, window_seconds=60)
+guest_order_rate_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=300)
 

@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models.delivery import DeliveryStatus
 from app.models.order import OrderChannel, OrderStatus, ReceptionMode
@@ -33,7 +33,27 @@ class OrderCreate(BaseModel):
     requested_slot: str | None = None
     special_instructions: str | None = None
     promotion_code: str | None = None
+    promotion_link_token: str | None = None
+    session_id: str | None = Field(default=None, max_length=100)
     use_wallet_credit: bool = False
+    items: list[OrderItemCreate] = Field(min_length=1)
+    delivery: DeliveryInput | None = None
+
+
+class GuestOrderCreate(BaseModel):
+    """Données de création d'une commande invité sans création de compte préalable."""
+
+    guest_first_name: str = Field(min_length=2, max_length=100)
+    guest_last_name: str = Field(min_length=2, max_length=100)
+    guest_phone: str = Field(min_length=6, max_length=30)
+    guest_email: EmailStr | None = None
+    reception_mode: ReceptionMode = ReceptionMode.PICKUP
+    requested_datetime: datetime | None = None
+    requested_slot: str | None = None
+    special_instructions: str | None = None
+    promotion_code: str | None = None
+    promotion_link_token: str | None = None
+    session_id: str | None = Field(default=None, max_length=100)
     items: list[OrderItemCreate] = Field(min_length=1)
     delivery: DeliveryInput | None = None
 
@@ -156,5 +176,12 @@ class OrderOut(BaseModel):
     items: list[OrderItemOut] = []
     payments: list[PaymentOut] = []
     delivery: DeliveryOut | None = None
+    is_guest_order: bool = False
     created_at: datetime
+
+
+class GuestOrderOut(OrderOut):
+    """Représentation d'une commande invité incluant le jeton de suivi sécurisé."""
+
+    guest_access_token: str | None = None
 

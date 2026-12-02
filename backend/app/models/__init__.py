@@ -8,6 +8,7 @@ from app.models.analytics import CustomerSegment, SalesForecast
 from app.models.assistant import AssistantPendingAction, AssistantSession, PendingActionStatus
 from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.behavior import BehaviorEventType, UserBehaviorEvent
 from app.models.catalog import Category, Product, ProductOption
 from app.models.customer import Customer, CustomerAddress
 from app.models.delivery import Courier, Delivery, DeliveryStatus, DeliveryZone
@@ -81,4 +82,6 @@ __all__ = [
     "AssistantSession",
     "AssistantPendingAction",
     "PendingActionStatus",
+    "BehaviorEventType",
+    "UserBehaviorEvent",
 ]

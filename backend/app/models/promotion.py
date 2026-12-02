@@ -35,6 +35,7 @@ class Promotion(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     code: Mapped[str | None] = mapped_column(String(50), unique=True, nullable=True, index=True)
+    share_token: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     discount_type: Mapped[DiscountType] = mapped_column(

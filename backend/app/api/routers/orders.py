@@ -1,14 +1,58 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import hmac
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, require_roles
 from app.core.database import get_db
+from app.core.rate_limit import guest_order_rate_limiter
 from app.models import Customer, Order, OrderChannel, OrderStatus, User
-from app.schemas.order import OrderCreate, OrderOut, OrderStatusUpdate
+from app.schemas.order import GuestOrderCreate, GuestOrderOut, OrderCreate, OrderOut, OrderStatusUpdate
 from app.services import order_service
 
 router = APIRouter(prefix="/api/orders", tags=["Commandes"])
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.post("/guest", response_model=GuestOrderOut, status_code=status.HTTP_201_CREATED)
+def create_guest_order(
+    payload: GuestOrderCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Permet à un visiteur de commander sans compte avec coupon ou lien de promotion."""
+    key = f"guest_order:{_client_ip(request)}"
+    guest_order_rate_limiter.check(key, detail="Trop de commandes invité soumises. Veuillez patienter.")
+    guest_order_rate_limiter.record_failure(key)
+    return order_service.create_guest_order(db=db, payload=payload)
+
+
+@router.get("/guest/{reference}", response_model=GuestOrderOut)
+def get_guest_order_by_reference(
+    reference: str,
+    request: Request,
+    token: str = Query(..., min_length=10, description="Jeton de suivi remis lors de la commande invité"),
+    db: Session = Depends(get_db),
+):
+    """Consulte le suivi d'une commande invité grâce à sa référence et son jeton sécurisé."""
+    key = f"guest_lookup:{_client_ip(request)}"
+    guest_order_rate_limiter.check(key, detail="Trop de tentatives de consultation. Veuillez patienter.")
+    order = db.scalar(select(Order).where(Order.reference == reference.strip()))
+    if (
+        order is None
+        or not order.guest_access_token
+        or not hmac.compare_digest(token.strip(), order.guest_access_token)
+    ):
+        guest_order_rate_limiter.record_failure(key)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande invité introuvable ou jeton invalide")
+    return order
 
 
 @router.post("/customer", response_model=OrderOut, status_code=status.HTTP_201_CREATED)

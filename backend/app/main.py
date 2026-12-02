@@ -36,6 +36,7 @@ from app.api.routers import (
     recipes,
     referrals,
     settings as shop_settings_router,
+    tracking,
     users,
     whatsapp,
 )
@@ -175,4 +176,5 @@ app.include_router(procurement.router)
 app.include_router(engagement.router)
 app.include_router(referrals.router)
 app.include_router(shop_settings_router.router)
+app.include_router(tracking.router)
 app.include_router(whatsapp.router)
