@@ -21,7 +21,11 @@ def recalculate_order_balance(order: Order) -> None:
         Decimal("0.00"),
     )
     order.paid_amount = paid.quantize(Decimal("0.01"))
-    order.balance_due = max(Decimal("0.00"), order.total_amount - order.paid_amount).quantize(Decimal("0.01"))
+    wallet_used = order.wallet_credit_used or Decimal("0.00")
+    order.balance_due = max(
+        Decimal("0.00"),
+        order.total_amount - wallet_used - order.paid_amount,
+    ).quantize(Decimal("0.01"))
 
 
 def record_payment(db: Session, payload: PaymentCreate, staff_user_id: int) -> Payment:

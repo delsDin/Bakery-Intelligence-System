@@ -34,6 +34,7 @@ from app.api.routers import (
     procurement,
     promotions,
     recipes,
+    referrals,
     settings as shop_settings_router,
     users,
 )
@@ -168,4 +169,5 @@ app.include_router(audit.router)
 app.include_router(media.router)
 app.include_router(procurement.router)
 app.include_router(engagement.router)
+app.include_router(referrals.router)
 app.include_router(shop_settings_router.router)

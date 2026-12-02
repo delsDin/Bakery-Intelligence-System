@@ -34,6 +34,7 @@ from app.models import (
     StockMovementType,
 )
 from app.schemas.order import OrderCreate
+from app.services import referral_service
 
 # Machine à états stricte du cycle de vie d'une commande (section 3.3)
 ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
@@ -260,13 +261,26 @@ def create_order(
 
     db.add(order)
     db.flush()
+
+    # Déduction optionnelle du crédit portefeuille interne (non retirable)
+    if payload.use_wallet_credit:
+        wallet_used = referral_service.debit_wallet_for_order(
+            db=db,
+            customer_id=customer_id,
+            max_applicable_amount=order.total_amount,
+            order=order,
+        )
+        if wallet_used > Decimal("0.00"):
+            order.wallet_credit_used = wallet_used
+            order.balance_due = max(Decimal("0.00"), order.total_amount - wallet_used).quantize(Decimal("0.01"))
+
     db.add(
         AuditLog(
             user_id=created_by_user_id,
             action="create_order",
             entity_type="order",
             entity_id=str(order.id),
-            details=f"channel={order.channel.value}, total={order.total_amount}",
+            details=f"channel={order.channel.value}, total={order.total_amount}, wallet={order.wallet_credit_used}",
         )
     )
     db.commit()
@@ -343,6 +357,9 @@ def transition_order_status(
 
     old_status = order.status
     order.status = new_status
+    if new_status == OrderStatus.COMPLETED:
+        referral_service.process_referral_reward_on_order_completed(db, order)
+
     db.add(
         AuditLog(
             user_id=staff_user_id,

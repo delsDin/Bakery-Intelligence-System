@@ -33,6 +33,7 @@ class OrderCreate(BaseModel):
     requested_slot: str | None = None
     special_instructions: str | None = None
     promotion_code: str | None = None
+    use_wallet_credit: bool = False
     items: list[OrderItemCreate] = Field(min_length=1)
     delivery: DeliveryInput | None = None
 
@@ -118,6 +119,7 @@ class OrderOut(BaseModel):
     subtotal_amount: Decimal
     discount_amount: Decimal
     delivery_fee: Decimal
+    wallet_credit_used: Decimal = Decimal("0.00")
     total_amount: Decimal
     paid_amount: Decimal
     balance_due: Decimal

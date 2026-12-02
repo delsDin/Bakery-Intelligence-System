@@ -25,6 +25,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models import AuditLog, Customer, User
+from app.services import referral_service
 from app.schemas.auth import (
     ChangePasswordRequest,
     CustomerLoginRequest,
@@ -175,6 +176,10 @@ def customer_register(payload: CustomerRegisterRequest, request: Request, db: Se
             password_hash=hash_password(payload.password),
         )
         db.add(customer)
+    db.flush()
+    referral_service.ensure_customer_referral_code(db, customer)
+    if payload.referral_code:
+        referral_service.attach_referral(db, referred=customer, referral_code=payload.referral_code)
     db.commit()
     db.refresh(customer)
     return _issue_customer_tokens(customer)

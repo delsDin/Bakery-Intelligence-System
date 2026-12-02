@@ -5,6 +5,7 @@ jetons JWT, aux mots de passe, aux comptes personnel et aux fiches clients.
 """
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -70,6 +71,7 @@ class CustomerRegisterRequest(BaseModel):
     phone: str = Field(min_length=6, max_length=30)
     email: EmailStr | None = None
     password: str = Field(min_length=8)
+    referral_code: str | None = Field(default=None, max_length=24)
 
     @field_validator("phone")
     @classmethod
@@ -199,6 +201,8 @@ class CustomerOut(BaseModel):
     email: EmailStr | None
     preferences: str | None
     notes: str | None
+    referral_code: str | None = None
+    wallet_balance: Decimal = Decimal("0.00")
     is_active: bool
     addresses: list[CustomerAddressOut] = []
     created_at: datetime

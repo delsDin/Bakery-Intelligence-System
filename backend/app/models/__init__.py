@@ -19,6 +19,13 @@ from app.models.payment import Payment, PaymentMethod, PaymentStatus
 from app.models.procurement import Purchase, PurchaseItem, Supplier
 from app.models.promotion import DiscountType, Promotion, PromotionProduct
 from app.models.recipe import Ingredient, Recipe, RecipeItem
+from app.models.referral import (
+    Referral,
+    ReferralRewardType,
+    ReferralStatus,
+    WalletTransaction,
+    WalletTransactionType,
+)
 from app.models.settings import ShopSettings
 from app.models.user import Role, User, user_roles
 
@@ -65,4 +72,9 @@ __all__ = [
     "ShopSettings",
     "CustomerSegment",
     "SalesForecast",
+    "Referral",
+    "ReferralRewardType",
+    "ReferralStatus",
+    "WalletTransaction",
+    "WalletTransactionType",
 ]

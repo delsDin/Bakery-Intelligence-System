@@ -5,6 +5,9 @@ délais minimum, moyens de paiement) et à l'administrateur de les modifier sans
 redéploiement.
 """
 
+from decimal import Decimal
+from typing import Literal
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.orm import Session
@@ -32,6 +35,11 @@ class ShopSettingsOut(BaseModel):
     accept_mobile_money: bool
     loyalty_orders_threshold: int
     loyalty_reward_description: str
+    referral_enabled: bool
+    referral_reward_type: str
+    referral_reward_value: Decimal
+    referral_reward_label: str
+    referral_min_order_amount: Decimal
     about_text: str | None
 
 
@@ -49,6 +57,11 @@ class ShopSettingsUpdate(BaseModel):
     accept_mobile_money: bool | None = None
     loyalty_orders_threshold: int | None = Field(default=None, ge=1)
     loyalty_reward_description: str | None = None
+    referral_enabled: bool | None = None
+    referral_reward_type: Literal["wallet_credit", "discount", "gift"] | None = None
+    referral_reward_value: Decimal | None = Field(default=None, ge=0)
+    referral_reward_label: str | None = None
+    referral_min_order_amount: Decimal | None = Field(default=None, ge=0)
     about_text: str | None = None
 
 

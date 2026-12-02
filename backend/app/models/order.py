@@ -62,6 +62,7 @@ class Order(Base, TimestampMixin):
         CheckConstraint("discount_amount >= 0", name="ck_orders_discount_non_negative"),
         CheckConstraint("delivery_fee >= 0", name="ck_orders_delivery_fee_non_negative"),
         CheckConstraint("total_amount >= 0", name="ck_orders_total_non_negative"),
+        CheckConstraint("wallet_credit_used >= 0", name="ck_orders_wallet_credit_non_negative"),
         CheckConstraint("paid_amount >= 0", name="ck_orders_paid_non_negative"),
         CheckConstraint("balance_due >= 0", name="ck_orders_balance_non_negative"),
         Index("ix_orders_status_created_at", "status", "created_at"),
@@ -98,6 +99,9 @@ class Order(Base, TimestampMixin):
     subtotal_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     delivery_fee: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
+    wallet_credit_used: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     paid_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     balance_due: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
