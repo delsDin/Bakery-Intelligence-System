@@ -203,3 +203,97 @@ def test_full_operational_workflow(client):
     assert loyalty.json()["completed_orders_count"] == 1
     assert len(loyalty.json()["rewards"]) == 1
     assert loyalty.json()["rewards"][0]["description"] == "Un gâteau miniature offert"
+
+
+def test_operational_error_cases_and_permissions(client):
+    """Vérifie les cas limites, erreurs de validation et restrictions RBAC des modules opérationnels."""
+    admin_headers = _login_admin(client)
+
+    # Création d'un vendeur pour tester les permissions
+    client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={"full_name": "Vendeur Test", "email": "vendeur@bakery.com", "password": "Password123!", "role_codes": ["commercial"]},
+    )
+    seller_token = client.post(
+        "/api/auth/staff/login", json={"email": "vendeur@bakery.com", "password": "Password123!"}
+    ).json()["access_token"]
+    seller_headers = {"Authorization": f"Bearer {seller_token}"}
+
+    # Un vendeur ne peut pas modifier les paramètres de l'atelier ni créer une zone tarifaire
+    assert client.patch("/api/settings", headers=seller_headers, json={"shop_name": "Hack"}).status_code == 403
+    assert (
+        client.post("/api/deliveries/zones", headers=seller_headers, json={"name": "Zone X", "fee": "1000.00"}).status_code
+        == 403
+    )
+
+    # Doublons fournisseur, zone et livreur rejetés (409)
+    assert client.post("/api/suppliers", headers=admin_headers, json={"name": "Fournisseur Unique"}).status_code == 201
+    assert client.post("/api/suppliers", headers=admin_headers, json={"name": "Fournisseur Unique"}).status_code == 409
+
+    zone_id = client.post(
+        "/api/deliveries/zones", headers=admin_headers, json={"name": "Cadjehoun", "fee": "1500.00"}
+    ).json()["id"]
+    assert (
+        client.post("/api/deliveries/zones", headers=admin_headers, json={"name": "Cadjehoun", "fee": "1500.00"}).status_code
+        == 409
+    )
+    # Désactivation de la zone puis tentative de commande sur zone inactive (404)
+    client.patch(f"/api/deliveries/zones/{zone_id}", headers=admin_headers, json={"is_active": False})
+
+    cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Biscuits", "slug": "biscuits"}).json()["id"]
+    prod_id = client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Sable", "slug": "sable", "base_price": "3000.00"},
+    ).json()["id"]
+    ing_id = client.post(
+        "/api/recipes/ingredients",
+        headers=admin_headers,
+        json={"name": "Oeufs", "unit": "piece", "unit_cost": "100.00", "current_stock": "2.000", "min_stock_alert": "1.000"},
+    ).json()["id"]
+    client.post(
+        "/api/recipes",
+        headers=admin_headers,
+        json={"product_id": prod_id, "items": [{"ingredient_id": ing_id, "quantity": "5.000"}]},
+    )
+
+    reg = client.post(
+        "/api/auth/customer/register",
+        json={"first_name": "Luc", "last_name": "Dossou", "phone": "+22997333444", "password": "Password123!"},
+    )
+    cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Commande sur zone inactive refusée (404)
+    inactive_zone_order = client.post(
+        "/api/orders/customer",
+        headers=cust_headers,
+        json={
+            "reception_mode": "livraison",
+            "items": [{"product_id": prod_id, "quantity": 1}],
+            "delivery": {"recipient_name": "Luc", "recipient_phone": "+22997333444", "address": "Rue 1", "zone_id": zone_id},
+        },
+    )
+    assert inactive_zone_order.status_code == 404
+
+    # Déstockage automatique refusé si stock insuffisant (2 dispo < 5 requis)
+    order_id = client.post(
+        "/api/orders/customer",
+        headers=cust_headers,
+        json={"reception_mode": "retrait", "items": [{"product_id": prod_id, "quantity": 1}]},
+    ).json()["id"]
+    client.patch(f"/api/orders/{order_id}/status", headers=admin_headers, json={"status": "confirmee"})
+    insufficient = client.patch(
+        f"/api/orders/{order_id}/status",
+        headers=admin_headers,
+        json={"status": "en_preparation", "auto_deduct_stock": True},
+    )
+    assert insufficient.status_code == 400
+    assert client.get(f"/api/orders/{order_id}", headers=admin_headers).json()["status"] == "confirmee"
+
+    # Avis hors bornes (note = 6) rejeté (422) et favori inexistant rejeté (404)
+    assert (
+        client.post("/api/engagement/reviews", headers=cust_headers, json={"product_id": prod_id, "rating": 6}).status_code
+        == 422
+    )
+    assert client.delete(f"/api/engagement/favorites/{prod_id}", headers=cust_headers).status_code == 404

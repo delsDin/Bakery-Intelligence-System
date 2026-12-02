@@ -1,8 +1,16 @@
+"""Routeur REST du tableau de bord analytique et des exports CSV/Excel.
+
+Fournit les indicateurs clés d'activité filtrables par période, canal, statut,
+produit ou catégorie, ainsi que les exports téléchargeables des commandes, de
+la rentabilité par produit et des dépenses.
+"""
+
 from collections import defaultdict
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -22,8 +30,33 @@ from app.models import (
     Product,
     User,
 )
+from app.services import export_service
 
 router = APIRouter(prefix="/api/analytics", tags=["Tableau de bord et Statistiques"])
+
+
+def _build_export_response(
+    export_format: Literal["csv", "xlsx"],
+    base_filename: str,
+    sheet_title: str,
+    headers: list[str],
+    rows: list[list],
+) -> Response:
+    """Construit une réponse HTTP de téléchargement en CSV ou Excel."""
+    if export_format == "xlsx":
+        content = export_service.serialize_to_xlsx(sheet_title, headers, rows)
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = f"{base_filename}.xlsx"
+    else:
+        content = export_service.serialize_to_csv(headers, rows)
+        media_type = "text/csv; charset=utf-8"
+        filename = f"{base_filename}.csv"
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/dashboard")
@@ -188,3 +221,60 @@ def get_dashboard_kpis(
         "most_profitable_products": most_profitable_products,
         "sales_evolution": sales_evolution,
     }
+
+
+@router.get("/exports/orders")
+def export_orders(
+    export_format: Literal["csv", "xlsx"] = Query(default="csv", alias="format"),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    channel: OrderChannel | None = None,
+    status_filter: OrderStatus | None = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "commercial", "stocks_finances")),
+):
+    """Exporte les commandes filtrées au format CSV ou Excel."""
+    headers, rows = export_service.build_orders_dataset(
+        db=db,
+        date_from=date_from,
+        date_to=date_to,
+        channel=channel,
+        status_filter=status_filter,
+    )
+    return _build_export_response(export_format, "commandes", "Commandes", headers, rows)
+
+
+@router.get("/exports/profitability")
+def export_profitability(
+    export_format: Literal["csv", "xlsx"] = Query(default="csv", alias="format"),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "stocks_finances")),
+):
+    """Exporte la rentabilité estimée par produit au format CSV ou Excel."""
+    headers, rows = export_service.build_profitability_dataset(
+        db=db,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    return _build_export_response(export_format, "rentabilite_produits", "Rentabilite", headers, rows)
+
+
+@router.get("/exports/expenses")
+def export_expenses(
+    export_format: Literal["csv", "xlsx"] = Query(default="csv", alias="format"),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    category: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "stocks_finances")),
+):
+    """Exporte les dépenses opérationnelles au format CSV ou Excel."""
+    headers, rows = export_service.build_expenses_dataset(
+        db=db,
+        date_from=date_from,
+        date_to=date_to,
+        category=category,
+    )
+    return _build_export_response(export_format, "depenses", "Depenses", headers, rows)

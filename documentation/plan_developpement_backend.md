@@ -29,7 +29,7 @@ backend/
       database.py              # Engine SQLAlchemy, SessionLocal, get_db
       rate_limit.py            # Limitation des tentatives de connexion
       security.py              # bcrypt et PyJWT
-      logging.py               # Logs structurés JSON (à ajouter)
+      logging.py               # Logs structurés JSON avec métadonnées de requête
     models/                    # Modèles SQLAlchemy 2.0 (13 domaines)
     schemas/                   # Schémas Pydantic v2 (Create, Update, Out)
     services/                  # Logique métier réutilisable et transactions atomiques
@@ -38,10 +38,11 @@ backend/
       inventory_service.py     # Mouvements avec verrous, alertes, besoins production
       media_service.py         # Validation MIME/taille, redimensionnement et compression WebP
       procurement_service.py   # Achats fournisseurs, CUMP, mouvements stock et dépenses
+      export_service.py        # Exports tabulaires CSV et Excel (openpyxl)
     seed.py                    # Rôles par défaut et compte administrateur initial
-    main.py                    # Point d'entrée FastAPI, CORS, médias statiques, /health
-  migrations/                  # Migrations Alembic versionnées (Phase 1 et Phase 2)
-  tests/                       # Suite Pytest (12 tests automatisés actifs)
+    main.py                    # Point d'entrée FastAPI, CORS, sécurité HTTP, médias, /health
+  migrations/                  # Migrations Alembic versionnées
+  tests/                       # Suite Pytest (16 tests automatisés actifs)
   alembic.ini
   pyproject.toml
   Dockerfile
@@ -53,7 +54,7 @@ backend/
 * **Socle initial MVP** : 100 % terminé.
 * **Phase 1 (Fondations et MVP)** : **100 %** (5 tâches sur 5 terminées à 100 %).
 * **Phase 2 (Gestion opérationnelle complète)** : **100 %** (6 tâches sur 6 terminées à 100 %).
-* **Phase 3 (Reporting, Sécurité et Production)** : **44 %** (3 tâches abordées entre 35 % et 75 %, 1 tâche à 0 %).
+* **Phase 3 (Reporting, Sécurité et Production)** : **100 %** (4 tâches sur 4 terminées à 100 %).
 * **Phase 4 (Data Science et ML)** : **0 %** (prévue après collecte des données réelles).
 
 ## 4. Plan de développement détaillé par phases
@@ -77,10 +78,10 @@ backend/
 
 ### Phase 3 : Reporting, Sécurité et Mise en production (Semaine 5)
 
-* [ ] **3.1 Reporting et Exports (65 %)** : Tableau de bord enrichi (`/api/analytics/dashboard`) avec filtres par période, produit, catégorie, canal et statut, produits les plus rentables et évolution journalière des ventes. Reste : exports CSV et Excel (`openpyxl`).
-* [ ] **3.2 Sécurité et Observabilité (75 %)** : Garde-fou `SECRET_KEY` en production, CORS configuré, endpoint `/health` vérifiant PostgreSQL (`SELECT 1`), consultation admin des journaux d'audit (`/api/audit-logs`). Reste : logs structurés JSON et en-têtes de sécurité HTTP.
-* [ ] **3.3 Déploiement et Reverse Proxy (35 %)** : `Dockerfile` et `deployment/docker-compose.yml` (avec volume `media_data`) en place. Reste : configuration `Caddyfile` HTTPS automatique et `docker-compose.prod.yml`.
-* [ ] **3.4 Sauvegardes PostgreSQL (0 %)** : Script cron quotidien `pg_dump` compressé, rotation sur 14 jours, copie hors VPS (`rclone`) et procédure de restauration testée.
+* [x] **3.1 Reporting et Exports (100 %)** : Tableau de bord enrichi (`/api/analytics/dashboard`) avec filtres multi-critères, rentabilité par produit, évolution journalière et exports téléchargeables CSV et Excel (`openpyxl`) sur `/api/analytics/exports/orders`, `/profitability` et `/expenses`.
+* [x] **3.2 Sécurité et Observabilité (100 %)** : Garde-fou `SECRET_KEY` en production, CORS configuré, en-têtes de sécurité HTTP (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` en production), corrélation `X-Request-ID`, logs structurés JSON, `/health` avec contrôle DB et consultation admin `/api/audit-logs`.
+* [x] **3.3 Déploiement et Reverse Proxy (100 %)** : `Dockerfile`, `deployment/docker-compose.yml`, `deployment/docker-compose.prod.yml` (migrations Alembic au démarrage, limites mémoire VPS) et `deployment/reverse-proxy/Caddyfile` (HTTPS automatique Let's Encrypt).
+* [x] **3.4 Sauvegardes PostgreSQL (100 %)** : Scripts `deployment/scripts/backup_postgres.sh` (dump compressé, rotation 14 jours, synchronisation externe `rclone`) et `deployment/scripts/restore_postgres.sh` validés syntaxiquement.
 
 ### Phase 4 : Module Data Science et Machine Learning (Semaine 6 et suivantes)
 

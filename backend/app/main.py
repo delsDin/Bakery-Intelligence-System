@@ -1,13 +1,15 @@
 """Point d'entrée principal de l'application FastAPI.
 
-Ce module initialise l'instance FastAPI, configure le middleware CORS, monte le
-répertoire des médias statiques, enregistre l'ensemble des routeurs REST et
-expose le endpoint système de santé (/health).
+Initialise l'instance FastAPI, configure la journalisation JSON, les en-têtes
+de sécurité HTTP, le middleware CORS, le répertoire des médias statiques,
+l'ensemble des routeurs REST et le endpoint système de santé (/health).
 """
 
 from contextlib import asynccontextmanager
+import secrets
+import time
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
@@ -35,9 +37,12 @@ from app.api.routers import (
 )
 from app.core.config import settings
 from app.core.database import SessionLocal, engine, get_db
+from app.core.logging import configure_logging
 from app.models import Base
 from app.seed import seed_roles_and_admin
 from app.services.media_service import get_media_root
+
+logger = configure_logging("DEBUG" if settings.DEBUG else "INFO")
 
 
 @asynccontextmanager
@@ -51,10 +56,14 @@ async def lifespan(_: FastAPI):
     yield
 
 
+is_prod = settings.ENVIRONMENT.lower() == "production" and not settings.DEBUG
+
 app = FastAPI(
     title=settings.APP_NAME,
     version="0.3.0",
     description="API REST de gestion et de vente pour atelier de pâtisserie",
+    docs_url=None if is_prod else "/docs",
+    redoc_url=None if is_prod else "/redoc",
     lifespan=lifespan,
 )
 
@@ -65,6 +74,37 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def security_headers_and_access_log(request: Request, call_next):
+    """Ajoute les en-têtes de sécurité HTTP et journalise chaque requête en JSON."""
+    request_id = request.headers.get("X-Request-ID") or secrets.token_hex(8)
+    start = time.perf_counter()
+    response = await call_next(request)
+    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if settings.ENVIRONMENT.lower() == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    logger.info(
+        "http_request",
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+            "client_ip": request.client.host if request.client else "unknown",
+        },
+    )
+    return response
+
 
 # Montage du dossier statique pour servir les images WebP compressées
 app.mount(
