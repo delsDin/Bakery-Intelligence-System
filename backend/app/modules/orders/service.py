@@ -28,6 +28,7 @@ from app.models import (
     OrderChannel,
     OrderItem,
     OrderStatus,
+    PaymentStatus,
     Product,
     ProductOption,
     Promotion,
@@ -413,14 +414,82 @@ def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: i
         )
 
 
+def _handle_order_cancellation_side_effects(
+    db: Session,
+    order: Order,
+    old_status: OrderStatus,
+    staff_user_id: int,
+    restock_on_cancel: bool = False,
+) -> None:
+    """Applique les effets de bord cohérents lors d'une annulation ou d'un refus de commande."""
+    referral_service.refund_wallet_for_cancelled_order(db, order)
+
+    # Restitution du quota promotionnel afin de ne pas perdre un coupon utilisé sur une commande annulée
+    if order.promotion_id is not None:
+        promo = db.scalar(select(Promotion).where(Promotion.id == order.promotion_id).with_for_update())
+        if promo is not None and promo.current_uses > 0:
+            promo.current_uses -= 1
+
+    # Passage des paiements confirmés en remboursé et annulation des paiements en attente
+    refunded_total = Decimal("0.00")
+    for pay in order.payments:
+        if pay.status == PaymentStatus.CONFIRMED:
+            pay.status = PaymentStatus.REFUNDED
+            refunded_total += pay.amount
+        elif pay.status == PaymentStatus.PENDING:
+            pay.status = PaymentStatus.CANCELLED
+
+    if refunded_total > Decimal("0.00"):
+        db.add(
+            AuditLog(
+                user_id=staff_user_id,
+                action="refund_payments_on_order_cancel",
+                entity_type="order",
+                entity_id=str(order.id),
+                details=f"order={order.reference}, refunded={refunded_total.quantize(Decimal('0.01'))}",
+            )
+        )
+    order.paid_amount = Decimal("0.00")
+    order.balance_due = Decimal("0.00")
+
+    # Réintégration optionnelle des matières premières si la commande avait déjà été déstockée
+    if restock_on_cancel and old_status == OrderStatus.IN_PREPARATION:
+        deduction_reason = f"Production commande {order.reference}"
+        out_movements = list(
+            db.scalars(
+                select(StockMovement).where(
+                    StockMovement.movement_type == StockMovementType.OUT,
+                    StockMovement.reason == deduction_reason,
+                )
+            ).all()
+        )
+        for mv in out_movements:
+            ingredient = db.scalar(
+                select(Ingredient).where(Ingredient.id == mv.ingredient_id).with_for_update()
+            )
+            if ingredient is None:
+                continue
+            ingredient.current_stock += mv.quantity
+            db.add(
+                StockMovement(
+                    ingredient_id=ingredient.id,
+                    user_id=staff_user_id,
+                    movement_type=StockMovementType.ADJUSTMENT,
+                    quantity=mv.quantity,
+                    reason=f"Réintégration annulation {order.reference}",
+                )
+            )
+
+
 def transition_order_status(
     db: Session,
     order_id: int,
     new_status: OrderStatus,
     staff_user_id: int,
     auto_deduct_stock: bool = False,
+    restock_on_cancel: bool = False,
 ) -> Order:
-    """Fait évoluer le statut d'une commande selon la machine à états et déstocke si demandé."""
+    """Fait évoluer le statut d'une commande selon la machine à états et gère stock, promo et paiements."""
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande introuvable")
@@ -443,7 +512,13 @@ def transition_order_status(
     if new_status == OrderStatus.COMPLETED:
         referral_service.process_referral_reward_on_order_completed(db, order)
     elif new_status in (OrderStatus.CANCELLED, OrderStatus.REFUSED):
-        referral_service.refund_wallet_for_cancelled_order(db, order)
+        _handle_order_cancellation_side_effects(
+            db=db,
+            order=order,
+            old_status=old_status,
+            staff_user_id=staff_user_id,
+            restock_on_cancel=restock_on_cancel,
+        )
 
     db.add(
         AuditLog(
@@ -451,7 +526,10 @@ def transition_order_status(
             action="update_order_status",
             entity_type="order",
             entity_id=str(order.id),
-            details=f"{old_status.value} vers {new_status.value} (auto_deduct={auto_deduct_stock})",
+            details=(
+                f"{old_status.value} vers {new_status.value} "
+                f"(auto_deduct={auto_deduct_stock}, restock={restock_on_cancel})"
+            ),
         )
     )
     db.commit()

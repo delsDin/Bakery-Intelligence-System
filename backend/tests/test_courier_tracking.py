@@ -120,6 +120,10 @@ def test_courier_portal_pin_confirmation_and_realtime_websocket(client):
         == 422
     )
 
+    # Passage de la commande jusqu'au statut prête avant démarrage de la tournée
+    for st in ("confirmee", "en_preparation", "prete"):
+        assert client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": st}).status_code == 200
+
     # Démarrage de la tournée par livreur 1
     started = client.post(f"/api/deliveries/{delivery_id}/start", headers=liv1_headers)
     assert started.status_code == 200

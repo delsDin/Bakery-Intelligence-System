@@ -32,6 +32,7 @@ class PaymentStatus(str, enum.Enum):
     CONFIRMED = "confirme"
     REJECTED = "rejete"
     CANCELLED = "annule"
+    REFUNDED = "rembourse"
 
 
 class Payment(Base, TimestampMixin):

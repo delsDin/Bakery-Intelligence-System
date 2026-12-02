@@ -225,9 +225,13 @@ def test_p03_reject_unsafe_image_urls_and_accept_safe_ones(client):
         },
     )
     assert order_resp.status_code == 201
+    order_id = order_resp.json()["id"]
     delivery = order_resp.json()["delivery"]
     delivery_id = delivery["id"]
     pin = delivery["delivery_pin"]
+
+    for st in ("confirmee", "en_preparation", "prete"):
+        assert client.patch(f"/api/orders/{order_id}/status", headers=headers, json={"status": st}).status_code == 200
 
     assert client.post(f"/api/deliveries/{delivery_id}/start", headers=headers).status_code == 200
 

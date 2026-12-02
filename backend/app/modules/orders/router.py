@@ -157,4 +157,5 @@ def update_order_status(
         payload.status,
         staff.id,
         auto_deduct_stock=payload.auto_deduct_stock,
+        restock_on_cancel=payload.restock_on_cancel,
     )

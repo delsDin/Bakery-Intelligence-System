@@ -303,13 +303,20 @@ async def start_delivery(
             detail=f"Impossible de démarrer une livraison au statut '{delivery.status.value}'",
         )
 
-    delivery.status = DeliveryStatus.IN_TRANSIT
     if delivery.order is not None and delivery.order.status not in (
-        OrderStatus.DELIVERED_OR_PICKED_UP,
-        OrderStatus.COMPLETED,
-        OrderStatus.CANCELLED,
-        OrderStatus.REFUSED,
+        OrderStatus.READY,
+        OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
     ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Impossible de démarrer la livraison tant que la commande est au statut "
+                f"'{delivery.order.status.value}' (statut requis : prete)"
+            ),
+        )
+
+    delivery.status = DeliveryStatus.IN_TRANSIT
+    if delivery.order is not None:
         delivery.order.status = OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
 
     db.add(

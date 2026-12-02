@@ -73,6 +73,9 @@ def _setup_delivery_order(client, admin_headers: dict[str, str], phone_suffix: s
     ).json()
     delivery_id = order["delivery"]["id"]
     client.patch(f"/api/deliveries/{delivery_id}", headers=admin_headers, json={"courier_id": courier["id"]})
+    # Préparation de la commande jusqu'au statut prête avant le départ en livraison
+    for st in ("confirmee", "en_preparation", "prete"):
+        client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": st})
     return liv_headers, cust_token, cust_headers, order, delivery_id
 
 
@@ -218,7 +221,7 @@ def test_f07_whatsapp_dispatch_uses_background_tasks(client, monkeypatch):
     monkeypatch.setattr(
         whatsapp_service,
         "dispatch_whatsapp_http",
-        lambda phone, message: called.append((phone, message)) or True,
+        lambda phone, message, max_retries=2: (called.append((phone, message)) or True, "wamid.out01", None),
     )
 
     # Vérification directe avec BackgroundTasks
@@ -236,9 +239,12 @@ def test_f07_whatsapp_dispatch_uses_background_tasks(client, monkeypatch):
         notif = whatsapp_service.send_whatsapp_message(db=db, customer=cust, message="Bonjour", background_tasks=bg)
         assert notif.status == "en_cours"
         assert len(bg.tasks) == 1
-        # Exécution différée de la tâche
+        # Exécution différée de la tâche avec mise à jour du statut final
         bg.tasks[0].func(*bg.tasks[0].args, **bg.tasks[0].kwargs)
         assert called == [("+22997570001", "Bonjour")]
+        db.refresh(notif)
+        assert notif.status == "envoye"
+        assert notif.external_message_id == "wamid.out01"
     finally:
         db.close()
 

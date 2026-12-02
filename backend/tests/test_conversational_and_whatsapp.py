@@ -12,6 +12,7 @@ Couvre :
 import hashlib
 import hmac
 import json
+import secrets
 
 from app.core.config import settings
 
@@ -35,7 +36,14 @@ def _wa_payload(phone: str, name: str, text: str) -> dict:
                         "field": "messages",
                         "value": {
                             "contacts": [{"wa_id": phone, "profile": {"name": name}}],
-                            "messages": [{"from": phone, "id": "wamid.1", "type": "text", "text": {"body": text}}],
+                            "messages": [
+                                {
+                                    "from": phone,
+                                    "id": f"wamid.{secrets.token_hex(6)}",
+                                    "type": "text",
+                                    "text": {"body": text},
+                                }
+                            ],
                         },
                     }
                 ],

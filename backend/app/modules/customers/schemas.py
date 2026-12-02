@@ -100,4 +100,6 @@ class NotificationOut(NotificationCreate):
     model_config = ConfigDict(from_attributes=True)
     id: int
     status: str
+    external_message_id: str | None = None
+    error_detail: str | None = None
     created_at: datetime

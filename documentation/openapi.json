@@ -9922,6 +9922,28 @@
             "type": "string",
             "title": "Status"
           },
+          "external_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Message Id"
+          },
+          "error_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Detail"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -10351,6 +10373,11 @@
             "type": "boolean",
             "title": "Auto Deduct Stock",
             "default": false
+          },
+          "restock_on_cancel": {
+            "type": "boolean",
+            "title": "Restock On Cancel",
+            "default": false
           }
         },
         "type": "object",
@@ -10545,7 +10572,8 @@
           "en_attente",
           "confirme",
           "rejete",
-          "annule"
+          "annule",
+          "rembourse"
         ],
         "title": "PaymentStatus",
         "description": "Statut de validation d'un paiement."

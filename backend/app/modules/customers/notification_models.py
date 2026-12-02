@@ -29,4 +29,6 @@ class Notification(Base, TimestampMixin):
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="envoye", nullable=False)
+    external_message_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True, index=True)
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
 

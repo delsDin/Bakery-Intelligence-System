@@ -62,6 +62,7 @@ class GuestOrderCreate(BaseModel):
 class OrderStatusUpdate(BaseModel):
     status: OrderStatus
     auto_deduct_stock: bool = False
+    restock_on_cancel: bool = False
 
 
 class OrderItemOut(BaseModel):
