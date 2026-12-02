@@ -1,7 +1,15 @@
+"""Point d'entrée principal de l'application FastAPI.
+
+Ce module initialise l'instance FastAPI, configure le middleware CORS, monte le
+répertoire des médias statiques, enregistre l'ensemble des routeurs REST et
+expose le endpoint système de santé (/health).
+"""
+
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -14,6 +22,7 @@ from app.api.routers import (
     deliveries,
     expenses,
     inventory,
+    media,
     notifications,
     orders,
     payments,
@@ -25,10 +34,13 @@ from app.core.config import settings
 from app.core.database import SessionLocal, engine, get_db
 from app.models import Base
 from app.seed import seed_roles_and_admin
+from app.services.media_service import get_media_root
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """Initialise les ressources applicatives au démarrage (tables dev et dossier média)."""
+    get_media_root()
     if settings.ENVIRONMENT == "development":
         Base.metadata.create_all(bind=engine)
         with SessionLocal() as db:
@@ -51,9 +63,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Montage du dossier statique pour servir les images WebP compressées
+app.mount(
+    settings.MEDIA_URL_PREFIX,
+    StaticFiles(directory=str(get_media_root())),
+    name="media",
+)
+
 
 @app.get("/health", tags=["Système"])
 def health_check(db: Session = Depends(get_db)):
+    """Vérifie la disponibilité de l'API et de la connexion à la base de données."""
     try:
         db.execute(text("SELECT 1"))
     except Exception as exc:
@@ -78,3 +98,4 @@ app.include_router(expenses.router)
 app.include_router(analytics.router)
 app.include_router(notifications.router)
 app.include_router(audit.router)
+app.include_router(media.router)

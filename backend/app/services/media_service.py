@@ -1,0 +1,156 @@
+"""Service de gestion, validation et compression WebP des médias.
+
+Ce module gère la validation des fichiers images envoyés (type MIME, taille,
+décodage réel via Pillow), leur redimensionnement proportionnel, leur conversion
+en WebP et leur stockage sécurisé dans un sous-dossier autorisé.
+"""
+
+from io import BytesIO
+from pathlib import Path
+import re
+import secrets
+
+from fastapi import HTTPException, UploadFile, status
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from app.core.config import settings
+
+ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
+ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions"})
+SAFE_FILENAME_PATTERN = re.compile(r"^[a-f0-9]{24}\.webp$")
+
+
+def get_media_root() -> Path:
+    """Retourne le chemin racine du répertoire média et le crée si nécessaire."""
+    root = Path(settings.MEDIA_DIR).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def validate_folder(folder: str) -> str:
+    """Vérifie que le dossier cible fait partie de la liste blanche autorisée."""
+    normalized = folder.strip().lower()
+    if normalized not in ALLOWED_FOLDERS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Dossier cible invalide. Valeurs autorisées : {', '.join(sorted(ALLOWED_FOLDERS))}.",
+        )
+    return normalized
+
+
+async def process_and_save_image(file: UploadFile, folder: str) -> dict[str, str | int]:
+    """Valide, redimensionne, compresse en WebP et enregistre une image uploadée.
+
+    Args:
+        file: Fichier multipart reçu par FastAPI.
+        folder: Sous-dossier de destination (products, gallery ou promotions).
+
+    Returns:
+        Dictionnaire contenant l'URL publique et les métadonnées du fichier enregistré.
+    """
+    safe_folder = validate_folder(folder)
+
+    if file.content_type not in ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Format d'image non supporté. Formats acceptés : JPEG, PNG, WebP.",
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le fichier envoyé est vide.",
+        )
+    if len(raw_bytes) > settings.max_upload_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Image trop volumineuse. Taille maximale autorisée : {settings.MAX_UPLOAD_SIZE_MB} Mo.",
+        )
+
+    try:
+        with Image.open(BytesIO(raw_bytes)) as img:
+            # Corrige l'orientation EXIF des photos prises sur smartphone
+            image = ImageOps.exif_transpose(img)
+            # Préserve la transparence (RGBA) ou convertit en RGB standard
+            if image.mode not in ("RGB", "RGBA"):
+                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+
+            max_dim = settings.IMAGE_MAX_DIMENSION
+            image.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            width, height = image.size
+
+            output_buffer = BytesIO()
+            image.save(
+                output_buffer,
+                format="WEBP",
+                quality=settings.IMAGE_WEBP_QUALITY,
+                method=6,
+            )
+            webp_bytes = output_buffer.getvalue()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le contenu du fichier ne correspond pas à une image valide.",
+        ) from exc
+
+    target_dir = get_media_root() / safe_folder
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = f"{secrets.token_hex(12)}.webp"
+    destination = target_dir / filename
+    destination.write_bytes(webp_bytes)
+
+    prefix = settings.MEDIA_URL_PREFIX.rstrip("/")
+    return {
+        "filename": filename,
+        "folder": safe_folder,
+        "url": f"{prefix}/{safe_folder}/{filename}",
+        "content_type": "image/webp",
+        "width": width,
+        "height": height,
+        "size_bytes": len(webp_bytes),
+    }
+
+
+def list_folder_images(folder: str) -> list[dict[str, str | int]]:
+    """Liste les images WebP présentes dans un dossier média autorisé."""
+    safe_folder = validate_folder(folder)
+    target_dir = get_media_root() / safe_folder
+    if not target_dir.exists():
+        return []
+
+    prefix = settings.MEDIA_URL_PREFIX.rstrip("/")
+    files = sorted(
+        (p for p in target_dir.iterdir() if p.is_file() and SAFE_FILENAME_PATTERN.match(p.name)),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return [
+        {
+            "filename": p.name,
+            "folder": safe_folder,
+            "url": f"{prefix}/{safe_folder}/{p.name}",
+            "size_bytes": p.stat().st_size,
+        }
+        for p in files
+    ]
+
+
+def delete_image(folder: str, filename: str) -> None:
+    """Supprime de manière sécurisée une image WebP précédemment enregistrée."""
+    safe_folder = validate_folder(folder)
+    if not SAFE_FILENAME_PATTERN.match(filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nom de fichier invalide.",
+        )
+
+    target_path = (get_media_root() / safe_folder / filename).resolve()
+    if not target_path.exists() or not target_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Image introuvable.",
+        )
+    target_path.unlink()
+

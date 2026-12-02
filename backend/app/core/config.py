@@ -1,3 +1,9 @@
+"""Configuration centrale de l'application backend.
+
+Ce module charge et valide les paramètres d'environnement via Pydantic Settings
+(connexion PostgreSQL, sécurité JWT, limitation de débit, stockage média et CORS).
+"""
+
 from functools import lru_cache
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -6,6 +12,8 @@ DEFAULT_SECRET_KEY = "change-me-in-production-use-a-long-random-string"
 
 
 class Settings(BaseSettings):
+    """Paramètres globaux de l'application chargés depuis les variables d'environnement."""
+
     APP_NAME: str = "Bakery Intelligence System API"
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
@@ -19,6 +27,13 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 300
 
+    # Configuration du stockage local des médias compressés en WebP
+    MEDIA_DIR: str = "media"
+    MEDIA_URL_PREFIX: str = "/media"
+    MAX_UPLOAD_SIZE_MB: int = 5
+    IMAGE_MAX_DIMENSION: int = 1600
+    IMAGE_WEBP_QUALITY: int = 82
+
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
@@ -29,6 +44,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
+        """Vérifie qu'une clé secrète robuste est définie en environnement de production."""
         if self.ENVIRONMENT.lower() == "production":
             if self.SECRET_KEY == DEFAULT_SECRET_KEY or len(self.SECRET_KEY) < 32:
                 raise ValueError(
@@ -38,11 +54,18 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> list[str]:
+        """Retourne la liste nettoyée des origines CORS autorisées."""
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        """Convertit la taille maximale d'upload en octets."""
+        return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
 
 @lru_cache
 def get_settings() -> Settings:
+    """Retourne l'instance unique (mise en cache) des paramètres applicatifs."""
     return Settings()
 
 

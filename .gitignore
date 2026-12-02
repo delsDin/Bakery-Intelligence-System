@@ -7,3 +7,5 @@ _tmp_*
 *.log
 *.db
 .pytest_cache
+*.egg-info/
+backend/media/

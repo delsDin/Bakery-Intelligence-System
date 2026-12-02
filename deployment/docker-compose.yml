@@ -29,10 +29,13 @@ services:
       DATABASE_URL: postgresql+psycopg://bakery:bakery_password@db:5432/bakery_db
     ports:
       - "8000:8000"
+    volumes:
+      - media_data:/app/media
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
   postgres_data:
+  media_data:
 
