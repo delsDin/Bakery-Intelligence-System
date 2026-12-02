@@ -20,13 +20,15 @@ from app.modules.analytics_ml import ml_service
 
 
 def run_batch(horizon_days: int = 7) -> dict[str, object]:
-    """Exécute la mise à jour des segments RFM, prévisions et la politique de conservation."""
+    """Exécute la mise à jour des segments RFM, prévisions, évaluations réelles et rétention."""
     with SessionLocal() as db:
         segments = ml_service.compute_rfm_segments(db=db, persist=True)
+        evaluations = ml_service.evaluate_matured_forecasts(db=db, persist=True)
         forecasts = ml_service.forecast_product_sales(db=db, horizon_days=horizon_days, persist=True)
         retention = run_data_retention_policy(db=db, dry_run=False)
     return {
         "segments_updated": len(segments),
+        "forecasts_evaluated": evaluations["evaluated_count"],
         "forecasts_updated": len(forecasts),
         "horizon_days": horizon_days,
         "retention": retention["affected"],

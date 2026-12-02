@@ -35,6 +35,8 @@ from app.modules.analytics_ml import export_service, ml_service
 from app.modules.analytics_ml.schemas import (
     DashboardKpisOut,
     DataReadinessOut,
+    EvaluateForecastsOut,
+    ForecastAccuracyReportOut,
     IngredientForecastOut,
     PromotionsEvaluationOut,
     RefreshForecastsOut,
@@ -344,6 +346,7 @@ def refresh_customer_rfm_segments(
 def get_sales_forecasts(
     horizon_days: int = Query(default=7, ge=1, le=90),
     product_id: int | None = None,
+    exclude_promo_spikes: bool = Query(default=True, description="Isoler les pics promotionnels de la demande organique"),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(ANALYTICS_FORECASTS_SALES_READ)),
 ):
@@ -353,12 +356,14 @@ def get_sales_forecasts(
         horizon_days=horizon_days,
         product_id=product_id,
         persist=False,
+        exclude_promo_spikes=exclude_promo_spikes,
     )
 
 
 @router.post("/forecasts/sales/refresh", response_model=RefreshForecastsOut)
 def refresh_sales_forecasts(
     horizon_days: int = Query(default=7, ge=1, le=90),
+    exclude_promo_spikes: bool = Query(default=True),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(ANALYTICS_ML_REFRESH)),
 ):
@@ -368,8 +373,30 @@ def refresh_sales_forecasts(
         horizon_days=horizon_days,
         product_id=None,
         persist=True,
+        exclude_promo_spikes=exclude_promo_spikes,
     )
     return {"forecasts_updated": len(forecasts), "horizon_days": horizon_days}
+
+
+@router.post("/forecasts/evaluate", response_model=EvaluateForecastsOut)
+def evaluate_sales_forecasts(
+    product_id: int | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(ANALYTICS_ML_REFRESH)),
+):
+    """Évalue les prévisions échues en les comparant aux ventes réellement constatées."""
+    return ml_service.evaluate_matured_forecasts(db=db, product_id=product_id, persist=True)
+
+
+@router.get("/forecasts/accuracy", response_model=ForecastAccuracyReportOut)
+def get_sales_forecast_accuracy(
+    product_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(ANALYTICS_FORECASTS_SALES_READ)),
+):
+    """Retourne le rapport de précision prévu vs réalisé (MAE, MAPE et biais moyen)."""
+    return ml_service.get_forecast_accuracy_report(db=db, product_id=product_id, limit=limit)
 
 
 @router.get("/forecasts/history", response_model=list[SalesForecastHistoryOut])

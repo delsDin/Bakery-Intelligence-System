@@ -26,6 +26,7 @@ from app.models import (
     Product,
     Promotion,
     SalesForecast,
+    ShopSettings,
     StockMovement,
     StockMovementType,
     UserBehaviorEvent,
@@ -317,15 +318,49 @@ def _classify_forecast_reliability(
     return ("elevee", beats_naive, None)
 
 
+def _load_workshop_closures(db: Session) -> tuple[set[int], set[date]]:
+    """Charge les jours hebdomadaires et dates exceptionnelles de fermeture atelier."""
+    cfg = db.get(ShopSettings, 1)
+    if cfg is None:
+        return set(), set()
+
+    closed_weekdays: set[int] = set()
+    if cfg.closed_weekdays:
+        for token in cfg.closed_weekdays.split(","):
+            raw = token.strip()
+            if raw.isdigit() and 0 <= int(raw) <= 6:
+                closed_weekdays.add(int(raw))
+
+    closed_dates: set[date] = set()
+    if cfg.closed_dates:
+        for token in cfg.closed_dates.split(","):
+            raw = token.strip()
+            if not raw:
+                continue
+            try:
+                closed_dates.add(date.fromisoformat(raw))
+            except ValueError:
+                continue
+
+    return closed_weekdays, closed_dates
+
+
+def _is_closed_day(target_day: date, closed_weekdays: set[int], closed_dates: set[date]) -> bool:
+    """Indique si une date correspond à un jour de fermeture de l'atelier."""
+    return target_day.weekday() in closed_weekdays or target_day in closed_dates
+
+
 def forecast_product_sales(
     db: Session,
     horizon_days: int = 7,
     product_id: int | None = None,
     persist: bool = True,
+    exclude_promo_spikes: bool = True,
 ) -> list[dict[str, Any]]:
-    """Prévoit les ventes par produit avec saisonnalité hebdomadaire, backtesting et historisation."""
+    """Prévoit les ventes par produit avec saisonnalité, jours de fermeture et isolation promo."""
     now = datetime.now(timezone.utc)
     lookback_start = now - timedelta(days=90)
+    closed_weekdays, closed_dates = _load_workshop_closures(db)
 
     orders = list(
         db.scalars(
@@ -338,7 +373,8 @@ def forecast_product_sales(
     if not orders:
         return []
 
-    daily_units_by_product: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    organic_daily_by_product: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    promo_daily_by_product: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     revenue_by_product: dict[int, Decimal] = defaultdict(lambda: Decimal("0.00"))
     units_by_product: dict[int, int] = defaultdict(int)
     all_dates: list[datetime] = []
@@ -347,22 +383,34 @@ def forecast_product_sales(
         dt = _ensure_aware(order.created_at)
         all_dates.append(dt)
         day_key = dt.strftime("%Y-%m-%d")
+        is_promo_order = order.promotion_id is not None
         for item in order.items:
             if item.product_id is None:
                 continue
             if product_id is not None and item.product_id != product_id:
                 continue
-            daily_units_by_product[item.product_id][day_key] += item.quantity
+            if is_promo_order:
+                promo_daily_by_product[item.product_id][day_key] += item.quantity
+            else:
+                organic_daily_by_product[item.product_id][day_key] += item.quantity
             revenue_by_product[item.product_id] += item.line_total
             units_by_product[item.product_id] += item.quantity
 
-    if not daily_units_by_product:
+    product_ids = sorted(set(organic_daily_by_product.keys()) | set(promo_daily_by_product.keys()))
+    if not product_ids:
         return []
 
     first_day = min(all_dates).date()
     last_day = max(max(all_dates).date(), now.date())
-    observed_days = max(1, (last_day - first_day).days + 1)
+    total_calendar_days = max(1, (last_day - first_day).days + 1)
+    full_date_list = [first_day + timedelta(days=offset) for offset in range(total_calendar_days)]
+    open_date_list = [d for d in full_date_list if not _is_closed_day(d, closed_weekdays, closed_dates)]
+    closed_days_excluded = len(full_date_list) - len(open_date_list)
+    if not open_date_list:
+        open_date_list = full_date_list
+        closed_days_excluded = 0
 
+    observed_days = len(open_date_list)
     if observed_days >= 30:
         confidence = "high"
     elif observed_days >= 7:
@@ -370,24 +418,51 @@ def forecast_product_sales(
     else:
         confidence = "low"
 
-    date_list = [first_day + timedelta(days=offset) for offset in range(observed_days)]
-    day_keys = [d.strftime("%Y-%m-%d") for d in date_list]
+    day_keys = [d.strftime("%Y-%m-%d") for d in open_date_list]
     seasonality_applied = observed_days >= 14
+    target_start = now.date() + timedelta(days=1)
+    target_end = now.date() + timedelta(days=horizon_days)
     results: list[dict[str, Any]] = []
 
-    for pid, day_map in daily_units_by_product.items():
+    for pid in product_ids:
         product = db.get(Product, pid)
         if product is None or not product.is_active:
             continue
 
-        series = [float(day_map.get(dk, 0)) for dk in day_keys]
-        daily_base = _linear_trend_daily_prediction(series)
-        wd_factors = _compute_weekday_factors(date_list, series)
+        organic_map = organic_daily_by_product.get(pid, {})
+        promo_map = promo_daily_by_product.get(pid, {})
+        organic_nonzero = [float(organic_map.get(dk, 0)) for dk in day_keys if organic_map.get(dk, 0) > 0]
+        organic_avg = (sum(organic_nonzero) / len(organic_nonzero)) if organic_nonzero else 0.0
 
-        # Projection jour par jour en appliquant le profil hebdomadaire
+        series: list[float] = []
+        promo_adjusted_days = 0
+        has_organic_baseline = len(organic_nonzero) >= 3 and organic_avg > 0.0
+        for dk in day_keys:
+            org_qty = float(organic_map.get(dk, 0))
+            prm_qty = float(promo_map.get(dk, 0))
+            day_total = org_qty + prm_qty
+            if (
+                exclude_promo_spikes
+                and prm_qty > 0.0
+                and has_organic_baseline
+                and day_total > organic_avg * 1.5
+            ):
+                promo_adjusted_days += 1
+                series.append(max(org_qty, organic_avg))
+            else:
+                series.append(day_total)
+
+        daily_base = _linear_trend_daily_prediction(series)
+        wd_factors = _compute_weekday_factors(open_date_list, series)
+
+        # Projection jour par jour en excluant les jours de fermeture atelier
         future_total = 0.0
+        open_horizon_days = 0
         for step in range(1, horizon_days + 1):
             future_day = now.date() + timedelta(days=step)
+            if _is_closed_day(future_day, closed_weekdays, closed_dates):
+                continue
+            open_horizon_days += 1
             future_total += daily_base * wd_factors[future_day.weekday()]
 
         predicted_units = Decimal(str(round(future_total, 2))).quantize(Decimal("0.01"))
@@ -397,7 +472,7 @@ def forecast_product_sales(
             else product.base_price
         )
         predicted_revenue = (predicted_units * avg_unit_price).quantize(Decimal("0.01"))
-        mae, mape = _compute_backtest_metrics(date_list, series)
+        mae, mape = _compute_backtest_metrics(open_date_list, series)
         baseline_mae = _compute_naive_baseline_mae(series)
         reliability_tier, beats_naive, reliability_warning = _classify_forecast_reliability(
             observed_days=observed_days,
@@ -406,19 +481,20 @@ def forecast_product_sales(
             baseline_mae=baseline_mae,
         )
         uncertainty_band = (
-            float(mae) * horizon_days
+            float(mae) * max(1, open_horizon_days)
             if mae is not None and mae > Decimal("0")
             else max(1.0, float(predicted_units) * 0.25)
         )
         predicted_min = round(max(0.0, float(predicted_units) - uncertainty_band), 2)
         predicted_max = round(float(predicted_units) + uncertainty_band, 2)
 
-        # Historisation des prévisions (insertion systématique sans écrasement)
         if persist:
             db.add(
                 SalesForecast(
                     product_id=pid,
                     horizon_days=horizon_days,
+                    target_start_date=target_start,
+                    target_end_date=target_end,
                     predicted_units=predicted_units,
                     predicted_revenue=predicted_revenue,
                     confidence_level=confidence,
@@ -433,7 +509,10 @@ def forecast_product_sales(
                 "product_id": pid,
                 "product_name": product.name,
                 "horizon_days": horizon_days,
+                "open_horizon_days": open_horizon_days,
                 "observed_days": observed_days,
+                "closed_days_excluded": closed_days_excluded,
+                "promo_adjusted_days": promo_adjusted_days,
                 "predicted_units": float(predicted_units),
                 "predicted_units_min": predicted_min,
                 "predicted_units_max": predicted_max,
@@ -455,6 +534,208 @@ def forecast_product_sales(
     return sorted(results, key=lambda r: r["predicted_revenue"], reverse=True)
 
 
+def evaluate_matured_forecasts(
+    db: Session,
+    as_of_date: date | None = None,
+    product_id: int | None = None,
+    persist: bool = True,
+) -> dict[str, Any]:
+    """Compare les prévisions échues aux ventes réelles constatées et persiste les écarts."""
+    now = datetime.now(timezone.utc)
+    ref_date = as_of_date or now.date()
+
+    stmt = select(SalesForecast).where(SalesForecast.evaluated_at.is_(None))
+    if product_id is not None:
+        stmt = stmt.where(SalesForecast.product_id == product_id)
+    candidates = list(db.scalars(stmt.order_by(SalesForecast.computed_at.asc(), SalesForecast.id.asc())).all())
+
+    matured: list[tuple[SalesForecast, date, date]] = []
+    pending_count = 0
+    for row in candidates:
+        base_day = _ensure_aware(row.computed_at).date()
+        start_d = row.target_start_date or (base_day + timedelta(days=1))
+        end_d = row.target_end_date or (base_day + timedelta(days=row.horizon_days))
+        if end_d < ref_date:
+            matured.append((row, start_d, end_d))
+        else:
+            pending_count += 1
+
+    if not matured:
+        return {
+            "evaluated_count": 0,
+            "pending_count": pending_count,
+            "as_of_date": ref_date.isoformat(),
+            "evaluated_forecast_ids": [],
+        }
+
+    min_start = min(item[1] for item in matured)
+    max_end = max(item[2] for item in matured)
+    start_dt = datetime.combine(min_start, datetime.min.time(), tzinfo=timezone.utc)
+    end_dt = datetime.combine(max_end + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+
+    orders = list(
+        db.scalars(
+            select(Order).where(
+                Order.status.notin_(EXCLUDED_ORDER_STATUSES),
+                Order.created_at >= start_dt,
+                Order.created_at < end_dt,
+            )
+        ).all()
+    )
+
+    daily_actuals: dict[tuple[int, date], tuple[Decimal, Decimal]] = defaultdict(
+        lambda: (Decimal("0.00"), Decimal("0.00"))
+    )
+    for order in orders:
+        order_day = _ensure_aware(order.created_at).date()
+        for item in order.items:
+            if item.product_id is None:
+                continue
+            prev_u, prev_r = daily_actuals[(item.product_id, order_day)]
+            daily_actuals[(item.product_id, order_day)] = (
+                prev_u + Decimal(item.quantity),
+                prev_r + item.line_total,
+            )
+
+    evaluated_ids: list[int] = []
+    for row, start_d, end_d in matured:
+        actual_u = Decimal("0.00")
+        actual_r = Decimal("0.00")
+        cursor = start_d
+        while cursor <= end_d:
+            day_u, day_r = daily_actuals.get((row.product_id, cursor), (Decimal("0.00"), Decimal("0.00")))
+            actual_u += day_u
+            actual_r += day_r
+            cursor += timedelta(days=1)
+
+        abs_err = abs(actual_u - row.predicted_units).quantize(Decimal("0.01"))
+        pct_err = (
+            ((abs_err / actual_u) * Decimal("100")).quantize(Decimal("0.01"))
+            if actual_u > Decimal("0.00")
+            else None
+        )
+        row.target_start_date = start_d
+        row.target_end_date = end_d
+        row.actual_units = actual_u.quantize(Decimal("0.01"))
+        row.actual_revenue = actual_r.quantize(Decimal("0.01"))
+        row.actual_abs_error = abs_err
+        row.actual_pct_error = pct_err
+        row.evaluated_at = now
+        evaluated_ids.append(row.id)
+
+    if persist:
+        db.commit()
+
+    return {
+        "evaluated_count": len(evaluated_ids),
+        "pending_count": pending_count,
+        "as_of_date": ref_date.isoformat(),
+        "evaluated_forecast_ids": evaluated_ids,
+    }
+
+
+def get_forecast_accuracy_report(
+    db: Session,
+    product_id: int | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Construit le rapport prévu vs réalisé (MAE, MAPE, biais et historique évalué)."""
+    stmt = select(SalesForecast).where(SalesForecast.evaluated_at.is_not(None))
+    if product_id is not None:
+        stmt = stmt.where(SalesForecast.product_id == product_id)
+    rows = list(
+        db.scalars(
+            stmt.order_by(SalesForecast.evaluated_at.desc(), SalesForecast.id.desc()).limit(limit)
+        ).all()
+    )
+
+    if not rows:
+        return {
+            "evaluated_count": 0,
+            "overall_mae": None,
+            "overall_mape": None,
+            "mean_bias": None,
+            "bias_direction": "indetermine",
+            "by_product": [],
+            "recent_evaluations": [],
+        }
+
+    abs_errors: list[float] = []
+    pct_errors: list[float] = []
+    biases: list[float] = []
+    grouped: dict[int, list[SalesForecast]] = defaultdict(list)
+
+    for row in rows:
+        grouped[row.product_id].append(row)
+        if row.actual_abs_error is not None:
+            abs_errors.append(float(row.actual_abs_error))
+        if row.actual_pct_error is not None:
+            pct_errors.append(float(row.actual_pct_error))
+        if row.actual_units is not None:
+            biases.append(float(row.predicted_units - row.actual_units))
+
+    overall_mae = round(sum(abs_errors) / len(abs_errors), 2) if abs_errors else None
+    overall_mape = round(sum(pct_errors) / len(pct_errors), 2) if pct_errors else None
+    mean_bias = round(sum(biases) / len(biases), 2) if biases else None
+    if mean_bias is None:
+        bias_direction = "indetermine"
+    elif mean_bias > 0.25:
+        bias_direction = "sur_prevision"
+    elif mean_bias < -0.25:
+        bias_direction = "sous_prevision"
+    else:
+        bias_direction = "equilibre"
+
+    by_product: list[dict[str, Any]] = []
+    for pid, p_rows in sorted(grouped.items()):
+        product = db.get(Product, pid)
+        p_abs = [float(r.actual_abs_error) for r in p_rows if r.actual_abs_error is not None]
+        p_pct = [float(r.actual_pct_error) for r in p_rows if r.actual_pct_error is not None]
+        p_bias = [float(r.predicted_units - r.actual_units) for r in p_rows if r.actual_units is not None]
+        by_product.append(
+            {
+                "product_id": pid,
+                "product_name": product.name if product is not None else f"Produit #{pid}",
+                "evaluated_count": len(p_rows),
+                "mae": round(sum(p_abs) / len(p_abs), 2) if p_abs else None,
+                "mape": round(sum(p_pct) / len(p_pct), 2) if p_pct else None,
+                "mean_bias": round(sum(p_bias) / len(p_bias), 2) if p_bias else None,
+            }
+        )
+
+    recent_evaluations = [
+        {
+            "id": row.id,
+            "product_id": row.product_id,
+            "horizon_days": row.horizon_days,
+            "target_start_date": row.target_start_date.isoformat() if row.target_start_date is not None else None,
+            "target_end_date": row.target_end_date.isoformat() if row.target_end_date is not None else None,
+            "predicted_units": float(row.predicted_units),
+            "predicted_revenue": float(row.predicted_revenue),
+            "actual_units": float(row.actual_units) if row.actual_units is not None else None,
+            "actual_revenue": float(row.actual_revenue) if row.actual_revenue is not None else None,
+            "actual_abs_error": float(row.actual_abs_error) if row.actual_abs_error is not None else None,
+            "actual_pct_error": float(row.actual_pct_error) if row.actual_pct_error is not None else None,
+            "confidence_level": row.confidence_level,
+            "mae": float(row.mae) if row.mae is not None else None,
+            "mape": float(row.mape) if row.mape is not None else None,
+            "evaluated_at": row.evaluated_at.isoformat() if row.evaluated_at is not None else None,
+            "computed_at": row.computed_at.isoformat(),
+        }
+        for row in rows
+    ]
+
+    return {
+        "evaluated_count": len(rows),
+        "overall_mae": overall_mae,
+        "overall_mape": overall_mape,
+        "mean_bias": mean_bias,
+        "bias_direction": bias_direction,
+        "by_product": by_product,
+        "recent_evaluations": recent_evaluations,
+    }
+
+
 def list_forecast_history(
     db: Session,
     product_id: int | None = None,
@@ -470,11 +751,18 @@ def list_forecast_history(
             "id": row.id,
             "product_id": row.product_id,
             "horizon_days": row.horizon_days,
+            "target_start_date": row.target_start_date.isoformat() if row.target_start_date is not None else None,
+            "target_end_date": row.target_end_date.isoformat() if row.target_end_date is not None else None,
             "predicted_units": float(row.predicted_units),
             "predicted_revenue": float(row.predicted_revenue),
+            "actual_units": float(row.actual_units) if row.actual_units is not None else None,
+            "actual_revenue": float(row.actual_revenue) if row.actual_revenue is not None else None,
+            "actual_abs_error": float(row.actual_abs_error) if row.actual_abs_error is not None else None,
+            "actual_pct_error": float(row.actual_pct_error) if row.actual_pct_error is not None else None,
             "confidence_level": row.confidence_level,
             "mae": float(row.mae) if row.mae is not None else None,
             "mape": float(row.mape) if row.mape is not None else None,
+            "evaluated_at": row.evaluated_at.isoformat() if row.evaluated_at is not None else None,
             "computed_at": row.computed_at.isoformat(),
         }
         for row in rows

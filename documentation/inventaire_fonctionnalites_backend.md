@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend (regroupé par module)
 
 **Application :** Bakery Intelligence System API (moteur modulaire FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 150 opérations REST réparties sur 127 chemins, 1 endpoint WebSocket temps réel, 40 tables relationnelles, 13 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 76 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 152 opérations REST réparties sur 129 chemins, 1 endpoint WebSocket temps réel, 40 tables relationnelles, 14 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 79 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## Partie 1. Modules socles obligatoires (`required=True`)
 
@@ -219,9 +219,11 @@
   * `GET /api/analytics/exports/expenses` : export CSV ou Excel des dépenses filtrées.
   * `GET /api/analytics/segments` : segmentation RFM en lecture seule (`Champions`, `Fideles`, `A potentiel`, `A risque`, `Inactifs`) avec détection de migration (`churn_alert`) et filtres `?segment=` et `?churn_only=true`.
   * `POST /api/analytics/segments/refresh` : recalcul et persistance des segments RFM (`admin`).
-  * `GET /api/analytics/forecasts/sales` : prévision en lecture seule des ventes (1 à 90 jours) avec moyenne pondérée, tendance amortie, saisonnalité hebdomadaire et métriques `MAE`/`MAPE`.
-  * `POST /api/analytics/forecasts/sales/refresh` : recalcul et historisation des prévisions dans `sales_forecasts` (`admin`).
-  * `GET /api/analytics/forecasts/history` : consultation de l'historique des prévisions persistées et de leurs erreurs `MAE`/`MAPE`.
+  * `GET /api/analytics/forecasts/sales` : prévision en lecture seule des ventes (1 à 90 jours) avec moyenne pondérée, tendance amortie, saisonnalité hebdomadaire, exclusion des jours de fermeture atelier, isolation des pics promotionnels (`exclude_promo_spikes`) et métriques `MAE`/`MAPE`.
+  * `POST /api/analytics/forecasts/sales/refresh` : recalcul et historisation des prévisions avec dates cibles dans `sales_forecasts` (`admin`).
+  * `POST /api/analytics/forecasts/evaluate` : évaluation a posteriori prévu vs réalisé des prévisions échues par rapport aux ventes réelles constatées.
+  * `GET /api/analytics/forecasts/accuracy` : rapport de précision réalisée (MAE, MAPE, biais moyen, direction du biais et détail par produit).
+  * `GET /api/analytics/forecasts/history` : consultation de l'historique des prévisions persistées, de leurs valeurs réelles évaluées et de leurs erreurs `MAE`/`MAPE`.
   * `GET /api/analytics/forecasts/ingredients` : prévision des besoins en matières premières intégrant le taux de perte historique (`WASTE`) et une marge de sécurité paramétrable.
   * `GET /api/analytics/promotions` : évaluation comparative des campagnes promotionnelles (CA, remises, marge nette, panier moyen et uplift).
   * `GET /api/analytics/data-readiness` : contrôle de maturité des données collectées avant d'entraîner des modèles ML avancés.

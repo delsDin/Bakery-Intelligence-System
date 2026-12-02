@@ -88,8 +88,8 @@
 ### Point 4 : Notifications (fournisseurs d'envoi et configuration opérationnelle)
 * **Statut : Résolu et testé**. Un dispatcher réel multi-canaux (`notification_service.py`) gère `in_app`, `email` (SMTP TLS/SSL et API HTTP JSON), `sms` (passerelle HTTP JSON) et `whatsapp` (Meta Cloud API) en tâche de fond avec suivi `external_message_id` / `error_detail`, endpoints `GET /api/notifications`, `GET /api/notifications/channels-status` et `POST /api/notifications/{id}/retry`, et branchement automatique sur création commande (avec PIN), statuts commande, livraisons et réinitialisation mot de passe. Validé par `tests/test_notification_dispatcher.py`.
 
-### Point 5 : Prévisions (mesure de fiabilité avant recommandation opérationnelle)
-* **Statut : Fiabilité qualifiée en P1, reste le suivi prévu vs réalisé**. Les sorties de prévision exposent désormais le palier de fiabilité, les avertissements, les bornes d'incertitude et la comparaison à la baseline naïve. Il restera à ajouter le contrôle a posteriori (prévu vs vendu réel sur `sales_forecasts`) et l'exclusion des jours de fermeture atelier.
+### Point 5 : Prévisions (mesure de fiabilité, calendrier et suivi prévu vs réalisé)
+* **Statut : Résolu et testé**. Les prévisions exposent le palier de fiabilité, les bornes d'incertitude, la baseline naïve, l'exclusion des jours de fermeture (`closed_weekdays`, `closed_dates` dans `ShopSettings`) et l'isolation des pics promotionnels (`exclude_promo_spikes`). Le suivi a posteriori prévu vs réalisé (`POST /api/analytics/forecasts/evaluate`, `GET /api/analytics/forecasts/accuracy`, migration `a1f8e3b92c64`, fiche `documentation/modules/forecast_evaluation_and_calendar.md`) et son intégration dans `analytics/run_analytics.py` mesurent automatiquement la MAE, la MAPE et le biais réel. Validé par `tests/test_forecast_evaluation_and_calendar.py`.
 
 ## 8. Synthèse des actions recommandées restantes
 
@@ -102,4 +102,4 @@
 4. [x] Dispatcher réel de notifications multi-canaux (Email SMTP/API, SMS, WhatsApp) branché sur les événements métier clés (Point 4, fiche `documentation/modules/notifications_dispatcher.md`).
 5. [x] Adaptateur de paiement Mobile Money opérateur/agrégateur avec webhook signé et idempotence (Point 2, fiche `documentation/modules/mobile_money_provider.md`).
 6. [x] Planning de fabrication atelier : fournées, affectation tâches, suivi d'avancement et capacité journalière (Point 1, fiche `documentation/modules/production_planning.md`).
-7. Mesure prévue vs réalisée sur `sales_forecasts` et prise en compte des jours de fermeture / promotions dans les prévisions (`DS-R1`, `DS-R2`).
+7. [x] Mesure prévue vs réalisée sur `sales_forecasts` et prise en compte des jours de fermeture / promotions dans les prévisions (`DS-R1`, `DS-R2`, fiche `documentation/modules/forecast_evaluation_and_calendar.md`).

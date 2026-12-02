@@ -30,6 +30,8 @@ class ShopSettings(Base, TimestampMixin):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     opening_hours: Mapped[str | None] = mapped_column(String(255), default="Lun-Sam : 08h00 - 19h00", nullable=True)
+    closed_weekdays: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    closed_dates: Mapped[str | None] = mapped_column(Text, nullable=True)
     min_order_hours: Mapped[int] = mapped_column(Integer, default=24, nullable=False)
     available_slots: Mapped[str | None] = mapped_column(
         String(255), default="09h-12h,12h-15h,15h-18h", nullable=True

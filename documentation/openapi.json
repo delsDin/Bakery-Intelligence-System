@@ -7678,6 +7678,18 @@
               ],
               "title": "Product Id"
             }
+          },
+          {
+            "name": "exclude_promo_spikes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Isoler les pics promotionnels de la demande organique",
+              "default": true,
+              "title": "Exclude Promo Spikes"
+            },
+            "description": "Isoler les pics promotionnels de la demande organique"
           }
         ],
         "responses": {
@@ -7733,6 +7745,16 @@
               "default": 7,
               "title": "Horizon Days"
             }
+          },
+          {
+            "name": "exclude_promo_spikes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Exclude Promo Spikes"
+            }
           }
         ],
         "responses": {
@@ -7742,6 +7764,128 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RefreshForecastsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/forecasts/evaluate": {
+      "post": {
+        "tags": [
+          "Tableau de Bord et Analytique"
+        ],
+        "summary": "Evaluate Sales Forecasts",
+        "description": "Évalue les prévisions échues en les comparant aux ventes réellement constatées.",
+        "operationId": "evaluate_sales_forecasts_api_analytics_forecasts_evaluate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Product Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluateForecastsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/forecasts/accuracy": {
+      "get": {
+        "tags": [
+          "Tableau de Bord et Analytique"
+        ],
+        "summary": "Get Sales Forecast Accuracy",
+        "description": "Retourne le rapport de précision prévu vs réalisé (MAE, MAPE et biais moyen).",
+        "operationId": "get_sales_forecast_accuracy_api_analytics_forecasts_accuracy_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastAccuracyReportOut"
                 }
               }
             }
@@ -10768,6 +10912,38 @@
         "title": "DiscountType",
         "description": "Type de réduction applicable sur une promotion."
       },
+      "EvaluateForecastsOut": {
+        "properties": {
+          "evaluated_count": {
+            "type": "integer",
+            "title": "Evaluated Count"
+          },
+          "pending_count": {
+            "type": "integer",
+            "title": "Pending Count"
+          },
+          "as_of_date": {
+            "type": "string",
+            "title": "As Of Date"
+          },
+          "evaluated_forecast_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Evaluated Forecast Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "evaluated_count",
+          "pending_count",
+          "as_of_date",
+          "evaluated_forecast_ids"
+        ],
+        "title": "EvaluateForecastsOut",
+        "description": "Résultat d'une passe d'évaluation prévu vs réalisé des prévisions échues."
+      },
       "ExpenseCreate": {
         "properties": {
           "category": {
@@ -10880,6 +11056,74 @@
         ],
         "title": "FavoriteActionOut",
         "description": "Confirmation d'ajout aux favoris."
+      },
+      "ForecastAccuracyReportOut": {
+        "properties": {
+          "evaluated_count": {
+            "type": "integer",
+            "title": "Evaluated Count"
+          },
+          "overall_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall Mae"
+          },
+          "overall_mape": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall Mape"
+          },
+          "mean_bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Bias"
+          },
+          "bias_direction": {
+            "type": "string",
+            "title": "Bias Direction"
+          },
+          "by_product": {
+            "items": {
+              "$ref": "#/components/schemas/ProductForecastAccuracyOut"
+            },
+            "type": "array",
+            "title": "By Product"
+          },
+          "recent_evaluations": {
+            "items": {
+              "$ref": "#/components/schemas/SalesForecastHistoryOut"
+            },
+            "type": "array",
+            "title": "Recent Evaluations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "evaluated_count",
+          "bias_direction",
+          "by_product",
+          "recent_evaluations"
+        ],
+        "title": "ForecastAccuracyReportOut",
+        "description": "Rapport global prévu vs réalisé sur les prévisions échues."
       },
       "GalleryItemOut": {
         "properties": {
@@ -13107,6 +13351,63 @@
           "base_price"
         ],
         "title": "ProductCreate"
+      },
+      "ProductForecastAccuracyOut": {
+        "properties": {
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "evaluated_count": {
+            "type": "integer",
+            "title": "Evaluated Count"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mape": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mape"
+          },
+          "mean_bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Bias"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_id",
+          "product_name",
+          "evaluated_count"
+        ],
+        "title": "ProductForecastAccuracyOut",
+        "description": "Précision réalisée agrégée pour un produit."
       },
       "ProductOptionCreate": {
         "properties": {
@@ -15954,6 +16255,28 @@
             "type": "integer",
             "title": "Horizon Days"
           },
+          "target_start_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Start Date"
+          },
+          "target_end_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target End Date"
+          },
           "predicted_units": {
             "type": "number",
             "title": "Predicted Units"
@@ -15961,6 +16284,50 @@
           "predicted_revenue": {
             "type": "number",
             "title": "Predicted Revenue"
+          },
+          "actual_units": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Units"
+          },
+          "actual_revenue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Revenue"
+          },
+          "actual_abs_error": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Abs Error"
+          },
+          "actual_pct_error": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Pct Error"
           },
           "confidence_level": {
             "type": "string",
@@ -15988,6 +16355,17 @@
             ],
             "title": "Mape"
           },
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated At"
+          },
           "computed_at": {
             "type": "string",
             "title": "Computed At"
@@ -16004,7 +16382,7 @@
           "computed_at"
         ],
         "title": "SalesForecastHistoryOut",
-        "description": "Enregistrement historique d'une prévision persistée."
+        "description": "Enregistrement historique d'une prévision persistée et son évaluation réelle."
       },
       "SalesForecastOut": {
         "properties": {
@@ -16020,9 +16398,24 @@
             "type": "integer",
             "title": "Horizon Days"
           },
+          "open_horizon_days": {
+            "type": "integer",
+            "title": "Open Horizon Days",
+            "default": 0
+          },
           "observed_days": {
             "type": "integer",
             "title": "Observed Days"
+          },
+          "closed_days_excluded": {
+            "type": "integer",
+            "title": "Closed Days Excluded",
+            "default": 0
+          },
+          "promo_adjusted_days": {
+            "type": "integer",
+            "title": "Promo Adjusted Days",
+            "default": 0
           },
           "predicted_units": {
             "type": "number",
@@ -16123,7 +16516,7 @@
           "seasonality_applied"
         ],
         "title": "SalesForecastOut",
-        "description": "Prévision de ventes produit assortie d'indicateurs de fiabilité."
+        "description": "Prévision de ventes produit assortie d'indicateurs de fiabilité et calendrier."
       },
       "ShopSettingsOut": {
         "properties": {
@@ -16179,6 +16572,28 @@
               }
             ],
             "title": "Opening Hours"
+          },
+          "closed_weekdays": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed Weekdays"
+          },
+          "closed_dates": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed Dates"
           },
           "min_order_hours": {
             "type": "integer",
@@ -16326,6 +16741,29 @@
               }
             ],
             "title": "Opening Hours"
+          },
+          "closed_weekdays": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed Weekdays"
+          },
+          "closed_dates": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed Dates"
           },
           "min_order_hours": {
             "anyOf": [

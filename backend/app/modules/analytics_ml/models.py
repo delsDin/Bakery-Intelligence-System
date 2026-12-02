@@ -5,10 +5,10 @@ entre segments) et sales_forecasts (historique des prévisions de demande,
 chiffre d'affaires et métriques d'erreur MAE/MAPE par produit).
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, utcnow
@@ -54,6 +54,18 @@ class SalesForecast(Base, TimestampMixin):
         CheckConstraint("horizon_days >= 1", name="ck_sales_forecasts_horizon_positive"),
         CheckConstraint("predicted_units >= 0", name="ck_sales_forecasts_units_non_negative"),
         CheckConstraint("predicted_revenue >= 0", name="ck_sales_forecasts_revenue_non_negative"),
+        CheckConstraint(
+            "actual_units IS NULL OR actual_units >= 0",
+            name="ck_sales_forecasts_actual_units_non_negative",
+        ),
+        CheckConstraint(
+            "actual_revenue IS NULL OR actual_revenue >= 0",
+            name="ck_sales_forecasts_actual_revenue_non_negative",
+        ),
+        CheckConstraint(
+            "actual_abs_error IS NULL OR actual_abs_error >= 0",
+            name="ck_sales_forecasts_actual_abs_error_non_negative",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -64,9 +76,16 @@ class SalesForecast(Base, TimestampMixin):
         index=True,
     )
     horizon_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
+    target_start_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    target_end_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     predicted_units: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     predicted_revenue: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     confidence_level: Mapped[str] = mapped_column(String(20), default="low", nullable=False)
     mae: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
     mape: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    actual_units: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    actual_revenue: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    actual_abs_error: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    actual_pct_error: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

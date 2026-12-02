@@ -5,11 +5,12 @@ délais minimum, moyens de paiement) et à l'administrateur de les modifier sans
 redéploiement.
 """
 
+from datetime import date
 from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
@@ -30,6 +31,8 @@ class ShopSettingsOut(BaseModel):
     email: EmailStr | None
     address: str | None
     opening_hours: str | None
+    closed_weekdays: str | None = None
+    closed_dates: str | None = None
     min_order_hours: int
     available_slots: str | None
     accept_cash: bool
@@ -52,6 +55,8 @@ class ShopSettingsUpdate(BaseModel):
     email: EmailStr | None = None
     address: str | None = None
     opening_hours: str | None = None
+    closed_weekdays: str | None = Field(default=None, max_length=30)
+    closed_dates: str | None = None
     min_order_hours: int | None = Field(default=None, ge=0)
     available_slots: str | None = None
     accept_cash: bool | None = None
@@ -64,6 +69,42 @@ class ShopSettingsUpdate(BaseModel):
     referral_reward_label: str | None = None
     referral_min_order_amount: Decimal | None = Field(default=None, ge=0)
     about_text: str | None = None
+
+    @field_validator("closed_weekdays")
+    @classmethod
+    def validate_closed_weekdays(cls, value: str | None) -> str | None:
+        """Valide une liste CSV de jours de la semaine (0=lundi à 6=dimanche)."""
+        if value is None or not value.strip():
+            return None
+        parsed: list[str] = []
+        for token in value.split(","):
+            raw = token.strip()
+            if not raw:
+                continue
+            if not raw.isdigit() or not (0 <= int(raw) <= 6):
+                raise ValueError("closed_weekdays doit contenir des entiers entre 0 (lundi) et 6 (dimanche)")
+            if raw not in parsed:
+                parsed.append(raw)
+        return ",".join(sorted(parsed, key=int)) if parsed else None
+
+    @field_validator("closed_dates")
+    @classmethod
+    def validate_closed_dates(cls, value: str | None) -> str | None:
+        """Valide une liste CSV de dates de fermeture au format ISO YYYY-MM-DD."""
+        if value is None or not value.strip():
+            return None
+        parsed: list[str] = []
+        for token in value.split(","):
+            raw = token.strip()
+            if not raw:
+                continue
+            try:
+                iso = date.fromisoformat(raw).isoformat()
+            except ValueError as exc:
+                raise ValueError("closed_dates doit contenir des dates au format ISO YYYY-MM-DD") from exc
+            if iso not in parsed:
+                parsed.append(iso)
+        return ",".join(sorted(parsed)) if parsed else None
 
 
 def _get_or_create_settings(db: Session) -> ShopSettings:

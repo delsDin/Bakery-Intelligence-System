@@ -69,12 +69,15 @@ class RefreshSegmentsOut(BaseModel):
 
 
 class SalesForecastOut(BaseModel):
-    """Prévision de ventes produit assortie d'indicateurs de fiabilité."""
+    """Prévision de ventes produit assortie d'indicateurs de fiabilité et calendrier."""
 
     product_id: int
     product_name: str
     horizon_days: int
+    open_horizon_days: int = 0
     observed_days: int
+    closed_days_excluded: int = 0
+    promo_adjusted_days: int = 0
     predicted_units: float
     predicted_units_min: float
     predicted_units_max: float
@@ -97,17 +100,56 @@ class RefreshForecastsOut(BaseModel):
 
 
 class SalesForecastHistoryOut(BaseModel):
-    """Enregistrement historique d'une prévision persistée."""
+    """Enregistrement historique d'une prévision persistée et son évaluation réelle."""
 
     id: int
     product_id: int
     horizon_days: int
+    target_start_date: str | None = None
+    target_end_date: str | None = None
     predicted_units: float
     predicted_revenue: float
+    actual_units: float | None = None
+    actual_revenue: float | None = None
+    actual_abs_error: float | None = None
+    actual_pct_error: float | None = None
     confidence_level: str
     mae: float | None = None
     mape: float | None = None
+    evaluated_at: str | None = None
     computed_at: str
+
+
+class EvaluateForecastsOut(BaseModel):
+    """Résultat d'une passe d'évaluation prévu vs réalisé des prévisions échues."""
+
+    evaluated_count: int
+    pending_count: int
+    as_of_date: str
+    evaluated_forecast_ids: list[int]
+
+
+class ProductForecastAccuracyOut(BaseModel):
+    """Précision réalisée agrégée pour un produit."""
+
+    product_id: int
+    product_name: str
+    evaluated_count: int
+    mae: float | None = None
+    mape: float | None = None
+    mean_bias: float | None = None
+
+
+class ForecastAccuracyReportOut(BaseModel):
+    """Rapport global prévu vs réalisé sur les prévisions échues."""
+
+    evaluated_count: int
+    overall_mae: float | None = None
+    overall_mape: float | None = None
+    mean_bias: float | None = None
+    bias_direction: str
+    by_product: list[ProductForecastAccuracyOut]
+    recent_evaluations: list[SalesForecastHistoryOut]
 
 
 class IngredientForecastOut(BaseModel):
