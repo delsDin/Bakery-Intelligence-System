@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend
 
 **Application :** Bakery Intelligence System API (FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 105 opérations REST réparties sur 86 chemins, 25 tables relationnelles, 4 migrations Alembic, 2 assistants intelligents, 5 modules Data Science/ML et 25 tests automatisés.
+**Volume actuel :** 118 opérations REST réparties sur 98 chemins, 1 endpoint WebSocket temps réel, 36 tables relationnelles, 8 migrations Alembic, 2 assistants intelligents actionnables, automatisation WhatsApp Cloud API, 5 modules Data Science/ML et 30 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## 1. Authentification, sessions et sécurité (`/api/auth`)
 
@@ -20,7 +20,7 @@
 
 ## 2. Personnel et rôles cumulables (`/api/users`)
 
-* `GET /api/users/roles` : liste des 4 rôles cumulables seedés (`admin`, `commercial`, `production`, `stocks_finances`).
+* `GET /api/users/roles` : liste des 5 rôles cumulables seedés (`admin`, `commercial`, `production`, `stocks_finances`, `livreur`).
 * `GET /api/users` : liste de tous les comptes personnel (réservé `admin`).
 * `POST /api/users` : création d'un compte personnel avec attribution de un ou plusieurs rôles cumulables et journalisation d'audit.
 * `PATCH /api/users/{user_id}` : mise à jour du nom, téléphone, statut actif et rôles d'un compte personnel.
@@ -105,14 +105,20 @@
 * `GET /api/purchases` : historique paginé des achats filtrable par fournisseur.
 * `POST /api/purchases` : saisie d'un achat d'ingrédients déclenchant atomiquement la hausse des stocks, le recalcul du coût unitaire moyen pondéré (CUMP), les mouvements de stock d'entrée, la dépense associée (`matieres_premieres`) et le journal d'audit.
 
-## 12. Livraisons, zones tarifaires et livreurs (`/api/deliveries`)
+## 12. Livraisons, portail livreur et suivi GPS temps réel (`/api/deliveries`, `/api/ws/deliveries`)
 
 * `GET /api/deliveries/zones` : consultation publique des zones de livraison actives et de leurs tarifs.
 * `POST /api/deliveries/zones` : création d'une zone tarifée (`admin`).
 * `PATCH /api/deliveries/zones/{zone_id}` : modification du tarif, du délai estimé ou du statut d'une zone (`admin`).
 * `GET /api/deliveries/couriers` : liste des livreurs enregistrés (`admin`, `commercial`).
-* `POST /api/deliveries/couriers` : ajout d'un livreur avec unicité du téléphone.
+* `POST /api/deliveries/couriers` : ajout d'un livreur avec liaison optionnelle `user_id` vers un compte personnel `livreur` et unicité du téléphone.
 * `PATCH /api/deliveries/couriers/{courier_id}` : mise à jour d'un livreur.
+* `GET /api/deliveries/courier/mine` : liste des livraisons assignées au compte livreur connecté (`livreur`, `admin`).
+* `POST /api/deliveries/{delivery_id}/start` : démarrage de la tournée (`en_cours` et commande `en_livraison_ou_retrait`) avec diffusion WebSocket et journal d'audit.
+* `POST /api/deliveries/{delivery_id}/location` : remontée des coordonnées GPS (uniquement en cours de tournée) et diffusion temps réel aux abonnés WebSocket.
+* `POST /api/deliveries/{delivery_id}/confirm` : confirmation de remise au client après vérification du code PIN à 6 chiffres (généré automatiquement à la commande) et preuve photo optionnelle, clôture du suivi GPS et passage de la commande à `livree_ou_retiree`.
+* `GET /api/deliveries/order/{order_id}/tracking` : dernière position GPS et statut de livraison pour le client propriétaire de la commande ou le staff.
+* `WS /api/ws/deliveries/{order_id}` : flux WebSocket authentifié par JWT diffusant en temps réel l'instantané initial, les positions GPS et la confirmation de livraison.
 * `GET /api/deliveries` : liste paginée des livraisons filtrable par statut.
 * `PATCH /api/deliveries/{delivery_id}` : affectation d'un livreur via `courier_id` (passage automatique en `assignee`), mise à jour du créneau et du statut de livraison.
 
@@ -121,7 +127,7 @@
 * `GET /api/expenses` : liste paginée des dépenses filtrable par catégorie et par plage de dates (`admin`, `stocks_finances`).
 * `POST /api/expenses` : enregistrement d'une dépense (matières premières, emballages, transport, énergie, autre) avec journalisation d'audit.
 
-## 14. Fidélité, favoris et avis clients (`/api/engagement`)
+## 14. Fidélité, favoris, avis clients et parrainage (`/api/engagement`, `/api/referrals`)
 
 * `GET /api/engagement/favorites` : liste des produits favoris du client connecté.
 * `POST /api/engagement/favorites/{product_id}` : ajout idempotent d'un produit en favori.
@@ -130,6 +136,10 @@
 * `GET /api/engagement/products/{product_id}/reviews` : lecture publique des avis approuvés d'un produit.
 * `PATCH /api/engagement/reviews/{review_id}/moderate` : approbation ou masquage d'un avis par l'administrateur.
 * `GET /api/engagement/loyalty/me` : calcul de la progression fidélité du client connecté et déblocage automatique des récompenses selon le palier configuré dans `shop_settings`.
+* `GET /api/referrals/me` : code de parrainage unique du client, liste des filleuls et solde portefeuille interne non retirable (`wallet_withdrawable=false`).
+* `GET /api/referrals/wallet/me` : solde interne et grand livre `wallet_transactions` (crédits parrainage et débits sur commandes, aucun retrait possible).
+* `GET /api/referrals` : supervision back-office de l'ensemble des parrainages (`admin`, `commercial`).
+* Déclenchement automatique des récompenses configurables (`wallet_credit`, `discount` code promo individuel `max_uses=1`, ou `gift` cadeau fidélité) lorsque la première commande éligible du filleul atteint `terminee`, et déduction optionnelle du crédit interne (`use_wallet_credit=true`) sur les futures commandes.
 
 ## 15. Notifications (`/api/notifications`)
 
@@ -156,20 +166,25 @@
 * `GET /api/analytics/forecasts/ingredients` : prévision des besoins en matières premières intégrant le taux de perte historique (`WASTE`) et une marge de sécurité paramétrable (`safety_margin_pct`, défaut 10 %).
 * `GET /api/analytics/promotions` : évaluation comparative des campagnes promotionnelles (CA, remises, marge nette, panier moyen et écart par rapport au panier hors promotion).
 
-## 18. Assistants intelligents distincts (`/api/assistant`)
+## 18. Assistants intelligents et automatisation WhatsApp (`/api/assistant`, `/api/webhooks/whatsapp`)
 
-* `POST /api/assistant/customer` : assistant dédié aux visiteurs publics (catalogue, prix, promotions, zones de livraison, horaires, recommandations) et aux clients authentifiés (suivi de leurs propres commandes, soldes, fidélité et recommandations personnalisées), isolé de toute donnée interne ou tierce.
-* `POST /api/assistant/staff` : assistant interne réservé au personnel authentifié (`401`/`403` sinon), cloisonné par rôle RBAC sur les alertes stock, besoins de production, commandes en attente, finances, dépenses, segments RFM, promotions et prévisions à 7 jours, avec journalisation dans `audit_logs`.
+* `POST /api/assistant/customer` : assistant dédié aux visiteurs publics et aux clients authentifiés, supportant le parcours de commande conversationnelle multi-étapes (panier, retrait ou livraison avec zone, récapitulatif et confirmation explicite) sans aucune exposition de données internes ou tierces.
+* `POST /api/assistant/staff` : assistant interne réservé au personnel authentifié (`401`/`403` sinon), cloisonné par rôle RBAC sur les analyses (stocks, production, finances, RFM, promotions, prévisions) et capable de proposer des actions d'écriture (changement de statut commande, mouvement de stock, modification de prix produit) sans mutation immédiate.
+* `GET /api/assistant/staff/actions` : liste des actions proposées en attente de validation pour l'utilisateur connecté.
+* `POST /api/assistant/staff/actions/{action_id}/confirm` : confirmation humaine explicite exécutant l'action proposée (réservée à l'auteur) avec journalisation d'audit.
+* `POST /api/assistant/staff/actions/{action_id}/cancel` : annulation d'une action en attente sans modification en base.
+* `GET /api/webhooks/whatsapp` : vérification du défi Meta (`hub.mode=subscribe`, `hub.verify_token`).
+* `POST /api/webhooks/whatsapp` : réception des messages WhatsApp entrants vérifiée par signature HMAC SHA-256 (`X-Hub-Signature-256`), liaison/création automatique du client par numéro, commande conversationnelle en canal `whatsapp` et journalisation des réponses dans `notifications`.
 
 ## 19. Audit, système, socle technique et exploitation
 
 * `GET /api/audit-logs` : consultation paginée et filtrable du journal d'audit des opérations sensibles (`admin`).
 * `GET /health` : vérification de disponibilité de l'API et de la connexion PostgreSQL (`SELECT 1`).
 * **Socle technique transversal** :
-  * 25 tables SQLAlchemy 2.0 avec contraintes `CHECK`, clés étrangères nommées et index composites, gérées par 4 migrations Alembic vérifiées en `upgrade head` et `downgrade base`.
+  * 36 tables SQLAlchemy 2.0 avec contraintes `CHECK`, clés étrangères nommées et index composites, gérées par 8 migrations Alembic vérifiées en `upgrade head` et `downgrade base`.
   * En-têtes de sécurité HTTP (`X-Request-ID`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` en production), désactivation de `/docs` et `/redoc` en production, garde-fou `SECRET_KEY` en production et gestionnaire global d'exceptions 500.
   * Journalisation structurée JSON pour toutes les requêtes HTTP et exceptions.
   * Script batch analytique planifiable par cron (`analytics/run_analytics.py`).
   * Déploiement conteneurisé (`backend/Dockerfile`, `deployment/docker-compose.yml`, `deployment/docker-compose.prod.yml` avec en-têtes proxy Uvicorn, `deployment/reverse-proxy/Caddyfile` HTTPS automatique Let's Encrypt) et scripts de sauvegarde/restauration PostgreSQL (`backup_postgres.sh` avec rotation 14 jours et support `rclone`, `restore_postgres.sh`).
-  * Qualité vérifiée : 25 tests automatisés `pytest` passants et 0 erreur Pyright (`pyrightconfig.json`).
+  * Qualité vérifiée : 30 tests automatisés `pytest` passants (0 avertissement avec `httpx2`) et 0 erreur Pyright (`pyrightconfig.json`).
 

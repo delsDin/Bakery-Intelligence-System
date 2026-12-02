@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import bearer_scheme, get_current_staff
 from app.core.database import get_db
 from app.core.security import decode_access_token
-from app.models import AuditLog, Customer, User
-from app.services import assistant_service
+from app.models import AssistantPendingAction, AuditLog, Customer, PendingActionStatus, User
+from app.services import assistant_actions_service, assistant_service
 
 router = APIRouter(prefix="/api/assistant", tags=["Assistants intelligents"])
 
@@ -97,4 +97,54 @@ def ask_staff_assistant(
     )
     db.commit()
     return AssistantAnswerOut(**result)
+
+
+@router.get("/staff/actions")
+def list_my_pending_actions(
+    db: Session = Depends(get_db),
+    staff: User = Depends(get_current_staff),
+):
+    """Liste les actions en attente proposées au membre du personnel connecté."""
+    from sqlalchemy import select
+
+    actions = list(
+        db.scalars(
+            select(AssistantPendingAction)
+            .where(
+                AssistantPendingAction.user_id == staff.id,
+                AssistantPendingAction.status == PendingActionStatus.PENDING,
+            )
+            .order_by(AssistantPendingAction.id.desc())
+        ).all()
+    )
+    return [
+        {
+            "action_id": a.id,
+            "action_type": a.action_type,
+            "summary": a.summary,
+            "status": a.status.value,
+            "expires_at": a.expires_at.isoformat(),
+        }
+        for a in actions
+    ]
+
+
+@router.post("/staff/actions/{action_id}/confirm")
+def confirm_staff_action(
+    action_id: int,
+    db: Session = Depends(get_db),
+    staff: User = Depends(get_current_staff),
+):
+    """Confirme et exécute une action précédemment proposée par l'assistant personnel."""
+    return assistant_actions_service.confirm_staff_action(db=db, action_id=action_id, staff=staff)
+
+
+@router.post("/staff/actions/{action_id}/cancel")
+def cancel_staff_action(
+    action_id: int,
+    db: Session = Depends(get_db),
+    staff: User = Depends(get_current_staff),
+):
+    """Annule une action en attente sans modifier la base de données."""
+    return assistant_actions_service.cancel_staff_action(db=db, action_id=action_id, staff=staff)
 

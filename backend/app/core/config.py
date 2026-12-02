@@ -38,6 +38,14 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
+    # Configuration WhatsApp Cloud API (Meta)
+    WHATSAPP_ENABLED: bool = False
+    WHATSAPP_VERIFY_TOKEN: str = "bakery-whatsapp-verify-token"
+    WHATSAPP_APP_SECRET: str = ""
+    WHATSAPP_ACCESS_TOKEN: str = ""
+    WHATSAPP_PHONE_NUMBER_ID: str = ""
+    WHATSAPP_API_VERSION: str = "v21.0"
+
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = "ChangeMe123!"
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"

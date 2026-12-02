@@ -5,6 +5,7 @@ qu'Alembic et SQLAlchemy disposent du schéma relationnel complet.
 """
 
 from app.models.analytics import CustomerSegment, SalesForecast
+from app.models.assistant import AssistantPendingAction, AssistantSession, PendingActionStatus
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.catalog import Category, Product, ProductOption
@@ -77,4 +78,7 @@ __all__ = [
     "ReferralStatus",
     "WalletTransaction",
     "WalletTransactionType",
+    "AssistantSession",
+    "AssistantPendingAction",
+    "PendingActionStatus",
 ]

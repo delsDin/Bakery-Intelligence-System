@@ -67,6 +67,6 @@
 
 * [x] **Module A : Parrainage et portefeuille non retirable (100 %)**
 * [x] **Module B : Portail livreur et suivi GPS temps réel (100 %)**
-* [ ] **Module C : Commande conversationnelle client (0 %)**
-* [ ] **Module D : Assistant personnel actionnable (0 %)**
-* [ ] **Module E : Automatisation WhatsApp Cloud API (0 %)**
+* [x] **Module C : Commande conversationnelle client (100 %)**
+* [x] **Module D : Assistant personnel actionnable (100 %)**
+* [x] **Module E : Automatisation WhatsApp Cloud API (100 %)**

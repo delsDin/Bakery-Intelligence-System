@@ -34,7 +34,7 @@ from app.models import (
     ShopSettings,
     User,
 )
-from app.services import inventory_service, ml_service
+from app.services import assistant_actions_service, inventory_service, ml_service
 
 EXCLUDED_STATUSES: tuple[OrderStatus, ...] = (OrderStatus.CANCELLED, OrderStatus.REFUSED)
 
@@ -54,12 +54,22 @@ def answer_customer_question(
     db: Session,
     question: str,
     customer: Customer | None = None,
+    channel: str = "web",
 ) -> dict[str, Any]:
-    """Traite une question provenant d'un visiteur ou d'un client authentifié.
+    """Traite une question ou une commande conversationnelle d'un visiteur ou client.
 
     Ne divulgue jamais de données internes (marges, coûts, stocks, dépenses)
     ni d'informations appartenant à d'autres clients.
     """
+    order_flow_reply = assistant_actions_service.try_handle_customer_order_flow(
+        db=db,
+        question=question,
+        customer=customer,
+        channel=channel,
+    )
+    if order_flow_reply is not None:
+        return order_flow_reply
+
     norm = _normalize_text(question)
 
     # 1. Suivi des commandes personnelles et soldes
@@ -338,7 +348,11 @@ def answer_staff_question(
     question: str,
     staff: User,
 ) -> dict[str, Any]:
-    """Traite une question analytique ou opérationnelle pour le personnel selon ses rôles RBAC."""
+    """Traite une question analytique ou une proposition d'action pour le personnel selon ses rôles RBAC."""
+    proposed = assistant_actions_service.try_propose_staff_action(db=db, question=question, staff=staff)
+    if proposed is not None:
+        return proposed
+
     norm = _normalize_text(question)
 
     # 1. Alertes de stock et rupture
