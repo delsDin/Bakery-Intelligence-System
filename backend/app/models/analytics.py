@@ -1,8 +1,8 @@
 """Modèles SQLAlchemy dédiés aux résultats analytiques et prédictifs.
 
-Définit les tables customer_segments (segmentation RFM des clients) et
-sales_forecasts (prévisions de demande et de chiffre d'affaires par produit)
-alimentées par le service analytique et les exécutions périodiques.
+Définit les tables customer_segments (segmentation RFM et suivi de migration
+entre segments) et sales_forecasts (historique des prévisions de demande,
+chiffre d'affaires et métriques d'erreur MAE/MAPE par produit).
 """
 
 from datetime import datetime
@@ -15,7 +15,7 @@ from app.models.base import Base, TimestampMixin, utcnow
 
 
 class CustomerSegment(Base, TimestampMixin):
-    """Instantané de segmentation RFM calculé pour un client."""
+    """Instantané de segmentation RFM et segment précédent pour détection de dérive."""
 
     __tablename__ = "customer_segments"
     __table_args__ = (
@@ -42,11 +42,12 @@ class CustomerSegment(Base, TimestampMixin):
     f_score: Mapped[int] = mapped_column(Integer, nullable=False)
     m_score: Mapped[int] = mapped_column(Integer, nullable=False)
     segment_label: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    previous_segment_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class SalesForecast(Base, TimestampMixin):
-    """Prévision de volume et de chiffre d'affaires pour un produit sur un horizon donné."""
+    """Enregistrement historisé d'une prévision de ventes et de sa précision."""
 
     __tablename__ = "sales_forecasts"
     __table_args__ = (
@@ -66,5 +67,6 @@ class SalesForecast(Base, TimestampMixin):
     predicted_units: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     predicted_revenue: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     confidence_level: Mapped[str] = mapped_column(String(20), default="low", nullable=False)
+    mae: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
+    mape: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-

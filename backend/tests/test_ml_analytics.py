@@ -173,12 +173,22 @@ def test_rfm_forecasts_recommendations_promotions_and_rbac(client):
     assert forecasts[0]["predicted_units"] == 35.0  # 5 unités sur 1 jour observé * 7 jours
     assert forecasts[0]["confidence_level"] == "low"
 
-    # 3. Prévisions matières premières (35 kg requis - 2 kg en stock = 33 kg à acheter * 1000 = 33000)
+    # 3. Prévisions matières premières :
+    # Avec marge de sécurité par défaut de 10% : 35 * 1.1 = 38.5 kg - 2 kg = 36.5 kg * 1000 = 36500
     ing_preds = client.get("/api/analytics/forecasts/ingredients?horizon_days=7", headers=stock_headers).json()
     assert len(ing_preds) == 1
     assert ing_preds[0]["predicted_quantity"] == 35.0
-    assert ing_preds[0]["recommended_purchase_quantity"] == 33.0
-    assert ing_preds[0]["estimated_purchase_cost"] == 33000.0
+    assert ing_preds[0]["safety_margin_pct"] == 10.0
+    assert ing_preds[0]["adjusted_quantity"] == 38.5
+    assert ing_preds[0]["recommended_purchase_quantity"] == 36.5
+    assert ing_preds[0]["estimated_purchase_cost"] == 36500.0
+
+    # Avec safety_margin_pct=0 : 35 - 2 = 33 kg
+    ing_preds_zero = client.get(
+        "/api/analytics/forecasts/ingredients?horizon_days=7&safety_margin_pct=0",
+        headers=stock_headers,
+    ).json()
+    assert ing_preds_zero[0]["recommended_purchase_quantity"] == 33.0
 
     # 4. Recommandations produits (accès public) : Cupcakes recommandé, Coffret indisponible exclu
     recs = client.get(f"/api/products/{cake_id}/recommendations")
@@ -211,4 +221,123 @@ def test_rfm_forecasts_recommendations_promotions_and_rbac(client):
     assert client.get("/api/analytics/segments", headers=prod_headers).status_code == 403
     assert client.get("/api/analytics/promotions", headers=prod_headers).status_code == 403
     assert client.get("/api/analytics/forecasts/ingredients", headers=comm_headers).status_code == 403
+
+
+def test_ml_enhancements_cold_start_personalized_waste_history_and_churn(client):
+    """Vérifie démarrage à froid, recommandations client, pertes, historisation et détection de churn."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Viennoiseries", "slug": "viennoiseries"}).json()["id"]
+    p_a = client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Croissant", "slug": "croissant", "base_price": "1000.00"},
+    ).json()["id"]
+    p_b = client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Pain Chocolat", "slug": "pain-chocolat", "base_price": "1200.00"},
+    ).json()["id"]
+    p_new = client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Brioche Nouvelle", "slug": "brioche-nouvelle", "base_price": "2000.00"},
+    ).json()["id"]
+
+    # Ingrédient avec mouvements de sortie (4 kg) et perte (1 kg) => taux de perte = 1 / 5 = 20%
+    butter_id = client.post(
+        "/api/recipes/ingredients",
+        headers=admin_headers,
+        json={"name": "Beurre ML", "unit": "kg", "unit_cost": "3000.00", "current_stock": "10.000", "min_stock_alert": "1.000"},
+    ).json()["id"]
+    client.post(
+        "/api/recipes",
+        headers=admin_headers,
+        json={"product_id": p_a, "items": [{"ingredient_id": butter_id, "quantity": "0.500"}]},
+    )
+    client.post(
+        "/api/inventory/movements",
+        headers=admin_headers,
+        json={"ingredient_id": butter_id, "movement_type": "sortie", "quantity": "4.000"},
+    )
+    client.post(
+        "/api/inventory/movements",
+        headers=admin_headers,
+        json={"ingredient_id": butter_id, "movement_type": "perte", "quantity": "1.000"},
+    )
+
+    # Nouveau client sans historique : recommandations personnalisées basculent sur les meilleures ventes
+    c1_token = client.post(
+        "/api/auth/customer/register",
+        json={"first_name": "Lina", "last_name": "Mensah", "phone": "+22997009001", "password": "Password123!"},
+    ).json()["access_token"]
+    c1_headers = {"Authorization": f"Bearer {c1_token}"}
+
+    cold_cust_recs = client.get("/api/customers/me/recommendations?limit=2", headers=c1_headers)
+    assert cold_cust_recs.status_code == 200
+    assert len(cold_cust_recs.json()) == 2
+    assert cold_cust_recs.json()[0]["source"] == "global_bestseller"
+
+    # Démarrage à froid produit : p_new n'a aucune commande mais reçoit des suggestions de sa catégorie
+    cold_prod_recs = client.get(f"/api/products/{p_new}/recommendations?limit=2")
+    assert cold_prod_recs.status_code == 200
+    assert len(cold_prod_recs.json()) == 2
+    assert cold_prod_recs.json()[0]["source"] == "category_bestseller"
+
+    # Commandes combinées (p_a + p_b) pour créer une co-occurrence
+    c2_token = client.post(
+        "/api/auth/customer/register",
+        json={"first_name": "Paul", "last_name": "Akpo", "phone": "+22997009002", "password": "Password123!"},
+    ).json()["access_token"]
+    c2_headers = {"Authorization": f"Bearer {c2_token}"}
+
+    client.post(
+        "/api/orders/customer",
+        headers=c2_headers,
+        json={"reception_mode": "retrait", "items": [{"product_id": p_a, "quantity": 2}, {"product_id": p_b, "quantity": 1}]},
+    )
+    # C1 commande uniquement p_a => recommandation personnalisée priorise p_b
+    client.post(
+        "/api/orders/customer",
+        headers=c1_headers,
+        json={"reception_mode": "retrait", "items": [{"product_id": p_a, "quantity": 2}]},
+    )
+    pers_recs = client.get("/api/customers/me/recommendations?limit=2", headers=c1_headers).json()
+    assert pers_recs[0]["product_id"] == p_b
+    assert pers_recs[0]["source"] == "personalized_co_occurrence"
+
+    # Taux de perte (20%) appliqué dans la prévision matières premières
+    ing_f = client.get("/api/analytics/forecasts/ingredients?horizon_days=7&safety_margin_pct=10", headers=admin_headers).json()
+    assert ing_f[0]["waste_rate_pct"] == 20.0
+    assert ing_f[0]["adjusted_quantity"] > ing_f[0]["predicted_quantity"]
+
+    # Historisation des prévisions : deux rafraîchissements conservent 2 enregistrements distincts par produit
+    assert client.post("/api/analytics/forecasts/sales/refresh?horizon_days=7", headers=admin_headers).status_code == 200
+    assert client.post("/api/analytics/forecasts/sales/refresh?horizon_days=7", headers=admin_headers).status_code == 200
+    hist = client.get(f"/api/analytics/forecasts/history?product_id={p_a}", headers=admin_headers).json()
+    assert len(hist) == 2
+
+    # Rafraîchissement RFM initial et filtre churn_only
+    assert client.post("/api/analytics/segments/refresh", headers=admin_headers).status_code == 200
+    churn_list = client.get("/api/analytics/segments?churn_only=true", headers=admin_headers).json()
+    assert churn_list == []
+
+
+def test_seasonality_and_backtesting_unit():
+    """Vérifie le calcul des coefficients hebdomadaires et des métriques MAE/MAPE sur 21 jours."""
+    from datetime import date as dt_date
+    from app.services.ml_service import _compute_backtest_metrics, _compute_weekday_factors
+
+    start = dt_date(2026, 1, 5)  # Lundi
+    dates = [start + timedelta(days=i) for i in range(21)]
+    # Pics de week-end (samedi=5, dimanche=6) à 10 unités, semaine à 2 unités
+    values = [10.0 if d.weekday() in (5, 6) else 2.0 for d in dates]
+
+    factors = _compute_weekday_factors(dates, values)
+    assert factors[5] > factors[0]
+    assert factors[6] > factors[1]
+
+    mae, mape = _compute_backtest_metrics(dates, values)
+    assert mae is not None and mae >= 0
+    assert mape is not None and mape >= 0
 

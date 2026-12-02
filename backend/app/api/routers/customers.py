@@ -16,6 +16,7 @@ from app.schemas.auth import (
     CustomerSelfUpdate,
     CustomerUpdate,
 )
+from app.services import ml_service
 
 router = APIRouter(prefix="/api/customers", tags=["Clients"])
 
@@ -72,6 +73,16 @@ def update_my_profile(
     db.commit()
     db.refresh(customer)
     return customer
+
+
+@router.get("/me/recommendations")
+def get_my_recommendations(
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+    customer: Customer = Depends(get_current_customer),
+):
+    """Retourne des recommandations personnalisées pour le client connecté."""
+    return ml_service.recommend_for_customer(db=db, customer_id=customer.id, limit=limit)
 
 
 @router.get("/me/addresses", response_model=list[CustomerAddressOut])

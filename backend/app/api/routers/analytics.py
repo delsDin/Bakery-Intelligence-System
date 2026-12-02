@@ -283,11 +283,17 @@ def export_expenses(
 @router.get("/segments")
 def get_customer_rfm_segments(
     segment: str | None = Query(default=None, description="Filtrer par segment RFM"),
+    churn_only: bool = Query(default=False, description="Afficher uniquement les alertes de migration à risque"),
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin", "commercial")),
 ):
     """Calcule en lecture seule et retourne la segmentation RFM des clients."""
-    return ml_service.compute_rfm_segments(db=db, segment_filter=segment, persist=False)
+    return ml_service.compute_rfm_segments(
+        db=db,
+        segment_filter=segment,
+        churn_only=churn_only,
+        persist=False,
+    )
 
 
 @router.post("/segments/refresh")
@@ -332,14 +338,30 @@ def refresh_sales_forecasts(
     return {"forecasts_updated": len(forecasts), "horizon_days": horizon_days}
 
 
+@router.get("/forecasts/history")
+def get_sales_forecast_history(
+    product_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "commercial", "production", "stocks_finances")),
+):
+    """Retourne l'historique des prévisions persistées et leurs métriques MAE/MAPE."""
+    return ml_service.list_forecast_history(db=db, product_id=product_id, limit=limit)
+
+
 @router.get("/forecasts/ingredients")
 def get_ingredient_forecasts(
     horizon_days: int = Query(default=7, ge=1, le=90),
+    safety_margin_pct: float = Query(default=10.0, ge=0.0, le=50.0),
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("admin", "production", "stocks_finances")),
 ):
-    """Prévoit les besoins en matières premières et quantités à acheter sur l'horizon demandé."""
-    return ml_service.forecast_ingredient_needs(db=db, horizon_days=horizon_days)
+    """Prévoit les besoins en matières premières avec pertes historiques et marge de sécurité."""
+    return ml_service.forecast_ingredient_needs(
+        db=db,
+        horizon_days=horizon_days,
+        safety_margin_pct=Decimal(str(safety_margin_pct)),
+    )
 
 
 @router.get("/promotions")

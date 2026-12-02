@@ -1,22 +1,24 @@
 """Service analytique et prédictif pour l'aide à la décision commerciale.
 
-Implémente les cinq algorithmes d'exploitation des données de l'atelier :
-segmentation RFM des clients, prévision des ventes par produit, prévision des
-besoins en matières premières, recommandations de produits complémentaires par
-analyse de panier et évaluation comparative de la performance des promotions.
+Implémente la segmentation RFM avec détection de migration et d'attrition, la
+prévision des ventes avec saisonnalité hebdomadaire, backtesting (MAE/MAPE) et
+historisation, la prévision matières premières incluant pertes et marge de
+sécurité, les recommandations produit et client avec gestion du démarrage à
+froid, ainsi que l'évaluation comparative des promotions.
 """
 
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import (
     Customer,
+    CustomerFavorite,
     CustomerSegment,
     Ingredient,
     Order,
@@ -24,9 +26,13 @@ from app.models import (
     Product,
     Promotion,
     SalesForecast,
+    StockMovement,
+    StockMovementType,
 )
 
 EXCLUDED_ORDER_STATUSES: tuple[OrderStatus, ...] = (OrderStatus.CANCELLED, OrderStatus.REFUSED)
+HIGH_VALUE_SEGMENTS: frozenset[str] = frozenset({"Champions", "Fideles"})
+AT_RISK_SEGMENTS: frozenset[str] = frozenset({"A risque", "Inactifs"})
 
 
 def _ensure_aware(dt: datetime) -> datetime:
@@ -92,9 +98,10 @@ def _classify_rfm_segment(r_score: int, f_score: int, m_score: int) -> str:
 def compute_rfm_segments(
     db: Session,
     segment_filter: str | None = None,
+    churn_only: bool = False,
     persist: bool = True,
 ) -> list[dict[str, Any]]:
-    """Calcule la segmentation RFM de tous les clients ayant au moins une commande valide."""
+    """Calcule la segmentation RFM et détecte les migrations vers des segments à risque."""
     now = datetime.now(timezone.utc)
     orders = list(
         db.scalars(select(Order).where(Order.status.notin_(EXCLUDED_ORDER_STATUSES))).all()
@@ -127,10 +134,19 @@ def compute_rfm_segments(
         m_score = _score_monetary(data["monetary"], max_monetary)
         label = _classify_rfm_segment(r_score, f_score, m_score)
 
+        existing = db.scalar(
+            select(CustomerSegment).where(CustomerSegment.customer_id == customer_id)
+        )
+        if existing is not None:
+            segment_changed = existing.segment_label != label
+            previous_label = existing.segment_label if segment_changed else existing.previous_segment_label
+        else:
+            segment_changed = False
+            previous_label = None
+
+        churn_alert = (previous_label in HIGH_VALUE_SEGMENTS) and (label in AT_RISK_SEGMENTS)
+
         if persist:
-            existing = db.scalar(
-                select(CustomerSegment).where(CustomerSegment.customer_id == customer_id)
-            )
             if existing is None:
                 db.add(
                     CustomerSegment(
@@ -142,6 +158,7 @@ def compute_rfm_segments(
                         f_score=f_score,
                         m_score=m_score,
                         segment_label=label,
+                        previous_segment_label=None,
                         computed_at=now,
                     )
                 )
@@ -152,24 +169,32 @@ def compute_rfm_segments(
                 existing.r_score = r_score
                 existing.f_score = f_score
                 existing.m_score = m_score
+                existing.previous_segment_label = previous_label
                 existing.segment_label = label
                 existing.computed_at = now
 
-        if segment_filter is None or label.lower() == segment_filter.lower():
-            results.append(
-                {
-                    "customer_id": customer_id,
-                    "customer_name": f"{customer.first_name} {customer.last_name}",
-                    "phone": customer.phone,
-                    "recency_days": recency_days,
-                    "frequency_count": data["frequency"],
-                    "monetary_total": float(data["monetary"]),
-                    "r_score": r_score,
-                    "f_score": f_score,
-                    "m_score": m_score,
-                    "segment_label": label,
-                }
-            )
+        if segment_filter is not None and label.lower() != segment_filter.lower():
+            continue
+        if churn_only and not churn_alert:
+            continue
+
+        results.append(
+            {
+                "customer_id": customer_id,
+                "customer_name": f"{customer.first_name} {customer.last_name}",
+                "phone": customer.phone,
+                "recency_days": recency_days,
+                "frequency_count": data["frequency"],
+                "monetary_total": float(data["monetary"]),
+                "r_score": r_score,
+                "f_score": f_score,
+                "m_score": m_score,
+                "segment_label": label,
+                "previous_segment_label": previous_label,
+                "segment_changed": segment_changed,
+                "churn_alert": churn_alert,
+            }
+        )
 
     if persist:
         db.commit()
@@ -185,11 +210,9 @@ def _linear_trend_daily_prediction(daily_values: list[float]) -> float:
     if n == 1:
         return max(0.0, daily_values[0])
 
-    # Moyenne pondérée privilégiant les jours les plus récents
     weights = list(range(1, n + 1))
     weighted_avg = sum(v * w for v, w in zip(daily_values, weights)) / sum(weights)
 
-    # Régression linéaire simple sur l'indice de jour avec amortissement de la pente
     x_mean = (n - 1) / 2.0
     y_mean = sum(daily_values) / n
     denom = sum((i - x_mean) ** 2 for i in range(n))
@@ -199,13 +222,64 @@ def _linear_trend_daily_prediction(daily_values: list[float]) -> float:
     return max(0.0, projected_daily)
 
 
+def _compute_weekday_factors(dates: list[date], values: list[float]) -> dict[int, float]:
+    """Calcule les coefficients de saisonnalité par jour de la semaine (lundi=0 à dimanche=6)."""
+    overall_avg = sum(values) / len(values) if values else 0.0
+    if len(values) < 14 or overall_avg <= 0.0:
+        return {wd: 1.0 for wd in range(7)}
+
+    totals_by_wd: dict[int, list[float]] = defaultdict(list)
+    for dt, val in zip(dates, values):
+        totals_by_wd[dt.weekday()].append(val)
+
+    factors: dict[int, float] = {}
+    for wd in range(7):
+        wd_vals = totals_by_wd.get(wd)
+        if not wd_vals:
+            factors[wd] = 1.0
+        else:
+            raw_factor = (sum(wd_vals) / len(wd_vals)) / overall_avg
+            factors[wd] = min(2.0, max(0.5, raw_factor))
+    return factors
+
+
+def _compute_backtest_metrics(dates: list[date], values: list[float]) -> tuple[Decimal | None, Decimal | None]:
+    """Évalue la précision du modèle par validation glissante sur les derniers jours observés."""
+    n = len(values)
+    if n < 7:
+        return None, None
+
+    eval_window = min(7, n // 3)
+    abs_errors: list[float] = []
+    pct_errors: list[float] = []
+
+    for idx in range(n - eval_window, n):
+        prefix_dates = dates[:idx]
+        prefix_values = values[:idx]
+        base_pred = _linear_trend_daily_prediction(prefix_values)
+        wd_factors = _compute_weekday_factors(prefix_dates, prefix_values)
+        pred = base_pred * wd_factors[dates[idx].weekday()]
+        actual = values[idx]
+        abs_errors.append(abs(actual - pred))
+        if actual > 0:
+            pct_errors.append(abs(actual - pred) / actual * 100.0)
+
+    mae = Decimal(str(round(sum(abs_errors) / len(abs_errors), 4))).quantize(Decimal("0.0001"))
+    mape = (
+        Decimal(str(round(sum(pct_errors) / len(pct_errors), 2))).quantize(Decimal("0.01"))
+        if pct_errors
+        else None
+    )
+    return mae, mape
+
+
 def forecast_product_sales(
     db: Session,
     horizon_days: int = 7,
     product_id: int | None = None,
     persist: bool = True,
 ) -> list[dict[str, Any]]:
-    """Prévoit les ventes (unités et CA) par produit sur un horizon donné en jours."""
+    """Prévoit les ventes par produit avec saisonnalité hebdomadaire, backtesting et historisation."""
     now = datetime.now(timezone.utc)
     lookback_start = now - timedelta(days=90)
 
@@ -220,7 +294,6 @@ def forecast_product_sales(
     if not orders:
         return []
 
-    # Agrégation des ventes journalières par produit
     daily_units_by_product: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     revenue_by_product: dict[int, Decimal] = defaultdict(lambda: Decimal("0.00"))
     units_by_product: dict[int, int] = defaultdict(int)
@@ -253,7 +326,9 @@ def forecast_product_sales(
     else:
         confidence = "low"
 
-    day_keys = [(first_day + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(observed_days)]
+    date_list = [first_day + timedelta(days=offset) for offset in range(observed_days)]
+    day_keys = [d.strftime("%Y-%m-%d") for d in date_list]
+    seasonality_applied = observed_days >= 14
     results: list[dict[str, Any]] = []
 
     for pid, day_map in daily_units_by_product.items():
@@ -262,23 +337,26 @@ def forecast_product_sales(
             continue
 
         series = [float(day_map.get(dk, 0)) for dk in day_keys]
-        daily_pred = _linear_trend_daily_prediction(series)
-        predicted_units = Decimal(str(round(daily_pred * horizon_days, 2))).quantize(Decimal("0.01"))
+        daily_base = _linear_trend_daily_prediction(series)
+        wd_factors = _compute_weekday_factors(date_list, series)
 
+        # Projection jour par jour en appliquant le profil hebdomadaire
+        future_total = 0.0
+        for step in range(1, horizon_days + 1):
+            future_day = now.date() + timedelta(days=step)
+            future_total += daily_base * wd_factors[future_day.weekday()]
+
+        predicted_units = Decimal(str(round(future_total, 2))).quantize(Decimal("0.01"))
         avg_unit_price = (
             revenue_by_product[pid] / Decimal(units_by_product[pid])
             if units_by_product[pid] > 0
             else product.base_price
         )
         predicted_revenue = (predicted_units * avg_unit_price).quantize(Decimal("0.01"))
+        mae, mape = _compute_backtest_metrics(date_list, series)
 
+        # Historisation des prévisions (insertion systématique sans écrasement)
         if persist:
-            db.execute(
-                delete(SalesForecast).where(
-                    SalesForecast.product_id == pid,
-                    SalesForecast.horizon_days == horizon_days,
-                )
-            )
             db.add(
                 SalesForecast(
                     product_id=pid,
@@ -286,6 +364,8 @@ def forecast_product_sales(
                     predicted_units=predicted_units,
                     predicted_revenue=predicted_revenue,
                     confidence_level=confidence,
+                    mae=mae,
+                    mape=mape,
                     computed_at=now,
                 )
             )
@@ -299,6 +379,9 @@ def forecast_product_sales(
                 "predicted_units": float(predicted_units),
                 "predicted_revenue": float(predicted_revenue),
                 "confidence_level": confidence,
+                "seasonality_applied": seasonality_applied,
+                "mae": float(mae) if mae is not None else None,
+                "mape": float(mape) if mape is not None else None,
             }
         )
 
@@ -308,8 +391,57 @@ def forecast_product_sales(
     return sorted(results, key=lambda r: r["predicted_revenue"], reverse=True)
 
 
-def forecast_ingredient_needs(db: Session, horizon_days: int = 7) -> list[dict[str, Any]]:
-    """Estime les besoins futurs en matières premières à partir des prévisions de ventes et recettes."""
+def list_forecast_history(
+    db: Session,
+    product_id: int | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Retourne l'historique des prévisions persistées pour le suivi prévu vs réalisé."""
+    stmt = select(SalesForecast)
+    if product_id is not None:
+        stmt = stmt.where(SalesForecast.product_id == product_id)
+    rows = list(db.scalars(stmt.order_by(SalesForecast.computed_at.desc(), SalesForecast.id.desc()).limit(limit)).all())
+    return [
+        {
+            "id": row.id,
+            "product_id": row.product_id,
+            "horizon_days": row.horizon_days,
+            "predicted_units": float(row.predicted_units),
+            "predicted_revenue": float(row.predicted_revenue),
+            "confidence_level": row.confidence_level,
+            "mae": float(row.mae) if row.mae is not None else None,
+            "mape": float(row.mape) if row.mape is not None else None,
+            "computed_at": row.computed_at.isoformat(),
+        }
+        for row in rows
+    ]
+
+
+def _compute_ingredient_waste_rate(db: Session, ingredient_id: int) -> Decimal:
+    """Calcule le taux historique de perte d'un ingrédient (plafonné à 50 %)."""
+    movements = list(
+        db.scalars(
+            select(StockMovement).where(
+                StockMovement.ingredient_id == ingredient_id,
+                StockMovement.movement_type.in_([StockMovementType.OUT, StockMovementType.WASTE]),
+            )
+        ).all()
+    )
+    out_qty = sum((m.quantity for m in movements if m.movement_type == StockMovementType.OUT), Decimal("0.000"))
+    waste_qty = sum((m.quantity for m in movements if m.movement_type == StockMovementType.WASTE), Decimal("0.000"))
+    total_consumed = out_qty + waste_qty
+    if total_consumed <= Decimal("0.000") or waste_qty <= Decimal("0.000"):
+        return Decimal("0.0000")
+    raw_rate = waste_qty / total_consumed
+    return min(Decimal("0.5000"), raw_rate).quantize(Decimal("0.0001"))
+
+
+def forecast_ingredient_needs(
+    db: Session,
+    horizon_days: int = 7,
+    safety_margin_pct: Decimal = Decimal("10.0"),
+) -> list[dict[str, Any]]:
+    """Estime les besoins futurs en matières premières avec pertes historiques et marge de sécurité."""
     sales_preds = forecast_product_sales(db, horizon_days=horizon_days, persist=False)
     if not sales_preds:
         return []
@@ -325,12 +457,18 @@ def forecast_ingredient_needs(db: Session, horizon_days: int = 7) -> list[dict[s
             qty = (recipe_item.quantity * factor).quantize(Decimal("0.001"))
             required_by_ing[recipe_item.ingredient_id] += qty
 
+    safety_multiplier = Decimal("1.0000") + (safety_margin_pct / Decimal("100"))
     results: list[dict[str, Any]] = []
+
     for ing_id, predicted_qty in required_by_ing.items():
         ingredient = db.get(Ingredient, ing_id)
         if ingredient is None:
             continue
-        to_buy = max(Decimal("0.000"), predicted_qty - ingredient.current_stock).quantize(Decimal("0.001"))
+        waste_rate = _compute_ingredient_waste_rate(db, ingredient.id)
+        adjusted_qty = (predicted_qty * (Decimal("1.0000") + waste_rate) * safety_multiplier).quantize(
+            Decimal("0.001")
+        )
+        to_buy = max(Decimal("0.000"), adjusted_qty - ingredient.current_stock).quantize(Decimal("0.001"))
         estimated_cost = (to_buy * ingredient.unit_cost).quantize(Decimal("0.01"))
         results.append(
             {
@@ -339,13 +477,72 @@ def forecast_ingredient_needs(db: Session, horizon_days: int = 7) -> list[dict[s
                 "unit": ingredient.unit,
                 "horizon_days": horizon_days,
                 "predicted_quantity": float(predicted_qty),
+                "waste_rate_pct": float((waste_rate * Decimal("100")).quantize(Decimal("0.01"))),
+                "safety_margin_pct": float(safety_margin_pct),
+                "adjusted_quantity": float(adjusted_qty),
                 "current_stock": float(ingredient.current_stock),
                 "recommended_purchase_quantity": float(to_buy),
                 "estimated_purchase_cost": float(estimated_cost),
             }
         )
 
-    return sorted(results, key=lambda r: (r["recommended_purchase_quantity"], r["predicted_quantity"]), reverse=True)
+    return sorted(results, key=lambda r: (r["recommended_purchase_quantity"], r["adjusted_quantity"]), reverse=True)
+
+
+def _bestseller_fallback_products(
+    db: Session,
+    exclude_ids: set[int],
+    limit: int,
+    preferred_category_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Retourne les meilleures ventes actives en repli pour le démarrage à froid."""
+    if limit <= 0:
+        return []
+
+    orders = list(
+        db.scalars(select(Order).where(Order.status.notin_(EXCLUDED_ORDER_STATUSES))).all()
+    )
+    sales_count: dict[int, int] = defaultdict(int)
+    for order in orders:
+        for item in order.items:
+            if item.product_id is not None:
+                sales_count[item.product_id] += item.quantity
+
+    candidates = list(
+        db.scalars(
+            select(Product).where(
+                Product.is_active.is_(True),
+                Product.is_available.is_(True),
+            )
+        ).all()
+    )
+    candidates = [p for p in candidates if p.id not in exclude_ids]
+
+    def sort_key(prod: Product) -> tuple[int, int, int]:
+        same_cat = 1 if (preferred_category_id is not None and prod.category_id == preferred_category_id) else 0
+        return (same_cat, sales_count.get(prod.id, 0), prod.id)
+
+    candidates.sort(key=sort_key, reverse=True)
+    fallback: list[dict[str, Any]] = []
+    for prod in candidates[:limit]:
+        source = (
+            "category_bestseller"
+            if (preferred_category_id is not None and prod.category_id == preferred_category_id)
+            else "global_bestseller"
+        )
+        fallback.append(
+            {
+                "product_id": prod.id,
+                "product_name": prod.name,
+                "base_price": float(prod.base_price),
+                "image_url": prod.image_url,
+                "co_occurrence_count": 0,
+                "confidence": 0.0,
+                "lift": 0.0,
+                "source": source,
+            }
+        )
+    return fallback
 
 
 def recommend_complementary_products(
@@ -353,7 +550,7 @@ def recommend_complementary_products(
     product_id: int,
     limit: int = 5,
 ) -> list[dict[str, Any]]:
-    """Suggère des produits complémentaires par analyse de co-occurrence de panier."""
+    """Suggère des produits complémentaires par co-occurrence avec repli démarrage à froid."""
     target_product = db.get(Product, product_id)
     if target_product is None or not target_product.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
@@ -362,8 +559,6 @@ def recommend_complementary_products(
         db.scalars(select(Order).where(Order.status.notin_(EXCLUDED_ORDER_STATUSES))).all()
     )
     total_orders = len(orders)
-    if total_orders == 0:
-        return []
 
     target_orders_count = 0
     product_order_counts: dict[int, int] = defaultdict(int)
@@ -379,30 +574,124 @@ def recommend_complementary_products(
                 if other_pid != product_id:
                     co_occurrences[other_pid] += 1
 
-    if target_orders_count == 0 or not co_occurrences:
-        return []
-
     recommendations: list[dict[str, Any]] = []
-    for other_pid, co_count in co_occurrences.items():
-        other_product = db.get(Product, other_pid)
-        if other_product is None or not other_product.is_active or not other_product.is_available:
-            continue
-        confidence = co_count / target_orders_count
-        support_other = product_order_counts[other_pid] / total_orders
-        lift = confidence / support_other if support_other > 0 else 0.0
-        recommendations.append(
-            {
-                "product_id": other_product.id,
-                "product_name": other_product.name,
-                "base_price": float(other_product.base_price),
-                "image_url": other_product.image_url,
-                "co_occurrence_count": co_count,
-                "confidence": round(confidence, 4),
-                "lift": round(lift, 4),
-            }
+    included_ids: set[int] = {product_id}
+
+    if total_orders > 0 and target_orders_count > 0:
+        for other_pid, co_count in co_occurrences.items():
+            other_product = db.get(Product, other_pid)
+            if other_product is None or not other_product.is_active or not other_product.is_available:
+                continue
+            confidence = co_count / target_orders_count
+            support_other = product_order_counts[other_pid] / total_orders
+            lift = confidence / support_other if support_other > 0 else 0.0
+            recommendations.append(
+                {
+                    "product_id": other_product.id,
+                    "product_name": other_product.name,
+                    "base_price": float(other_product.base_price),
+                    "image_url": other_product.image_url,
+                    "co_occurrence_count": co_count,
+                    "confidence": round(confidence, 4),
+                    "lift": round(lift, 4),
+                    "source": "co_occurrence",
+                }
+            )
+        recommendations.sort(key=lambda r: (r["co_occurrence_count"], r["lift"]), reverse=True)
+        recommendations = recommendations[:limit]
+        included_ids.update(r["product_id"] for r in recommendations)
+
+    # Repli démarrage à froid si le nombre de suggestions est inférieur à limit
+    if len(recommendations) < limit:
+        recommendations.extend(
+            _bestseller_fallback_products(
+                db=db,
+                exclude_ids=included_ids,
+                limit=limit - len(recommendations),
+                preferred_category_id=target_product.category_id,
+            )
         )
 
-    recommendations.sort(key=lambda r: (r["co_occurrence_count"], r["lift"]), reverse=True)
+    return recommendations[:limit]
+
+
+def recommend_for_customer(
+    db: Session,
+    customer_id: int,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Recommande des produits personnalisés selon l'historique et les favoris d'un client."""
+    customer_orders = list(
+        db.scalars(
+            select(Order).where(
+                Order.customer_id == customer_id,
+                Order.status.notin_(EXCLUDED_ORDER_STATUSES),
+            )
+        ).all()
+    )
+    purchased_ids = {
+        item.product_id
+        for order in customer_orders
+        for item in order.items
+        if item.product_id is not None
+    }
+    favorite_ids = set(
+        db.scalars(
+            select(CustomerFavorite.product_id).where(CustomerFavorite.customer_id == customer_id)
+        ).all()
+    )
+    seed_ids = purchased_ids | favorite_ids
+
+    all_orders = list(
+        db.scalars(select(Order).where(Order.status.notin_(EXCLUDED_ORDER_STATUSES))).all()
+    )
+    co_scores: dict[int, int] = defaultdict(int)
+    if seed_ids:
+        for order in all_orders:
+            order_pids = {item.product_id for item in order.items if item.product_id is not None}
+            if order_pids & seed_ids:
+                for pid in order_pids:
+                    if pid not in purchased_ids:
+                        co_scores[pid] += 1
+
+    recommendations: list[dict[str, Any]] = []
+    included_ids: set[int] = set(purchased_ids)
+
+    for pid, score in sorted(co_scores.items(), key=lambda pair: pair[1], reverse=True):
+        product = db.get(Product, pid)
+        if product is None or not product.is_active or not product.is_available:
+            continue
+        recommendations.append(
+            {
+                "product_id": product.id,
+                "product_name": product.name,
+                "base_price": float(product.base_price),
+                "image_url": product.image_url,
+                "score": score,
+                "source": "personalized_co_occurrence",
+            }
+        )
+        included_ids.add(product.id)
+        if len(recommendations) >= limit:
+            break
+
+    if len(recommendations) < limit:
+        for fb in _bestseller_fallback_products(
+            db=db,
+            exclude_ids=included_ids,
+            limit=limit - len(recommendations),
+        ):
+            recommendations.append(
+                {
+                    "product_id": fb["product_id"],
+                    "product_name": fb["product_name"],
+                    "base_price": fb["base_price"],
+                    "image_url": fb["image_url"],
+                    "score": 0,
+                    "source": fb["source"],
+                }
+            )
+
     return recommendations[:limit]
 
 
@@ -464,4 +753,3 @@ def evaluate_promotions_performance(db: Session) -> dict[str, Any]:
         "baseline_avg_order_value": float(baseline_aov.quantize(Decimal("0.01"))),
         "campaigns": campaigns,
     }
-
