@@ -28,6 +28,33 @@
         }
       }
     },
+    "/api/system/metrics": {
+      "get": {
+        "tags": [
+          "Système"
+        ],
+        "summary": "Get Operational Metrics",
+        "description": "Retourne les métriques opérationnelles (trafic, taux 5xx, disque média, WS, rétention).",
+        "operationId": "get_operational_metrics_api_system_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalMetricsOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/auth/staff/login": {
       "post": {
         "tags": [
@@ -12482,6 +12509,113 @@
           "created_at"
         ],
         "title": "NotificationOut"
+      },
+      "OperationalMetricsOut": {
+        "properties": {
+          "uptime_seconds": {
+            "type": "number",
+            "title": "Uptime Seconds"
+          },
+          "environment": {
+            "type": "string",
+            "title": "Environment"
+          },
+          "sentry_enabled": {
+            "type": "boolean",
+            "title": "Sentry Enabled"
+          },
+          "http_requests_total": {
+            "type": "integer",
+            "title": "Http Requests Total"
+          },
+          "http_2xx_total": {
+            "type": "integer",
+            "title": "Http 2Xx Total"
+          },
+          "http_4xx_total": {
+            "type": "integer",
+            "title": "Http 4Xx Total"
+          },
+          "http_5xx_total": {
+            "type": "integer",
+            "title": "Http 5Xx Total"
+          },
+          "error_rate_5xx_pct": {
+            "type": "number",
+            "title": "Error Rate 5Xx Pct"
+          },
+          "avg_latency_ms": {
+            "type": "number",
+            "title": "Avg Latency Ms"
+          },
+          "last_5xx_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last 5Xx At"
+          },
+          "last_5xx_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last 5Xx Path"
+          },
+          "active_websocket_connections": {
+            "type": "integer",
+            "title": "Active Websocket Connections"
+          },
+          "media_files_count": {
+            "type": "integer",
+            "title": "Media Files Count"
+          },
+          "media_disk_used_bytes": {
+            "type": "integer",
+            "title": "Media Disk Used Bytes"
+          },
+          "media_disk_free_bytes": {
+            "type": "integer",
+            "title": "Media Disk Free Bytes"
+          },
+          "last_retention_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Retention Run At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uptime_seconds",
+          "environment",
+          "sentry_enabled",
+          "http_requests_total",
+          "http_2xx_total",
+          "http_4xx_total",
+          "http_5xx_total",
+          "error_rate_5xx_pct",
+          "avg_latency_ms",
+          "active_websocket_connections",
+          "media_files_count",
+          "media_disk_used_bytes",
+          "media_disk_free_bytes"
+        ],
+        "title": "OperationalMetricsOut",
+        "description": "Métriques opérationnelles légères destinées à la supervision."
       },
       "OrderChannel": {
         "type": "string",

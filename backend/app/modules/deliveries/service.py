@@ -55,6 +55,10 @@ class DeliveryTrackingHub:
             if not bucket:
                 self._connections.pop(order_id, None)
 
+    def active_connections_count(self) -> int:
+        """Retourne le nombre total de connexions WebSocket actives."""
+        return sum(len(bucket) for bucket in self._connections.values())
+
     async def broadcast(self, order_id: int, payload: dict[str, Any]) -> None:
         """Diffuse un événement JSON à tous les abonnés actifs d'une commande."""
         bucket = list(self._connections.get(order_id, ()))

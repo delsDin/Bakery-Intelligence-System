@@ -63,6 +63,9 @@ services:
       - "443:443"
     volumes:
       - ./reverse-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - media_data_prod:/srv/media:ro
+      - frontend_dist:/srv/frontend:ro
+      - caddy_logs:/var/log/caddy
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -75,6 +78,8 @@ services:
 volumes:
   postgres_data_prod:
   media_data_prod:
+  frontend_dist:
+  caddy_logs:
   caddy_data:
   caddy_config:
 

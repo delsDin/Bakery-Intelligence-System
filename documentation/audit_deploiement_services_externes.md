@@ -71,7 +71,9 @@ Le moteur métier backend est solide et validé par la suite de tests automatis�
 * Générer un lockfile (`uv.lock`) et aligner la version Python entre CI, tests locaux et `Dockerfile`.
 * Migrer les appels sortants synchrones bloquants vers `httpx` (avec timeouts et retries contrôlés).
 
-### Étape 4 : Observabilité, durcissement edge et recette préproduction
-* Compléter `deployment/reverse-proxy/Caddyfile` (logs d'accès, limitation de débit edge, service statique frontend).
-* Ajouter le suivi d'erreurs (Sentry ou équivalent), les métriques opérationnelles et un pipeline CI exécutant Pyright, Alembic et pytest.
-* Déployer en préproduction avec sauvegarde/restauration vérifiée avant bascule finale.
+### Étape 4 : Observabilité, durcissement edge et recette préproduction (résolue et testée)
+* [x] `deployment/reverse-proxy/Caddyfile` complété : logs d'accès JSON avec rotation (`roll_size 20mb`, `roll_keep 10`), suppression de l'en-tête `Server`, limite de corps `10MB` sur `/api/*`, service statique direct `/media/*` avec cache immuable et fallback SPA frontend `/srv/frontend` (volumes ajoutés dans `deployment/docker-compose.prod.yml`).
+* [x] Suivi d'erreurs externe optionnel (`SENTRY_DSN`, `send_default_pii=False`) et métriques opérationnelles (`GET /api/system/metrics`, admin uniquement : trafic, taux 5xx, latence moyenne, disque média, connexions WebSocket actives, dernière rétention) dans `backend/app/core/observability.py`.
+* [x] Pipeline CI GitHub Actions (`.github/workflows/backend-ci.yml`) exécutant Pyright, Alembic (`upgrade head`, `check`, `downgrade base`), l'export OpenAPI et `pytest -v`.
+* [x] Script non destructif de recette préproduction (`deployment/scripts/preprod_smoke_check.sh`) et tests dédiés (`backend/tests/test_observability_and_ci_infra.py`).
+* Reste à exécuter en environnement cible : déploiement effectif sur le serveur de préproduction avec exécution de `preprod_smoke_check.sh` et `verify_backup_restore.sh`.

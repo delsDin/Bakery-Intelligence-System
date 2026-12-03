@@ -1,0 +1,53 @@
+name: Backend CI
+
+on:
+  push:
+    branches:
+      - main
+      - backend
+  pull_request:
+    branches:
+      - main
+      - backend
+
+jobs:
+  backend-quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install backend dependencies
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+
+      - name: Run Pyright static type check
+        run: uvx pyright
+
+      - name: Verify Alembic migrations (upgrade, check, downgrade)
+        run: |
+          TMP_DB=$(mktemp /tmp/alembic_ci_XXXXXX.db)
+          DATABASE_URL="sqlite:///$TMP_DB" .venv/bin/alembic upgrade head
+          DATABASE_URL="sqlite:///$TMP_DB" .venv/bin/alembic check
+          DATABASE_URL="sqlite:///$TMP_DB" .venv/bin/alembic downgrade base
+          rm -f "$TMP_DB"
+
+      - name: Verify OpenAPI schema export
+        run: .venv/bin/python scripts/export_openapi.py
+
+      - name: Run automated test suite
+        run: .venv/bin/pytest -v
+

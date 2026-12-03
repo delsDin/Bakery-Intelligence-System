@@ -17,16 +17,21 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_permission
 from app.core.config import settings
 from app.core.database import SessionLocal, engine, get_db
 from app.core.logging import configure_logging
 from app.core.modules import module_registry
-from app.models import Base
+from app.core.observability import capture_exception, init_error_tracking, operational_metrics
+from app.models import Base, User
 from app.modules import register_all_modules
 from app.modules.catalog.service import get_media_root
+from app.modules.core_auth.permissions import CORE_AUDIT_READ
+from app.modules.deliveries.service import tracking_hub
 from app.seed import seed_roles_and_admin
 
 logger = configure_logging("DEBUG" if settings.DEBUG else "INFO")
+init_error_tracking()
 manifests = register_all_modules()
 
 
@@ -90,6 +95,11 @@ async def security_headers_and_access_log(request: Request, call_next):
     if settings.ENVIRONMENT.lower() == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
 
+    operational_metrics.record_request(
+        status_code=response.status_code,
+        duration_ms=duration_ms,
+        path=request.url.path,
+    )
     logger.info(
         "http_request",
         extra={
@@ -108,6 +118,15 @@ async def security_headers_and_access_log(request: Request, call_next):
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Capture toute erreur non gérée pour la journaliser en JSON sans exposer de trace."""
     request_id = getattr(request.state, "request_id", "unknown")
+    operational_metrics.record_request(status_code=500, duration_ms=0.0, path=request.url.path)
+    capture_exception(
+        exc,
+        context={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+        },
+    )
     logger.exception(
         "unhandled_exception",
         exc_info=exc,
@@ -140,6 +159,27 @@ class HealthCheckOut(BaseModel):
     environment: str
 
 
+class OperationalMetricsOut(BaseModel):
+    """Métriques opérationnelles légères destinées à la supervision."""
+
+    uptime_seconds: float
+    environment: str
+    sentry_enabled: bool
+    http_requests_total: int
+    http_2xx_total: int
+    http_4xx_total: int
+    http_5xx_total: int
+    error_rate_5xx_pct: float
+    avg_latency_ms: float
+    last_5xx_at: str | None = None
+    last_5xx_path: str | None = None
+    active_websocket_connections: int
+    media_files_count: int
+    media_disk_used_bytes: int
+    media_disk_free_bytes: int
+    last_retention_run_at: str | None = None
+
+
 @app.get("/health", tags=["Système"], response_model=HealthCheckOut)
 def health_check(db: Session = Depends(get_db)):
     """Vérifie la disponibilité de l'API et de la connexion à la base de données."""
@@ -151,6 +191,19 @@ def health_check(db: Session = Depends(get_db)):
             detail="Base de données inaccessible",
         ) from exc
     return {"status": "ok", "database": "connected", "environment": settings.ENVIRONMENT}
+
+
+@app.get("/api/system/metrics", tags=["Système"], response_model=OperationalMetricsOut)
+def get_operational_metrics(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(CORE_AUDIT_READ)),
+):
+    """Retourne les métriques opérationnelles (trafic, taux 5xx, disque média, WS, rétention)."""
+    return operational_metrics.snapshot(
+        db=db,
+        media_dir=get_media_root(),
+        active_ws_connections=tracking_hub.active_connections_count(),
+    )
 
 
 for _manifest in manifests:

@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     MOBILE_MONEY_WEBHOOK_SECRET: str = ""
     MOBILE_MONEY_CURRENCY: str = "XOF"
 
+    # Observabilité et suivi d'erreurs externe (Sentry optionnel)
+    SENTRY_DSN: str = ""
+    SENTRY_TRACES_SAMPLE_RATE: float = 0.1
+
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"
