@@ -1,7 +1,7 @@
 # Inventaire complet des fonctionnalités actuelles du Backend (regroupé par module)
 
 **Application :** Bakery Intelligence System API (moteur modulaire FastAPI, SQLAlchemy 2.0, PostgreSQL 16, Alembic)  
-**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 153 opérations REST réparties sur 130 chemins, 1 endpoint WebSocket temps réel, 40 tables relationnelles, 14 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 84 tests automatisés (0 avertissement, 0 erreur Pyright).
+**Volume actuel :** 14 modules métier autonomes (`backend/app/modules/`), 153 opérations REST réparties sur 130 chemins, 1 endpoint WebSocket temps réel, 40 tables relationnelles, 14 migrations Alembic, documentation OpenAPI exportée (`documentation/openapi.json`), politique de conservation automatisée et 87 tests automatisés (0 avertissement, 0 erreur Pyright).
 
 ## Partie 1. Modules socles obligatoires (`required=True`)
 

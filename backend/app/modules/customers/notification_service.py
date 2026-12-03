@@ -8,11 +8,8 @@ les événements métier clés.
 """
 
 from email.message import EmailMessage
-import json
 import smtplib
 from typing import Any
-from urllib import error as url_error
-from urllib import request as url_request
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -20,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.http_client import post_json
 from app.models import Customer, Notification, NotificationChannel, Order, OrderStatus
 
 
@@ -51,6 +49,7 @@ def get_channels_status() -> dict[str, dict[str, Any]]:
         "whatsapp": {
             "enabled": settings.WHATSAPP_ENABLED,
             "configured": whatsapp_configured,
+            "template_configured": bool(settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip()),
             "mode": "live" if (settings.WHATSAPP_ENABLED and whatsapp_configured) else inactive_mode,
         },
     }
@@ -88,79 +87,49 @@ def dispatch_email_http(to_email: str, subject: str, body: str) -> tuple[bool, s
     """Envoie un e-mail via une API HTTP JSON générique (Resend, Brevo, Mailgun)."""
     if not (settings.EMAIL_API_URL and settings.EMAIL_API_KEY):
         return False, None, "EMAIL_API_URL ou EMAIL_API_KEY non configuré"
-    payload = json.dumps(
-        {
+    ok, _status_code, parsed, err = post_json(
+        settings.EMAIL_API_URL,
+        payload={
             "from": settings.EMAIL_FROM,
             "to": [to_email],
             "subject": subject,
             "text": body,
-        }
-    ).encode("utf-8")
-    req = url_request.Request(
-        url=settings.EMAIL_API_URL,
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {settings.EMAIL_API_KEY}",
-            "Content-Type": "application/json",
         },
-        method="POST",
+        headers={"Authorization": f"Bearer {settings.EMAIL_API_KEY}"},
+        timeout_seconds=10.0,
+        max_retries=2,
     )
-    try:
-        with url_request.urlopen(req, timeout=10) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            if 200 <= resp.status < 300:
-                ext_id: str | None = None
-                try:
-                    parsed = json.loads(raw)
-                    val = parsed.get("id") or parsed.get("messageId")
-                    ext_id = str(val) if val else None
-                except Exception:
-                    ext_id = None
-                return True, ext_id, None
-            return False, None, f"HTTP {resp.status}"
-    except url_error.HTTPError as exc:
-        return False, None, f"HTTPError {exc.code}"
-    except Exception as exc:
-        return False, None, f"Erreur HTTP Email : {str(exc)[:280]}"
+    if ok:
+        ext_id: str | None = None
+        if parsed:
+            val = parsed.get("id") or parsed.get("messageId")
+            ext_id = str(val) if val else None
+        return True, ext_id, None
+    return False, None, err or "Erreur HTTP Email"
 
 
 def dispatch_sms_http(to_phone: str, message: str) -> tuple[bool, str | None, str | None]:
     """Envoie un SMS via une passerelle HTTP JSON configurable."""
     if not (settings.SMS_API_URL and settings.SMS_API_KEY):
         return False, None, "SMS_API_URL ou SMS_API_KEY non configuré"
-    payload = json.dumps(
-        {
+    ok, _status_code, parsed, err = post_json(
+        settings.SMS_API_URL,
+        payload={
             "sender": settings.SMS_SENDER_ID,
             "to": to_phone,
             "message": message,
-        }
-    ).encode("utf-8")
-    req = url_request.Request(
-        url=settings.SMS_API_URL,
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {settings.SMS_API_KEY}",
-            "Content-Type": "application/json",
         },
-        method="POST",
+        headers={"Authorization": f"Bearer {settings.SMS_API_KEY}"},
+        timeout_seconds=10.0,
+        max_retries=2,
     )
-    try:
-        with url_request.urlopen(req, timeout=10) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            if 200 <= resp.status < 300:
-                ext_id: str | None = None
-                try:
-                    parsed = json.loads(raw)
-                    val = parsed.get("id") or parsed.get("sid") or parsed.get("message_id")
-                    ext_id = str(val) if val else None
-                except Exception:
-                    ext_id = None
-                return True, ext_id, None
-            return False, None, f"HTTP {resp.status}"
-    except url_error.HTTPError as exc:
-        return False, None, f"HTTPError {exc.code}"
-    except Exception as exc:
-        return False, None, f"Erreur HTTP SMS : {str(exc)[:280]}"
+    if ok:
+        ext_id: str | None = None
+        if parsed:
+            val = parsed.get("id") or parsed.get("sid") or parsed.get("message_id")
+            ext_id = str(val) if val else None
+        return True, ext_id, None
+    return False, None, err or "Erreur HTTP SMS"
 
 
 def _dispatch_to_provider(
@@ -168,6 +137,8 @@ def _dispatch_to_provider(
     recipient: str,
     title: str,
     message: str,
+    *,
+    prefer_whatsapp_template: bool = False,
 ) -> tuple[bool, str | None, str | None]:
     """Aiguille l'envoi réel vers l'adaptateur correspondant au canal."""
     if channel == NotificationChannel.EMAIL:
@@ -179,7 +150,19 @@ def _dispatch_to_provider(
     if channel == NotificationChannel.WHATSAPP:
         from app.modules.assistants_whatsapp import whatsapp_service
 
-        return whatsapp_service.dispatch_whatsapp_http(recipient, message)
+        template_name = settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip()
+        if prefer_whatsapp_template and template_name:
+            return whatsapp_service.dispatch_whatsapp_template_http(
+                phone=recipient,
+                template_name=template_name,
+                body_params=[title, message],
+            )
+        return whatsapp_service.dispatch_whatsapp_http(
+            recipient,
+            message,
+            fallback_template=template_name or None,
+            template_params=[title, message],
+        )
     return True, None, None
 
 
@@ -219,9 +202,16 @@ def dispatch_notification_and_update_status(
     title: str,
     message: str,
     session_factory: Any = SessionLocal,
+    prefer_whatsapp_template: bool = False,
 ) -> bool:
     """Exécute l'envoi externe en tâche de fond et met à jour le statut en base."""
-    ok, ext_id, err_detail = _dispatch_to_provider(channel, recipient, title, message)
+    ok, ext_id, err_detail = _dispatch_to_provider(
+        channel,
+        recipient,
+        title,
+        message,
+        prefer_whatsapp_template=prefer_whatsapp_template,
+    )
     with session_factory() as db:
         notif = db.get(Notification, notification_id)
         if notif is not None:
@@ -261,9 +251,14 @@ def send_notification(
     err_detail: str | None = None
     should_dispatch_bg = False
     target_recipient: str | None = None
+    prefer_wa_template = False
 
     if channel != NotificationChannel.IN_APP:
         target_recipient = _resolve_recipient(channel, customer, recipient_email, recipient_phone)
+        if channel == NotificationChannel.WHATSAPP and settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip():
+            from app.modules.assistants_whatsapp import whatsapp_service
+
+            prefer_wa_template = not whatsapp_service.has_recent_whatsapp_session(db, resolved_customer_id)
         if not _is_channel_live(channel):
             if settings.is_production:
                 delivery_status = "echec"
@@ -277,7 +272,13 @@ def send_notification(
             delivery_status = "en_cours"
             should_dispatch_bg = True
         else:
-            ok, ext_id, err_detail = _dispatch_to_provider(channel, target_recipient, title, message)
+            ok, ext_id, err_detail = _dispatch_to_provider(
+                channel,
+                target_recipient,
+                title,
+                message,
+                prefer_whatsapp_template=prefer_wa_template,
+            )
             delivery_status = "envoye" if ok else "echec"
 
     notif = Notification(
@@ -308,6 +309,7 @@ def send_notification(
             notif.title,
             notif.message,
             session_factory,
+            prefer_wa_template,
         )
 
     return notif

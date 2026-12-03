@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     WHATSAPP_ACCESS_TOKEN: str = ""
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_API_VERSION: str = "v21.0"
+    WHATSAPP_DEFAULT_LANGUAGE: str = "fr"
+    WHATSAPP_TEMPLATE_ORDER_UPDATE: str = ""
 
     # Configuration Email (SMTP ou API HTTP JSON)
     EMAIL_ENABLED: bool = False

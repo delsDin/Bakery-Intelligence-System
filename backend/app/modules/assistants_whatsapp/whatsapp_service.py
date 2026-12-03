@@ -6,20 +6,20 @@ livraison Meta (sent/delivered/read/failed), la liaison client, le routage vers
 l'assistant conversationnel et la mise à jour asynchrone des statuts d'envoi.
 """
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
 from typing import Any
-from urllib import error as url_error
-from urllib import request as url_request
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.http_client import post_json
 from app.core.security import normalize_phone
-from app.models import Customer, Notification, NotificationChannel
+from app.models import AssistantSession, Customer, Notification, NotificationChannel
 from app.modules.assistants_whatsapp import assistant_service
 from app.modules.referrals import service as referral_service
 
@@ -84,14 +84,120 @@ def get_or_create_whatsapp_customer(
     return customer
 
 
+def _extract_meta_wamid(parsed: dict[str, Any] | None) -> str | None:
+    """Extrait l'identifiant wamid d'une réponse Meta Graph API."""
+    if not parsed:
+        return None
+    msgs = parsed.get("messages") or []
+    if msgs and isinstance(msgs[0], dict) and msgs[0].get("id"):
+        return str(msgs[0]["id"])
+    return None
+
+
+def _is_meta_outside_24h_error(parsed: dict[str, Any] | None) -> bool:
+    """Détecte l'erreur Meta 131047 (message texte libre hors fenêtre de session 24 h)."""
+    if not parsed:
+        return False
+    err = parsed.get("error")
+    if isinstance(err, dict):
+        return str(err.get("code", "")) == "131047"
+    return False
+
+
+def build_whatsapp_template_payload(
+    phone: str,
+    template_name: str,
+    body_params: list[str],
+    language_code: str | None = None,
+) -> dict[str, Any]:
+    """Construit une charge utile Meta Graph API pour un template approuvé."""
+    lang = (language_code or settings.WHATSAPP_DEFAULT_LANGUAGE or "fr").strip()
+    components: list[dict[str, Any]] = []
+    if body_params:
+        components.append(
+            {
+                "type": "body",
+                "parameters": [{"type": "text", "text": str(param)[:1024]} for param in body_params],
+            }
+        )
+    template_obj: dict[str, Any] = {
+        "name": template_name.strip(),
+        "language": {"code": lang},
+    }
+    if components:
+        template_obj["components"] = components
+    return {
+        "messaging_product": "whatsapp",
+        "to": phone.lstrip("+"),
+        "type": "template",
+        "template": template_obj,
+    }
+
+
+def has_recent_whatsapp_session(
+    db: Session,
+    customer_id: int | None,
+    window_hours: int = 24,
+) -> bool:
+    """Vérifie si le client dispose d'une session WhatsApp active dans les dernières 24 h."""
+    if customer_id is None:
+        return False
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=window_hours)
+    recent = db.scalar(
+        select(AssistantSession.id)
+        .where(
+            AssistantSession.customer_id == customer_id,
+            AssistantSession.channel == "whatsapp",
+            AssistantSession.updated_at >= cutoff,
+        )
+        .limit(1)
+    )
+    return recent is not None
+
+
+def dispatch_whatsapp_template_http(
+    phone: str,
+    template_name: str,
+    body_params: list[str],
+    language_code: str | None = None,
+    max_retries: int = 2,
+) -> tuple[bool, str | None, str | None]:
+    """Envoie un message template approuvé Meta (utilisable hors fenêtre 24 h)."""
+    if not (settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
+        return False, None, "WhatsApp Cloud API non configuré"
+    url = (
+        f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
+        f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
+    )
+    payload = build_whatsapp_template_payload(
+        phone=phone,
+        template_name=template_name,
+        body_params=body_params,
+        language_code=language_code,
+    )
+    ok, _status_code, parsed, err = post_json(
+        url,
+        payload=payload,
+        headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
+        timeout_seconds=10.0,
+        max_retries=max_retries,
+    )
+    if ok:
+        return True, _extract_meta_wamid(parsed), None
+    return False, None, err or "Échec d'envoi template WhatsApp"
+
+
 def dispatch_whatsapp_http(
     phone: str,
     message: str,
     max_retries: int = 2,
+    fallback_template: str | None = None,
+    template_params: list[str] | None = None,
 ) -> tuple[bool, str | None, str | None]:
     """Effectue l'appel HTTP sortant vers l'API Graph de Meta avec reprise bornée.
 
-    Retourne (succes, wamid_sortant, detail_erreur).
+    Si Meta renvoie l'erreur 131047 (hors fenêtre de 24 h) et qu'un template
+    approuvé est configuré, bascule automatiquement sur l'envoi par template.
     """
     if not (settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
         return False, None, "WhatsApp Cloud API non configuré"
@@ -99,49 +205,33 @@ def dispatch_whatsapp_http(
         f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
         f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
     )
-    body = json.dumps(
-        {
-            "messaging_product": "whatsapp",
-            "to": phone.lstrip("+"),
-            "type": "text",
-            "text": {"body": message},
-        }
-    ).encode("utf-8")
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": phone.lstrip("+"),
+        "type": "text",
+        "text": {"body": message},
+    }
+    ok, _status_code, parsed, err = post_json(
+        url,
+        payload=payload,
+        headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
+        timeout_seconds=10.0,
+        max_retries=max_retries,
+    )
+    if ok:
+        return True, _extract_meta_wamid(parsed), None
 
-    last_error: str | None = None
-    attempts = max(1, max_retries)
-    for _ in range(attempts):
-        req = url_request.Request(
-            url=url,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
+    resolved_template = (fallback_template or settings.WHATSAPP_TEMPLATE_ORDER_UPDATE).strip()
+    if resolved_template and _is_meta_outside_24h_error(parsed):
+        params = template_params if template_params is not None else [message]
+        return dispatch_whatsapp_template_http(
+            phone=phone,
+            template_name=resolved_template,
+            body_params=params,
+            max_retries=max_retries,
         )
-        try:
-            with url_request.urlopen(req, timeout=10) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                if 200 <= resp.status < 300:
-                    wamid: str | None = None
-                    try:
-                        parsed = json.loads(raw)
-                        msgs = parsed.get("messages") or []
-                        if msgs and isinstance(msgs[0], dict):
-                            wamid = str(msgs[0].get("id")) if msgs[0].get("id") else None
-                    except Exception:
-                        wamid = None
-                    return True, wamid, None
-                last_error = f"HTTP {resp.status}"
-        except url_error.HTTPError as exc:
-            last_error = f"HTTPError {exc.code}"
-            if 400 <= exc.code < 500:
-                break
-        except Exception as exc:
-            last_error = str(exc)[:300]
 
-    return False, None, last_error or "Échec d'envoi WhatsApp"
+    return False, None, err or "Échec d'envoi WhatsApp"
 
 
 def dispatch_whatsapp_and_update_status(

@@ -66,10 +66,10 @@ Le moteur métier backend est solide et validé par la suite de tests automatis�
 * Implémenter les pilotes spécifiques par fournisseur (contrat JSON, authentification, format de webhook et vérification de signature).
 * Exécuter une recette bout en bout en environnement sandbox (initiation, webhook signé, rapprochement, échec, remboursement).
 
-### Étape 3 : Templates WhatsApp, verrouillage des dépendances et appels non bloquants
-* Ajouter le support des templates approuvés Meta (`type: "template"`) pour les notifications hors fenêtre de 24 h.
-* Générer un lockfile (`uv.lock`) et aligner la version Python entre CI, tests locaux et `Dockerfile`.
-* Migrer les appels sortants synchrones bloquants vers `httpx` (avec timeouts et retries contrôlés).
+### Étape 3 : Templates WhatsApp, verrouillage des dépendances et client httpx (résolue et testée)
+* [x] Support des templates approuvés Meta (`type: "template"`, `WHATSAPP_DEFAULT_LANGUAGE`, `WHATSAPP_TEMPLATE_ORDER_UPDATE`) dans `whatsapp_service.py` avec détection de fenêtre 24 h (`has_recent_whatsapp_session`), bascule automatique sur erreur Meta `131047` et exposition `template_configured` dans `GET /api/notifications/channels-status`.
+* [x] Lockfile `backend/uv.lock` généré et branché en mode gelé dans `backend/Dockerfile` (`uv sync --frozen --no-dev`) et `.github/workflows/backend-ci.yml` (`uv sync --frozen --extra dev`).
+* [x] Migration de tous les appels HTTP sortants (WhatsApp, Email HTTP, SMS HTTP, Mobile Money) vers un client unifié `httpx` (`backend/app/core/http_client.py`) avec timeouts maîtrisés et reprises bornées sur erreurs transitoires (`429`, `5xx`, transport). Validé par `backend/tests/test_whatsapp_templates_and_http_client.py`.
 
 ### Étape 4 : Observabilité, durcissement edge et recette préproduction (résolue et testée)
 * [x] `deployment/reverse-proxy/Caddyfile` complété : logs d'accès JSON avec rotation (`roll_size 20mb`, `roll_keep 10`), suppression de l'en-tête `Server`, limite de corps `10MB` sur `/api/*`, service statique direct `/media/*` avec cache immuable et fallback SPA frontend `/srv/frontend` (volumes ajoutés dans `deployment/docker-compose.prod.yml`).

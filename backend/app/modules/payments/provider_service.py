@@ -9,17 +9,15 @@ réconcilier les callbacks de manière atomique et idempotente.
 from decimal import Decimal
 import hashlib
 import hmac
-import json
 import secrets
 from typing import Any
-from urllib import error as url_error
-from urllib import request as url_request
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.http_client import post_json
 from app.models import (
     AuditLog,
     Customer,
@@ -100,44 +98,34 @@ def call_provider_initiate(
         sim_tx = idempotency_key if idempotency_key.startswith("SIM-MM-") else f"SIM-MM-{secrets.token_hex(8).upper()}"
         return True, sim_tx, f"https://pay.simulated.local/checkout/{sim_tx}", None
 
-    payload = json.dumps(
-        {
+    ok, _status_code, parsed, err = post_json(
+        settings.MOBILE_MONEY_API_URL,
+        payload={
             "provider": settings.MOBILE_MONEY_PROVIDER,
             "reference": payment_reference,
             "order_reference": order_reference,
             "amount": float(amount),
             "currency": settings.MOBILE_MONEY_CURRENCY,
             "phone_number": phone_number,
-        }
-    ).encode("utf-8")
-    req = url_request.Request(
-        url=settings.MOBILE_MONEY_API_URL,
-        data=payload,
+        },
         headers={
             "Authorization": f"Bearer {settings.MOBILE_MONEY_API_KEY}",
-            "Content-Type": "application/json",
             "Idempotency-Key": idempotency_key,
         },
-        method="POST",
+        timeout_seconds=12.0,
+        max_retries=2,
     )
-    try:
-        with url_request.urlopen(req, timeout=12) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            if 200 <= resp.status < 300:
-                parsed = json.loads(raw) if raw else {}
-                tx_id = str(
-                    parsed.get("transaction_id")
-                    or parsed.get("provider_transaction_id")
-                    or parsed.get("id")
-                    or idempotency_key
-                )
-                checkout_url = parsed.get("checkout_url") or parsed.get("payment_url")
-                return True, tx_id, str(checkout_url) if checkout_url else None, None
-            return False, None, None, f"HTTP {resp.status}"
-    except url_error.HTTPError as exc:
-        return False, None, None, f"HTTPError {exc.code}"
-    except Exception as exc:
-        return False, None, None, f"Erreur fournisseur Mobile Money : {str(exc)[:260]}"
+    if ok:
+        body = parsed or {}
+        tx_id = str(
+            body.get("transaction_id")
+            or body.get("provider_transaction_id")
+            or body.get("id")
+            or idempotency_key
+        )
+        checkout_url = body.get("checkout_url") or body.get("payment_url")
+        return True, tx_id, str(checkout_url) if checkout_url else None, None
+    return False, None, None, err or "Erreur fournisseur Mobile Money"
 
 
 def initiate_mobile_money_payment(
