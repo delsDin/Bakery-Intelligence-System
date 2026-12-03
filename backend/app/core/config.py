@@ -5,10 +5,13 @@ Ce module charge et valide les paramètres d'environnement via Pydantic Settings
 """
 
 from functools import lru_cache
+from urllib.parse import urlparse
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SECRET_KEY = "change-me-in-production-use-a-long-random-string"
+DEFAULT_ADMIN_PASSWORD = "ChangeMe123!"
+DEFAULT_WHATSAPP_VERIFY_TOKEN = "bakery-whatsapp-verify-token"
 
 
 class Settings(BaseSettings):
@@ -54,7 +57,7 @@ class Settings(BaseSettings):
 
     # Configuration WhatsApp Cloud API (Meta)
     WHATSAPP_ENABLED: bool = False
-    WHATSAPP_VERIFY_TOKEN: str = "bakery-whatsapp-verify-token"
+    WHATSAPP_VERIFY_TOKEN: str = DEFAULT_WHATSAPP_VERIFY_TOKEN
     WHATSAPP_APP_SECRET: str = ""
     WHATSAPP_ACCESS_TOKEN: str = ""
     WHATSAPP_PHONE_NUMBER_ID: str = ""
@@ -87,20 +90,97 @@ class Settings(BaseSettings):
     MOBILE_MONEY_CURRENCY: str = "XOF"
 
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
-    DEFAULT_ADMIN_PASSWORD: str = "ChangeMe123!"
+    DEFAULT_ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        """Vérifie qu'une clé secrète robuste est définie en environnement de production."""
-        if self.ENVIRONMENT.lower() == "production":
-            if self.SECRET_KEY == DEFAULT_SECRET_KEY or len(self.SECRET_KEY) < 32:
-                raise ValueError(
-                    "En production, SECRET_KEY doit être défini avec une clé aléatoire d'au moins 32 caractères."
+        """Vérifie tous les garde-fous de configuration obligatoires en production."""
+        if self.ENVIRONMENT.lower() != "production":
+            return self
+
+        errors: list[str] = []
+
+        if self.SECRET_KEY == DEFAULT_SECRET_KEY or len(self.SECRET_KEY) < 32:
+            errors.append(
+                "SECRET_KEY doit être défini avec une clé aléatoire d'au moins 32 caractères."
+            )
+
+        if self.DEBUG:
+            errors.append("DEBUG doit être désactivé (false) en production.")
+
+        if self.DEFAULT_ADMIN_PASSWORD == DEFAULT_ADMIN_PASSWORD or len(self.DEFAULT_ADMIN_PASSWORD) < 12:
+            errors.append(
+                "DEFAULT_ADMIN_PASSWORD doit être modifié (12 caractères minimum) en production."
+            )
+
+        origins = self.cors_origins_list
+        if not origins:
+            errors.append("CORS_ORIGINS doit contenir au moins une origine HTTPS explicite en production.")
+        else:
+            for origin in origins:
+                if origin == "*":
+                    errors.append("CORS_ORIGINS ne peut pas contenir '*' en production.")
+                    break
+                parsed = urlparse(origin)
+                host = (parsed.hostname or "").lower()
+                if host in {"localhost", "127.0.0.1", "0.0.0.0"}:
+                    errors.append(
+                        f"CORS_ORIGINS ne peut pas autoriser l'origine locale '{origin}' en production."
+                    )
+                    break
+
+        if self.WHATSAPP_ENABLED:
+            if not self.WHATSAPP_APP_SECRET:
+                errors.append("WHATSAPP_APP_SECRET est requis lorsque WHATSAPP_ENABLED=true.")
+            if not self.WHATSAPP_ACCESS_TOKEN:
+                errors.append("WHATSAPP_ACCESS_TOKEN est requis lorsque WHATSAPP_ENABLED=true.")
+            if not self.WHATSAPP_PHONE_NUMBER_ID:
+                errors.append("WHATSAPP_PHONE_NUMBER_ID est requis lorsque WHATSAPP_ENABLED=true.")
+            if not self.WHATSAPP_VERIFY_TOKEN or self.WHATSAPP_VERIFY_TOKEN == DEFAULT_WHATSAPP_VERIFY_TOKEN:
+                errors.append(
+                    "WHATSAPP_VERIFY_TOKEN doit être personnalisé lorsque WHATSAPP_ENABLED=true."
                 )
+
+        if self.EMAIL_ENABLED:
+            provider = self.EMAIL_PROVIDER.lower()
+            if provider == "smtp":
+                if not self.SMTP_HOST:
+                    errors.append("SMTP_HOST est requis lorsque EMAIL_ENABLED=true avec EMAIL_PROVIDER=smtp.")
+            elif provider == "http_api":
+                if not self.EMAIL_API_URL or not self.EMAIL_API_KEY:
+                    errors.append(
+                        "EMAIL_API_URL et EMAIL_API_KEY sont requis lorsque EMAIL_ENABLED=true avec EMAIL_PROVIDER=http_api."
+                    )
+            else:
+                errors.append("EMAIL_PROVIDER doit valoir 'smtp' ou 'http_api'.")
+            if self.EMAIL_FROM.lower().endswith(".local"):
+                errors.append("EMAIL_FROM doit utiliser un domaine réel (hors .local) en production.")
+
+        if self.SMS_ENABLED:
+            if not self.SMS_API_URL or not self.SMS_API_KEY:
+                errors.append("SMS_API_URL et SMS_API_KEY sont requis lorsque SMS_ENABLED=true.")
+
+        if self.MOBILE_MONEY_ENABLED:
+            if not self.MOBILE_MONEY_API_URL or not self.MOBILE_MONEY_API_KEY:
+                errors.append(
+                    "MOBILE_MONEY_API_URL et MOBILE_MONEY_API_KEY sont requis lorsque MOBILE_MONEY_ENABLED=true."
+                )
+            if not self.MOBILE_MONEY_WEBHOOK_SECRET:
+                errors.append(
+                    "MOBILE_MONEY_WEBHOOK_SECRET est requis lorsque MOBILE_MONEY_ENABLED=true."
+                )
+
+        if errors:
+            raise ValueError("Configuration de production invalide : " + " ".join(errors))
         return self
+
+    @property
+    def is_production(self) -> bool:
+        """Indique si l'application s'exécute en environnement de production."""
+        return self.ENVIRONMENT.lower() == "production"
 
     @property
     def cors_origins_list(self) -> list[str]:

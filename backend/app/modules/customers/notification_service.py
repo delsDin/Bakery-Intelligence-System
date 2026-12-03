@@ -33,23 +33,25 @@ def get_channels_status() -> dict[str, dict[str, Any]]:
     sms_configured = bool(settings.SMS_API_URL and settings.SMS_API_KEY)
     whatsapp_configured = bool(settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
 
+    inactive_mode = "desactive" if settings.is_production else "simule"
+
     return {
         "in_app": {"enabled": True, "configured": True, "mode": "live"},
         "email": {
             "enabled": settings.EMAIL_ENABLED,
             "configured": email_configured,
             "provider": settings.EMAIL_PROVIDER.lower(),
-            "mode": "live" if (settings.EMAIL_ENABLED and email_configured) else "simule",
+            "mode": "live" if (settings.EMAIL_ENABLED and email_configured) else inactive_mode,
         },
         "sms": {
             "enabled": settings.SMS_ENABLED,
             "configured": sms_configured,
-            "mode": "live" if (settings.SMS_ENABLED and sms_configured) else "simule",
+            "mode": "live" if (settings.SMS_ENABLED and sms_configured) else inactive_mode,
         },
         "whatsapp": {
             "enabled": settings.WHATSAPP_ENABLED,
             "configured": whatsapp_configured,
-            "mode": "live" if (settings.WHATSAPP_ENABLED and whatsapp_configured) else "simule",
+            "mode": "live" if (settings.WHATSAPP_ENABLED and whatsapp_configured) else inactive_mode,
         },
     }
 
@@ -263,7 +265,11 @@ def send_notification(
     if channel != NotificationChannel.IN_APP:
         target_recipient = _resolve_recipient(channel, customer, recipient_email, recipient_phone)
         if not _is_channel_live(channel):
-            delivery_status = "simule"
+            if settings.is_production:
+                delivery_status = "echec"
+                err_detail = f"Canal {channel.value} désactivé ou non configuré en production"
+            else:
+                delivery_status = "simule"
         elif not target_recipient:
             delivery_status = "echec"
             err_detail = f"Destinataire manquant pour le canal {channel.value}"

@@ -51,12 +51,13 @@ PROVIDER_STATUS_MAP: dict[str, PaymentStatus] = {
 def get_mobile_money_provider_status() -> dict[str, Any]:
     """Retourne l'état opérationnel de l'adaptateur Mobile Money sans exposer de secrets."""
     configured = bool(settings.MOBILE_MONEY_API_URL and settings.MOBILE_MONEY_API_KEY)
+    inactive_mode = "desactive" if settings.is_production else "simule"
     return {
         "enabled": settings.MOBILE_MONEY_ENABLED,
         "configured": configured,
         "provider": settings.MOBILE_MONEY_PROVIDER.lower(),
         "currency": settings.MOBILE_MONEY_CURRENCY,
-        "mode": "live" if (settings.MOBILE_MONEY_ENABLED and configured) else "simule",
+        "mode": "live" if (settings.MOBILE_MONEY_ENABLED and configured) else inactive_mode,
     }
 
 
@@ -89,6 +90,13 @@ def call_provider_initiate(
     Retourne (succes, provider_transaction_id, checkout_url, error_detail).
     """
     if not (settings.MOBILE_MONEY_ENABLED and settings.MOBILE_MONEY_API_URL and settings.MOBILE_MONEY_API_KEY):
+        if settings.is_production:
+            return (
+                False,
+                None,
+                None,
+                "Service Mobile Money non activé ou incomplètement configuré en production",
+            )
         sim_tx = idempotency_key if idempotency_key.startswith("SIM-MM-") else f"SIM-MM-{secrets.token_hex(8).upper()}"
         return True, sim_tx, f"https://pay.simulated.local/checkout/{sim_tx}", None
 
@@ -147,6 +155,13 @@ def initiate_mobile_money_payment(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Le paiement Mobile Money est actuellement désactivé",
+        )
+    if settings.is_production and not (
+        settings.MOBILE_MONEY_ENABLED and settings.MOBILE_MONEY_API_URL and settings.MOBILE_MONEY_API_KEY
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Le paiement Mobile Money en ligne n'est pas configuré sur cet environnement",
         )
 
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
