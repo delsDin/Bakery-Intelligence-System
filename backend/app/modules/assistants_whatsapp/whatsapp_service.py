@@ -23,7 +23,11 @@ from app.core.http_client import post_json
 from app.core.permissions import permission_registry
 from app.core.security import normalize_phone
 from app.models import AssistantSession, Customer, Notification, NotificationChannel, User
-from app.modules.assistants_whatsapp import actions_service, assistant_service
+from app.modules.assistants_whatsapp import (
+    actions_service,
+    assistant_service,
+    staff_commands_service,
+)
 from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
 from app.modules.referrals import service as referral_service
 
@@ -348,24 +352,59 @@ def _extract_staff_command(text_body: str) -> tuple[bool, str]:
     return True, match.group(1).strip()
 
 
-def _resolve_authorized_staff_by_phone(db: Session, wa_phone: str) -> User | None:
-    """Retourne le membre du personnel actif et habilité correspondant au numéro WhatsApp."""
+def _resolve_active_staff_by_phone(db: Session, wa_phone: str) -> User | None:
+    """Retourne le membre du personnel actif correspondant au numéro WhatsApp."""
     normalized = normalize_phone(wa_phone if wa_phone.startswith("+") else f"+{wa_phone}")
     users = list(
         db.scalars(select(User).where(User.is_active.is_(True), User.phone.is_not(None))).all()
     )
     for user in users:
         if user.phone and normalize_phone(user.phone) == normalized:
-            if permission_registry.has_permission(user.role_codes, ASSISTANT_STAFF_USE):
-                return user
-            return None
+            return user
     return None
 
 
 def _handle_whatsapp_staff_command(db: Session, wa_phone: str, command_text: str) -> dict[str, Any]:
-    """Traite une commande personnel sur WhatsApp sous contrôle RBAC strict."""
-    staff = _resolve_authorized_staff_by_phone(db, wa_phone)
+    """Traite une commande personnel sur WhatsApp sous contrôle RBAC par grade."""
+    staff = _resolve_active_staff_by_phone(db, wa_phone)
     if staff is None:
+        return {
+            "assistant": "staff",
+            "intent": "staff_unauthorized",
+            "answer": "Accès refusé : ce numéro n'est pas autorisé à utiliser l'assistant personnel de l'atelier.",
+            "data": {"authorized": False},
+        }
+
+    has_staff_assistant_perm = permission_registry.has_permission(staff.role_codes, ASSISTANT_STAFF_USE)
+    is_courier_only = (not has_staff_assistant_perm) and ("livreur" in staff.role_codes)
+
+    if is_courier_only:
+        if not command_text:
+            return {
+                "assistant": "staff",
+                "intent": "staff_help",
+                "answer": (
+                    f"Mode livreur actif ({staff.full_name}). Commandes : "
+                    "'/atelier mes livraisons', '/atelier démarrer livraison #<id>', "
+                    "'/atelier livrer #<id> pin <6 chiffres>'."
+                ),
+                "data": {"staff_user_id": staff.id, "role": "livreur"},
+            }
+        courier_reply = staff_commands_service.try_handle_courier_command(
+            db=db,
+            command_text=command_text,
+            staff=staff,
+        )
+        if courier_reply is not None:
+            return courier_reply
+        return {
+            "assistant": "staff",
+            "intent": "staff_unauthorized",
+            "answer": "Accès refusé : votre rôle livreur donne uniquement accès aux commandes de tournée et livraison.",
+            "data": {"authorized": False},
+        }
+
+    if not has_staff_assistant_perm:
         return {
             "assistant": "staff",
             "intent": "staff_unauthorized",
@@ -379,9 +418,9 @@ def _handle_whatsapp_staff_command(db: Session, wa_phone: str, command_text: str
             "intent": "staff_help",
             "answer": (
                 f"Mode atelier actif ({staff.full_name}). Exemples : "
-                "'/atelier alertes stock', '/atelier besoins production', "
-                "'/atelier commandes en attente', '/atelier chiffre d'affaires', "
-                "'/atelier confirmer <id>' ou '/atelier annuler <id>'."
+                "'/atelier alertes stock', '/atelier planning du jour', "
+                "'/atelier commandes à préparer', '/atelier impayés clients', "
+                "'/atelier santé système', '/atelier confirmer <id>'."
             ),
             "data": {"staff_user_id": staff.id},
         }
@@ -413,6 +452,14 @@ def _handle_whatsapp_staff_command(db: Session, wa_phone: str, command_text: str
                 "answer": str(exc.detail),
                 "data": {"action_id": action_id, "status_code": exc.status_code},
             }
+
+    grade_reply = staff_commands_service.try_handle_grade_staff_command(
+        db=db,
+        command_text=command_text,
+        staff=staff,
+    )
+    if grade_reply is not None:
+        return grade_reply
 
     reply = assistant_service.answer_staff_question(db=db, question=command_text, staff=staff)
     if reply.get("intent") == "action_proposed" and reply.get("data", {}).get("action_id"):

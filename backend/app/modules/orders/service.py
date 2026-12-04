@@ -374,7 +374,7 @@ def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
     )
 
 
-def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: int) -> None:
+def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: int | None) -> None:
     """Déduit atomiquement les ingrédients des recettes d'une commande mise en production."""
     required_by_ingredient: dict[int, Decimal] = defaultdict(lambda: Decimal("0.000"))
 
@@ -420,7 +420,7 @@ def _handle_order_cancellation_side_effects(
     db: Session,
     order: Order,
     old_status: OrderStatus,
-    staff_user_id: int,
+    staff_user_id: int | None,
     restock_on_cancel: bool = False,
 ) -> None:
     """Applique les effets de bord cohérents lors d'une annulation ou d'un refus de commande."""
@@ -487,7 +487,7 @@ def transition_order_status(
     db: Session,
     order_id: int,
     new_status: OrderStatus,
-    staff_user_id: int,
+    staff_user_id: int | None,
     auto_deduct_stock: bool = False,
     restock_on_cancel: bool = False,
 ) -> Order:

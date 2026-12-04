@@ -42,6 +42,7 @@ from app.modules.production_inventory import service as inventory_service
 ORDER_REF_RE = re.compile(r"CMD-\d{8}-[A-Z0-9]+", re.IGNORECASE)
 NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)")
 PHONE_RE = re.compile(r"\+?\d[\d\s\-]{6,18}\d")
+PROMO_CODE_RE = re.compile(r"(?:code\s+promo|promo|code)\s+([A-Z0-9_-]{3,32})", re.IGNORECASE)
 
 FRENCH_NUMBER_WORDS: dict[str, int] = {
     "un": 1,
@@ -143,6 +144,19 @@ def _split_full_name(raw_name: str) -> tuple[str, str]:
     return first, last
 
 
+def _recompute_draft_cart(db: Session, draft: dict[str, Any]) -> None:
+    """Recalcule le libellé et le sous-total d'un brouillon multi-produits."""
+    total = Decimal("0.00")
+    parts: list[str] = []
+    for item in draft["items"]:
+        prod = db.get(Product, item["product_id"])
+        unit_price = prod.base_price if prod is not None else Decimal("0.00")
+        total += unit_price * Decimal(item["quantity"])
+        parts.append(f"{item['quantity']}x {item['product_name']}")
+    draft["subtotal"] = str(total.quantize(Decimal("0.01")))
+    draft["summary"] = ", ".join(parts)
+
+
 def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) -> dict[str, Any]:
     """Construit la réponse récapitulative avant confirmation finale."""
     subtotal = Decimal(str(draft["subtotal"]))
@@ -163,6 +177,10 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
         contact_parts.append(f"Client : {draft['recipient_name']}")
     if draft.get("contact_phone"):
         contact_parts.append(f"Tél : {draft['contact_phone']}")
+    if draft.get("promotion_code"):
+        contact_parts.append(f"Promo : {draft['promotion_code']}")
+    if draft.get("custom_message"):
+        contact_parts.append(f"Message : {draft['custom_message']}")
     contact_suffix = f" ({', '.join(contact_parts)})" if contact_parts else ""
 
     return {
@@ -170,8 +188,8 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
         "intent": "order_awaiting_confirmation",
         "answer": (
             f"Récapitulatif : {draft['summary']} {mode_desc}{contact_suffix}. "
-            f"Total : {float(total):.0f} FCFA. "
-            "Confirmez-vous cette commande ? (oui / non, ou indiquez une nouvelle quantité pour modifier)"
+            f"Total estimé : {float(total):.0f} FCFA. "
+            "Confirmez-vous cette commande ? (oui / non, ou 'ajouter ...' / 'code promo ...' / nouvelle quantité)"
         ),
         "data": {
             "session_id": session.id,
@@ -181,6 +199,9 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
             "address": draft.get("address"),
             "recipient_name": draft.get("recipient_name"),
             "contact_phone": draft.get("contact_phone"),
+            "promotion_code": draft.get("promotion_code"),
+            "custom_message": draft.get("custom_message"),
+            "items": draft["items"],
         },
         "suggestions": ["Oui, je confirme", "Non, annuler"],
     }
@@ -331,17 +352,23 @@ def try_handle_customer_order_flow(
                     zone=draft.get("zone_name"),
                     fee=Decimal(str(draft.get("delivery_fee", "0.00"))),
                 )
-            special_notes = (
-                f"Contact commande : {recipient_name} ({contact_phone})"
-                if draft.get("recipient_name") or draft.get("contact_phone")
-                else None
-            )
+            note_parts: list[str] = []
+            if draft.get("recipient_name") or draft.get("contact_phone"):
+                note_parts.append(f"Contact commande : {recipient_name} ({contact_phone})")
+            if draft.get("custom_message"):
+                note_parts.append(f"Message client : {draft['custom_message']}")
+            special_notes = " | ".join(note_parts) if note_parts else None
             payload = OrderCreate(
                 channel=OrderChannel(channel),
                 reception_mode=ReceptionMode(draft["reception_mode"]),
                 special_instructions=special_notes,
+                promotion_code=draft.get("promotion_code"),
                 items=[
-                    OrderItemCreate(product_id=item["product_id"], quantity=item["quantity"])
+                    OrderItemCreate(
+                        product_id=item["product_id"],
+                        quantity=item["quantity"],
+                        custom_message=draft.get("custom_message"),
+                    )
                     for item in draft["items"]
                 ],
                 delivery=delivery_input,
@@ -377,6 +404,50 @@ def try_handle_customer_order_flow(
                 "suggestions": ["Où en sont mes commandes ?", "Quels sont vos horaires ?"],
             }
 
+        # Application d'un code promotionnel avant confirmation
+        promo_match = PROMO_CODE_RE.search(question)
+        if promo_match:
+            draft["promotion_code"] = promo_match.group(1).upper()
+            active_session.draft_json = json.dumps(draft)
+            db.commit()
+            return _build_confirmation_reply(active_session, draft)
+
+        # Ajout d'un message personnalisé sur gâteau / commande
+        if norm.startswith("message") and ":" in question:
+            custom_msg = question.split(":", 1)[1].strip()[:250]
+            if custom_msg:
+                draft["custom_message"] = custom_msg
+                active_session.draft_json = json.dumps(draft)
+                db.commit()
+                return _build_confirmation_reply(active_session, draft)
+
+        # Ajout d'un produit supplémentaire dans le panier multi-produits
+        if any(w in norm for w in ("ajouter", "ajoute", "plus ", "rajoute")):
+            added_prod = _find_matching_product(db, norm)
+            if added_prod is not None:
+                added_qty = _extract_quantity(norm) or 1
+                existing = next((it for it in draft["items"] if it["product_id"] == added_prod.id), None)
+                if existing is not None:
+                    existing["quantity"] += added_qty
+                else:
+                    draft["items"].append(
+                        {"product_id": added_prod.id, "product_name": added_prod.name, "quantity": added_qty}
+                    )
+                _recompute_draft_cart(db, draft)
+                active_session.draft_json = json.dumps(draft)
+                db.commit()
+                return _build_confirmation_reply(active_session, draft)
+
+        # Retrait d'un produit du panier multi-produits
+        if any(w in norm for w in ("retirer", "retire", "supprimer", "enlever")):
+            removed_prod = _find_matching_product(db, norm)
+            if removed_prod is not None and len(draft["items"]) > 1:
+                draft["items"] = [it for it in draft["items"] if it["product_id"] != removed_prod.id]
+                _recompute_draft_cart(db, draft)
+                active_session.draft_json = json.dumps(draft)
+                db.commit()
+                return _build_confirmation_reply(active_session, draft)
+
         # Permettre la correction de quantité ou de produit avant confirmation
         new_qty = _extract_quantity(norm)
         new_product = _find_matching_product(db, norm)
@@ -385,12 +456,16 @@ def try_handle_customer_order_flow(
             target_product = new_product or db.get(Product, current_item["product_id"])
             if target_product is not None:
                 updated_qty = new_qty if new_qty is not None else current_item["quantity"]
-                new_subtotal = (target_product.base_price * Decimal(updated_qty)).quantize(Decimal("0.01"))
-                draft["items"] = [
-                    {"product_id": target_product.id, "product_name": target_product.name, "quantity": updated_qty}
-                ]
-                draft["summary"] = f"{updated_qty}x {target_product.name}"
-                draft["subtotal"] = str(new_subtotal)
+                existing = next((it for it in draft["items"] if it["product_id"] == target_product.id), None)
+                if existing is not None:
+                    existing["quantity"] = updated_qty
+                else:
+                    draft["items"][0] = {
+                        "product_id": target_product.id,
+                        "product_name": target_product.name,
+                        "quantity": updated_qty,
+                    }
+                _recompute_draft_cart(db, draft)
                 active_session.draft_json = json.dumps(draft)
                 db.commit()
                 return _build_confirmation_reply(active_session, draft)
@@ -497,7 +572,11 @@ def try_handle_customer_order_flow(
             "suggestions": ["Retrait à l'atelier", "Livraison"],
         }
 
-    # Étape 1 : détection d'une nouvelle intention de commande
+    # Étape 1 : détection d'une nouvelle intention de commande (hors demandes d'escalade, paiement, avis ou annulation)
+    non_order_markers = ("humain", "conseiller", "service client", "reclamation", "parler a", "payer", "avis", "parrainage", "annuler ma commande")
+    if any(m in norm for m in non_order_markers):
+        return None
+
     order_verbs = ("commander", "je veux", "je voudrais", "achete", "prendre", "passe une commande", "passer commande")
     if not any(v in norm for v in order_verbs):
         return None

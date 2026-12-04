@@ -35,7 +35,10 @@ from app.models import (
     User,
 )
 from app.modules.analytics_ml import ml_service
-from app.modules.assistants_whatsapp import actions_service as assistant_actions_service
+from app.modules.assistants_whatsapp import (
+    actions_service as assistant_actions_service,
+    customer_operations_service,
+)
 from app.modules.production_inventory import service as inventory_service
 
 EXCLUDED_STATUSES: tuple[OrderStatus, ...] = (OrderStatus.CANCELLED, OrderStatus.REFUSED)
@@ -71,6 +74,14 @@ def answer_customer_question(
     )
     if order_flow_reply is not None:
         return order_flow_reply
+
+    extended_reply = customer_operations_service.try_handle_extended_customer_operation(
+        db=db,
+        question=question,
+        customer=customer,
+    )
+    if extended_reply is not None:
+        return extended_reply
 
     norm = _normalize_text(question)
 

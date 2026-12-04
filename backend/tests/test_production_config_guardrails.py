@@ -24,6 +24,7 @@ from app.models import NotificationChannel
 from app.modules.customers import notification_service
 
 VALID_PROD_KWARGS = {
+    "_env_file": None,
     "ENVIRONMENT": "production",
     "DEBUG": False,
     "SECRET_KEY": "A" * 40,
