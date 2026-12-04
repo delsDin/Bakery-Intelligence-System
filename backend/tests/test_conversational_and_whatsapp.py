@@ -221,19 +221,40 @@ def test_whatsapp_webhook_verification_hmac_and_full_order(client, monkeypatch):
         assert resp.status_code == 200
         return resp.json()["replies"][0]
 
-    r1 = send_wa("Je voudrais commander 2 Brownie")
+    r1 = send_wa("Je voudrais commander deux Brownie")
     assert r1["intent"] == "order_collecting_delivery"
+    assert r1["data"]["subtotal"] == 9000.0
 
-    r2 = send_wa("Retrait à l'atelier")
-    assert r2["intent"] == "order_awaiting_confirmation"
-    assert r2["data"]["total_amount"] == 9000.0
+    r2 = send_wa("Une livraison")
+    assert r2["intent"] == "order_collecting_address"
 
-    r3 = send_wa("Oui")
-    assert r3["intent"] == "order_created"
-    assert r3["data"]["channel"] == "whatsapp"
+    r3 = send_wa("Cotonou Fidjrosse Rue 12")
+    assert r3["intent"] == "order_collecting_customer_name"
 
-    # Vérifie que la commande WhatsApp apparaît bien dans le back-office
+    r4 = send_wa("Moussa Diop")
+    assert r4["intent"] == "order_collecting_phone"
+
+    r5 = send_wa("+22997909091")
+    assert r5["intent"] == "order_awaiting_confirmation"
+    assert r5["data"]["total_amount"] == 9000.0
+    assert r5["data"]["address"] == "Cotonou Fidjrosse Rue 12"
+    assert r5["data"]["recipient_name"] == "Moussa Diop"
+    assert r5["data"]["contact_phone"] == "+22997909091"
+
+    # Correction de la quantité avant confirmation finale
+    r6 = send_wa("3 Brownie")
+    assert r6["intent"] == "order_awaiting_confirmation"
+    assert r6["data"]["total_amount"] == 13500.0
+
+    r7 = send_wa("Oui")
+    assert r7["intent"] == "order_created"
+    assert r7["data"]["channel"] == "whatsapp"
+
+    # Vérifie que la commande WhatsApp apparaît bien dans le back-office avec les coordonnées collectées
     wa_orders = client.get("/api/orders?channel=whatsapp", headers=admin_headers).json()
     assert len(wa_orders) == 1
-    assert wa_orders[0]["total_amount"] == "9000.00"
+    assert wa_orders[0]["total_amount"] == "13500.00"
+    assert wa_orders[0]["delivery"]["address"] == "Cotonou Fidjrosse Rue 12"
+    assert wa_orders[0]["delivery"]["recipient_name"] == "Moussa Diop"
+    assert wa_orders[0]["delivery"]["recipient_phone"] == "+22997909091"
 

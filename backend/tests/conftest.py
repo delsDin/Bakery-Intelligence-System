@@ -20,6 +20,10 @@ from app.seed import seed_roles_and_admin
 @pytest.fixture()
 def client():
     settings.ENVIRONMENT = "test"
+    settings.WHATSAPP_ENABLED = False
+    settings.EMAIL_ENABLED = False
+    settings.SMS_ENABLED = False
+    settings.MOBILE_MONEY_ENABLED = False
     login_rate_limiter.reset()
     assistant_rate_limiter.reset()
     tracking_rate_limiter.reset()

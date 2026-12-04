@@ -33,6 +33,7 @@ from app.models import (
     StockMovementType,
     User,
 )
+from app.core.security import normalize_phone
 from app.modules.production_inventory.schemas import StockMovementCreate
 from app.modules.orders.schemas import DeliveryInput, OrderCreate, OrderItemCreate
 from app.modules.orders import service as order_service
@@ -40,6 +41,69 @@ from app.modules.production_inventory import service as inventory_service
 
 ORDER_REF_RE = re.compile(r"CMD-\d{8}-[A-Z0-9]+", re.IGNORECASE)
 NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)")
+PHONE_RE = re.compile(r"\+?\d[\d\s\-]{6,18}\d")
+
+FRENCH_NUMBER_WORDS: dict[str, int] = {
+    "un": 1,
+    "une": 1,
+    "deux": 2,
+    "trois": 3,
+    "quatre": 4,
+    "cinq": 5,
+    "six": 6,
+    "sept": 7,
+    "huit": 8,
+    "neuf": 9,
+    "dix": 10,
+    "onze": 11,
+    "douze": 12,
+    "treize": 13,
+    "quatorze": 14,
+    "quinze": 15,
+    "seize": 16,
+    "vingt": 20,
+}
+
+ACTIVE_ORDER_STATES: tuple[str, ...] = (
+    "collecting_delivery",
+    "collecting_address",
+    "collecting_customer_name",
+    "collecting_phone",
+    "awaiting_confirmation",
+)
+
+DELIVERY_FILLER_WORDS: frozenset[str] = frozenset(
+    {
+        "je",
+        "veux",
+        "voudrais",
+        "souhaite",
+        "prefer",
+        "prefere",
+        "une",
+        "un",
+        "la",
+        "le",
+        "en",
+        "de",
+        "du",
+        "des",
+        "pour",
+        "par",
+        "livraison",
+        "livrer",
+        "livrez",
+        "a",
+        "au",
+        "aux",
+        "svp",
+        "merci",
+        "oui",
+        "domicile",
+        "chez",
+        "moi",
+    }
+)
 
 
 def _normalize(text: str) -> str:
@@ -53,6 +117,128 @@ def _ensure_aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _extract_quantity(norm_text: str) -> int | None:
+    """Extrait une quantité entière exprimée en chiffres ou en toutes lettres en français."""
+    qty_match = NUMBER_RE.search(norm_text)
+    if qty_match:
+        return max(1, int(float(qty_match.group(1).replace(",", "."))))
+    for word, value in FRENCH_NUMBER_WORDS.items():
+        if re.search(rf"\b{word}\b", norm_text):
+            return value
+    return None
+
+
+def _has_explicit_address(norm_text: str) -> bool:
+    """Indique si un message de livraison contient déjà une adresse ou un quartier précis."""
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", norm_text) if tok not in DELIVERY_FILLER_WORDS]
+    return any(len(tok) >= 3 for tok in tokens)
+
+
+def _split_full_name(raw_name: str) -> tuple[str, str]:
+    """Découpe un nom complet saisi par le client en (prénom, nom)."""
+    cleaned = " ".join(raw_name.strip().split())
+    parts = cleaned.split(" ", 1)
+    first = parts[0][:100]
+    last = parts[1][:100] if len(parts) > 1 else "-"
+    return first, last
+
+
+def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) -> dict[str, Any]:
+    """Construit la réponse récapitulative avant confirmation finale."""
+    subtotal = Decimal(str(draft["subtotal"]))
+    fee = Decimal(str(draft.get("delivery_fee", "0.00")))
+    total = subtotal + fee
+
+    if draft["reception_mode"] == "livraison":
+        zone_name = draft.get("zone_name")
+        zone_label = f" (zone {zone_name}, frais {float(fee):.0f} FCFA)" if zone_name else ""
+        addr = draft.get("address")
+        addr_label = f" à l'adresse : {addr}" if addr else ""
+        mode_desc = f"en livraison{zone_label}{addr_label}"
+    else:
+        mode_desc = "en retrait à l'atelier"
+
+    contact_parts: list[str] = []
+    if draft.get("recipient_name"):
+        contact_parts.append(f"Client : {draft['recipient_name']}")
+    if draft.get("contact_phone"):
+        contact_parts.append(f"Tél : {draft['contact_phone']}")
+    contact_suffix = f" ({', '.join(contact_parts)})" if contact_parts else ""
+
+    return {
+        "assistant": "customer",
+        "intent": "order_awaiting_confirmation",
+        "answer": (
+            f"Récapitulatif : {draft['summary']} {mode_desc}{contact_suffix}. "
+            f"Total : {float(total):.0f} FCFA. "
+            "Confirmez-vous cette commande ? (oui / non, ou indiquez une nouvelle quantité pour modifier)"
+        ),
+        "data": {
+            "session_id": session.id,
+            "state": "awaiting_confirmation",
+            "delivery_fee": float(fee),
+            "total_amount": float(total),
+            "address": draft.get("address"),
+            "recipient_name": draft.get("recipient_name"),
+            "contact_phone": draft.get("contact_phone"),
+        },
+        "suggestions": ["Oui, je confirme", "Non, annuler"],
+    }
+
+
+def _advance_order_draft(
+    db: Session,
+    session: AssistantSession,
+    draft: dict[str, Any],
+    customer: Customer,
+    channel: str,
+) -> dict[str, Any]:
+    """Fait avancer la session vers la prochaine information manquante ou le récapitulatif."""
+    if draft.get("reception_mode") == "livraison" and not draft.get("address"):
+        session.draft_json = json.dumps(draft)
+        session.state = "collecting_address"
+        db.commit()
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_address",
+            "answer": "Quelle est votre adresse précise de livraison (quartier, rue ou repère) ?",
+            "data": {"session_id": session.id, "state": "collecting_address"},
+            "suggestions": ["Annuler"],
+        }
+
+    if channel == "whatsapp" and not draft.get("recipient_name"):
+        session.draft_json = json.dumps(draft)
+        session.state = "collecting_customer_name"
+        db.commit()
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_customer_name",
+            "answer": "Quel est votre nom et prénom pour enregistrer la commande ?",
+            "data": {"session_id": session.id, "state": "collecting_customer_name"},
+            "suggestions": ["Annuler"],
+        }
+
+    if channel == "whatsapp" and not draft.get("contact_phone"):
+        session.draft_json = json.dumps(draft)
+        session.state = "collecting_phone"
+        db.commit()
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_phone",
+            "answer": (
+                f"Quel numéro d'appel souhaitez-vous communiquer pour cette commande ? "
+                f"(Répondez 'même' pour utiliser {customer.phone})"
+            ),
+            "data": {"session_id": session.id, "state": "collecting_phone"},
+            "suggestions": ["Même numéro", "Annuler"],
+        }
+
+    session.draft_json = json.dumps(draft)
+    session.state = "awaiting_confirmation"
+    db.commit()
+    return _build_confirmation_reply(session, draft)
+
+
 def _get_active_customer_session(db: Session, customer_id: int, channel: str) -> AssistantSession | None:
     """Retourne la session conversationnelle active et non expirée d'un client."""
     now = datetime.now(timezone.utc)
@@ -61,7 +247,7 @@ def _get_active_customer_session(db: Session, customer_id: int, channel: str) ->
         .where(
             AssistantSession.customer_id == customer_id,
             AssistantSession.channel == channel,
-            AssistantSession.state.in_(["collecting_delivery", "awaiting_confirmation"]),
+            AssistantSession.state.in_(ACTIVE_ORDER_STATES),
         )
         .order_by(AssistantSession.id.desc())
     )
@@ -124,23 +310,36 @@ def try_handle_customer_order_flow(
             "suggestions": ["Quels sont vos produits disponibles ?", "Quelles sont les promotions actives ?"],
         }
 
-    # Étape 3 : confirmation explicite et création réelle de la commande
+    # Étape finale : confirmation explicite, modification de quantité ou création réelle
     if active_session is not None and active_session.state == "awaiting_confirmation" and customer is not None:
+        draft = json.loads(active_session.draft_json)
         if any(w in norm for w in ("oui", "confirme", "valide", "ok", "d'accord", "daccord")):
-            draft = json.loads(active_session.draft_json)
+            recipient_name = draft.get("recipient_name") or f"{customer.first_name} {customer.last_name}".strip()
+            contact_phone = draft.get("contact_phone") or customer.phone
+            if draft.get("recipient_name") and customer.last_name in ("", "-", "WhatsApp"):
+                first, last = _split_full_name(draft["recipient_name"])
+                customer.first_name = first
+                customer.last_name = last
+
             delivery_input = None
             if draft["reception_mode"] == "livraison":
                 delivery_input = DeliveryInput(
-                    recipient_name=f"{customer.first_name} {customer.last_name}",
-                    recipient_phone=customer.phone,
+                    recipient_name=recipient_name,
+                    recipient_phone=contact_phone,
                     address=draft.get("address") or "Adresse à confirmer",
                     zone_id=draft.get("zone_id"),
                     zone=draft.get("zone_name"),
                     fee=Decimal(str(draft.get("delivery_fee", "0.00"))),
                 )
+            special_notes = (
+                f"Contact commande : {recipient_name} ({contact_phone})"
+                if draft.get("recipient_name") or draft.get("contact_phone")
+                else None
+            )
             payload = OrderCreate(
                 channel=OrderChannel(channel),
                 reception_mode=ReceptionMode(draft["reception_mode"]),
+                special_instructions=special_notes,
                 items=[
                     OrderItemCreate(product_id=item["product_id"], quantity=item["quantity"])
                     for item in draft["items"]
@@ -177,68 +376,118 @@ def try_handle_customer_order_flow(
                 },
                 "suggestions": ["Où en sont mes commandes ?", "Quels sont vos horaires ?"],
             }
+
+        # Permettre la correction de quantité ou de produit avant confirmation
+        new_qty = _extract_quantity(norm)
+        new_product = _find_matching_product(db, norm)
+        if new_qty is not None or new_product is not None:
+            current_item = draft["items"][0]
+            target_product = new_product or db.get(Product, current_item["product_id"])
+            if target_product is not None:
+                updated_qty = new_qty if new_qty is not None else current_item["quantity"]
+                new_subtotal = (target_product.base_price * Decimal(updated_qty)).quantize(Decimal("0.01"))
+                draft["items"] = [
+                    {"product_id": target_product.id, "product_name": target_product.name, "quantity": updated_qty}
+                ]
+                draft["summary"] = f"{updated_qty}x {target_product.name}"
+                draft["subtotal"] = str(new_subtotal)
+                active_session.draft_json = json.dumps(draft)
+                db.commit()
+                return _build_confirmation_reply(active_session, draft)
+
         return {
             "assistant": "customer",
             "intent": "order_awaiting_confirmation",
-            "answer": "Répondez 'oui' pour confirmer votre commande ou 'non' pour l'annuler.",
+            "answer": "Répondez 'oui' pour confirmer, 'non' pour annuler, ou indiquez une nouvelle quantité (ex. '2 Tarte Citron').",
             "data": {"session_id": active_session.id, "state": "awaiting_confirmation"},
             "suggestions": ["Oui, je confirme", "Non, annuler"],
         }
 
+    # Étape 2b : collecte de l'adresse de livraison
+    if active_session is not None and active_session.state == "collecting_address" and customer is not None:
+        raw_addr = question.strip()
+        if len(raw_addr) < 3:
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_address",
+                "answer": "Veuillez indiquer une adresse de livraison plus précise (quartier, rue ou repère).",
+                "data": {"session_id": active_session.id, "state": "collecting_address"},
+                "suggestions": ["Annuler"],
+            }
+        draft = json.loads(active_session.draft_json)
+        zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
+        matched_zone = next((z for z in zones if _normalize(z.name) in norm), None)
+        if matched_zone is not None:
+            draft["zone_id"] = matched_zone.id
+            draft["zone_name"] = matched_zone.name
+            draft["delivery_fee"] = str(matched_zone.fee)
+        draft["address"] = raw_addr
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
+    # Étape 2c : collecte du nom et prénom du client
+    if active_session is not None and active_session.state == "collecting_customer_name" and customer is not None:
+        raw_name = " ".join(question.strip().split())
+        if len(raw_name) < 2 or len(raw_name.split()) < 2:
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_customer_name",
+                "answer": "Veuillez indiquer votre prénom et votre nom complet (ex. Amina Diallo).",
+                "data": {"session_id": active_session.id, "state": "collecting_customer_name"},
+                "suggestions": ["Annuler"],
+            }
+        draft = json.loads(active_session.draft_json)
+        draft["recipient_name"] = raw_name
+        first, last = _split_full_name(raw_name)
+        customer.first_name = first
+        customer.last_name = last
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
+    # Étape 2d : collecte du numéro d'appel
+    if active_session is not None and active_session.state == "collecting_phone" and customer is not None:
+        draft = json.loads(active_session.draft_json)
+        if any(w in norm for w in ("meme", "oui", "pareil", "celui", "whatsapp", "identique")):
+            draft["contact_phone"] = customer.phone
+            return _advance_order_draft(db, active_session, draft, customer, channel)
+
+        phone_match = PHONE_RE.search(question)
+        if not phone_match:
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_phone",
+                "answer": (
+                    f"Numéro invalide. Veuillez saisir un numéro d'appel valide "
+                    f"ou répondre 'même' pour utiliser {customer.phone}."
+                ),
+                "data": {"session_id": active_session.id, "state": "collecting_phone"},
+                "suggestions": ["Même numéro", "Annuler"],
+            }
+        draft["contact_phone"] = normalize_phone(phone_match.group(0))
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
     # Étape 2 : collecte du mode de réception (retrait ou livraison + zone)
     if active_session is not None and active_session.state == "collecting_delivery" and customer is not None:
         draft = json.loads(active_session.draft_json)
-        subtotal = Decimal(str(draft["subtotal"]))
 
         if "retrait" in norm or "atelier" in norm:
             draft["reception_mode"] = "retrait"
             draft["delivery_fee"] = "0.00"
-            active_session.draft_json = json.dumps(draft)
-            active_session.state = "awaiting_confirmation"
-            db.commit()
-            return {
-                "assistant": "customer",
-                "intent": "order_awaiting_confirmation",
-                "answer": (
-                    f"Récapitulatif : {draft['summary']} en retrait à l'atelier. "
-                    f"Total : {float(subtotal):.0f} FCFA. Confirmez-vous cette commande ? (oui / non)"
-                ),
-                "data": {"session_id": active_session.id, "state": "awaiting_confirmation", "total_amount": float(subtotal)},
-                "suggestions": ["Oui, je confirme", "Non, annuler"],
-            }
+            return _advance_order_draft(db, active_session, draft, customer, channel)
 
         if "livraison" in norm or "livrer" in norm:
             zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
             matched_zone = next((z for z in zones if _normalize(z.name) in norm), None)
             fee = matched_zone.fee if matched_zone else Decimal("0.00")
-            default_addr = customer.addresses[0].street if customer.addresses else question.strip()
 
             draft["reception_mode"] = "livraison"
             draft["zone_id"] = matched_zone.id if matched_zone else None
             draft["zone_name"] = matched_zone.name if matched_zone else None
             draft["delivery_fee"] = str(fee)
-            draft["address"] = default_addr
-            total = subtotal + fee
+            if _has_explicit_address(norm):
+                draft["address"] = question.strip()
+            else:
+                draft["address"] = None
 
-            active_session.draft_json = json.dumps(draft)
-            active_session.state = "awaiting_confirmation"
-            db.commit()
-            zone_label = f" (zone {matched_zone.name}, frais {float(fee):.0f} FCFA)" if matched_zone else ""
-            return {
-                "assistant": "customer",
-                "intent": "order_awaiting_confirmation",
-                "answer": (
-                    f"Récapitulatif : {draft['summary']} en livraison{zone_label}. "
-                    f"Total : {float(total):.0f} FCFA. Confirmez-vous cette commande ? (oui / non)"
-                ),
-                "data": {
-                    "session_id": active_session.id,
-                    "state": "awaiting_confirmation",
-                    "delivery_fee": float(fee),
-                    "total_amount": float(total),
-                },
-                "suggestions": ["Oui, je confirme", "Non, annuler"],
-            }
+            return _advance_order_draft(db, active_session, draft, customer, channel)
 
         return {
             "assistant": "customer",
@@ -272,8 +521,7 @@ def try_handle_customer_order_flow(
             "suggestions": ["Quels sont vos produits disponibles ?"],
         }
 
-    qty_match = NUMBER_RE.search(norm)
-    quantity = max(1, int(float(qty_match.group(1).replace(",", ".")))) if qty_match else 1
+    quantity = _extract_quantity(norm) or 1
     subtotal = (product.base_price * Decimal(quantity)).quantize(Decimal("0.01"))
     draft = {
         "items": [{"product_id": product.id, "product_name": product.name, "quantity": quantity}],

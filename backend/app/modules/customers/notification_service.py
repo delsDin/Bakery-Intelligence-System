@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.http_client import post_json
-from app.models import Customer, Notification, NotificationChannel, Order, OrderStatus
+from app.models import Customer, Notification, NotificationChannel, Order, OrderChannel, OrderStatus
 
 
 def get_channels_status() -> dict[str, dict[str, Any]]:
@@ -387,6 +387,7 @@ def _notify_customer_multichannel(
     title: str,
     message: str,
     commit: bool = False,
+    skip_whatsapp: bool = False,
 ) -> None:
     """Envoie la notification in-app et relaye sur le meilleur canal externe actif."""
     if customer is None:
@@ -420,7 +421,13 @@ def _notify_customer_multichannel(
             order_id=order_id,
             commit=commit,
         )
-    elif settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID and customer.phone:
+    elif (
+        not skip_whatsapp
+        and settings.WHATSAPP_ENABLED
+        and settings.WHATSAPP_ACCESS_TOKEN
+        and settings.WHATSAPP_PHONE_NUMBER_ID
+        and customer.phone
+    ):
         send_notification(
             db,
             channel=NotificationChannel.WHATSAPP,
@@ -451,6 +458,7 @@ def notify_order_created(db: Session, order: Order) -> None:
         title=f"Confirmation de commande {order.reference}",
         message=message,
         commit=False,
+        skip_whatsapp=(order.channel == OrderChannel.WHATSAPP),
     )
 
 
