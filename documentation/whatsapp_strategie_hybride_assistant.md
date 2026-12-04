@@ -43,8 +43,9 @@ L'assistant WhatsApp du moteur **Bakery Intelligence System** repose sur une arc
 * [x] Commandes personnel par grade (`staff_commands_service.py` + `whatsapp_service.py`) : `livreur` (tournées sans PIN, démarrage et confirmation PIN), `production` (planning du jour, démarrage/clôture fournées, commandes à préparer), `commercial` (détail commande, fiche client), `stocks_finances` (trésorerie, impayés, précision prévisions) et `admin` (santé système, métriques, génération planning, actions en attente).
 * [x] Validé par `backend/tests/test_whatsapp_business_assistant.py` et `backend/tests/test_conversational_and_whatsapp.py`.
 
-### Phase 2 : Brancher l'orchestrateur hybride et l'API IA
-* Ajouter les champs de pilotage dans `ShopSettings` (migration Alembic) et les variables d'environnement API IA.
-* Implémenter l'adaptateur IA avec extraction structurée / outils métier strictement bornés.
-* Implémenter le coupe-circuit et la bascule automatique vers l'assistant métier intégré, avec tests de simulation de panne (`503`, `429`, timeout).
+### Phase 2 : Orchestrateur hybride multi-LLM et coupe-circuit (résolue et testée)
+* [x] Paramètres de pilotage dans `ShopSettings` (`whatsapp_llm_enabled`, `whatsapp_rule_assistant_enabled`, `whatsapp_llm_primary_provider`, `whatsapp_llm_fallback_order`, `whatsapp_llm_timeout_seconds`, migration Alembic `e5c7d9a14b32`).
+* [x] Support multi-fournisseurs dans `llm_orchestrator.py` : **Gemini**, **OpenAI**, **Anthropic (Claude)** et **fournisseur personnalisé compatible OpenAI** (Groq, Mistral, OpenRouter, Ollama).
+* [x] Bascule manuelle (`PATCH /api/settings` ou `/atelier utiliser llm <fournisseur>`, `/atelier activer ia`, `/atelier désactiver ia`) et bascule automatique en cascade entre fournisseurs avec coupe-circuit par fournisseur (`ProviderCircuitBreaker`), puis repli transparent vers l'assistant métier intégré.
+* [x] Endpoints d'observabilité admin `GET /api/assistant/engine-status` et `POST /api/assistant/engine-reset-circuits`, validés par `backend/tests/test_whatsapp_hybrid_llm_orchestrator.py`.
 

@@ -44,6 +44,11 @@ class ShopSettingsOut(BaseModel):
     referral_reward_value: Decimal
     referral_reward_label: str
     referral_min_order_amount: Decimal
+    whatsapp_llm_enabled: bool = False
+    whatsapp_rule_assistant_enabled: bool = True
+    whatsapp_llm_primary_provider: str = "gemini"
+    whatsapp_llm_fallback_order: str | None = "gemini,openai,anthropic,custom"
+    whatsapp_llm_timeout_seconds: int = 8
     about_text: str | None
 
 
@@ -68,7 +73,32 @@ class ShopSettingsUpdate(BaseModel):
     referral_reward_value: Decimal | None = Field(default=None, ge=0)
     referral_reward_label: str | None = None
     referral_min_order_amount: Decimal | None = Field(default=None, ge=0)
+    whatsapp_llm_enabled: bool | None = None
+    whatsapp_rule_assistant_enabled: bool | None = None
+    whatsapp_llm_primary_provider: Literal["gemini", "openai", "anthropic", "custom"] | None = None
+    whatsapp_llm_fallback_order: str | None = Field(default=None, max_length=120)
+    whatsapp_llm_timeout_seconds: int | None = Field(default=None, ge=1, le=30)
     about_text: str | None = None
+
+    @field_validator("whatsapp_llm_fallback_order")
+    @classmethod
+    def validate_llm_fallback_order(cls, value: str | None) -> str | None:
+        """Valide la liste ordonnée des fournisseurs LLM autorisés."""
+        if value is None or not value.strip():
+            return None
+        allowed = {"gemini", "openai", "anthropic", "custom"}
+        parsed: list[str] = []
+        for token in value.split(","):
+            raw = token.strip().lower()
+            if not raw:
+                continue
+            if raw not in allowed:
+                raise ValueError(
+                    "whatsapp_llm_fallback_order ne peut contenir que : gemini, openai, anthropic, custom"
+                )
+            if raw not in parsed:
+                parsed.append(raw)
+        return ",".join(parsed) if parsed else None
 
     @field_validator("closed_weekdays")
     @classmethod

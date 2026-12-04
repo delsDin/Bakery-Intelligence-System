@@ -37,9 +37,11 @@ from app.models import (
     PendingActionStatus,
     ProductionBatch,
     ProductionBatchStatus,
+    ShopSettings,
     User,
 )
 from app.modules.analytics_ml import ml_service
+from app.modules.assistants_whatsapp import llm_orchestrator
 from app.modules.catalog.service import get_media_root
 from app.modules.customers import notification_service
 from app.modules.deliveries.service import tracking_hub
@@ -548,6 +550,83 @@ def try_handle_grade_staff_command(
         }
 
     # --- GRADE ADMIN ---
+    if any(
+        kw in norm
+        for kw in (
+            "statut assistant",
+            "activer ia",
+            "desactiver ia",
+            "utiliser llm",
+            "activer assistant metier",
+            "desactiver assistant metier",
+        )
+    ):
+        if not _has_role(staff):
+            return {
+                "assistant": "staff",
+                "intent": "forbidden",
+                "answer": "Seul un administrateur peut piloter les moteurs d'assistant WhatsApp.",
+                "data": {"authorized": False},
+            }
+        cfg = db.get(ShopSettings, 1)
+        if cfg is None:
+            cfg = ShopSettings(id=1)
+            db.add(cfg)
+            db.flush()
+
+        if "activer ia" in norm:
+            cfg.whatsapp_llm_enabled = True
+            action_label = "whatsapp_llm_enabled=true"
+        elif "desactiver ia" in norm:
+            cfg.whatsapp_llm_enabled = False
+            action_label = "whatsapp_llm_enabled=false"
+        elif "activer assistant metier" in norm:
+            cfg.whatsapp_rule_assistant_enabled = True
+            action_label = "whatsapp_rule_assistant_enabled=true"
+        elif "desactiver assistant metier" in norm:
+            cfg.whatsapp_rule_assistant_enabled = False
+            action_label = "whatsapp_rule_assistant_enabled=false"
+        elif "utiliser llm" in norm:
+            chosen = next((p for p in llm_orchestrator.SUPPORTED_LLM_PROVIDERS if p in norm), None)
+            if chosen is None:
+                return {
+                    "assistant": "staff",
+                    "intent": "assistant_engine_error",
+                    "answer": "Fournisseur LLM invalide. Valeurs acceptées : gemini, openai, anthropic, custom.",
+                    "data": {},
+                }
+            cfg.whatsapp_llm_primary_provider = chosen
+            cfg.whatsapp_llm_enabled = True
+            action_label = f"whatsapp_llm_primary_provider={chosen}"
+        else:
+            action_label = None
+
+        if action_label is not None:
+            db.add(
+                AuditLog(
+                    user_id=staff.id,
+                    action="update_whatsapp_assistant_engine",
+                    entity_type="shop_settings",
+                    entity_id="1",
+                    details=action_label,
+                )
+            )
+            db.commit()
+
+        eng = llm_orchestrator.get_engine_status(db)
+        return {
+            "assistant": "staff",
+            "intent": "assistant_engine_status",
+            "answer": (
+                f"Assistant WhatsApp : mode '{eng['active_mode']}', "
+                f"IA={'ON' if eng['whatsapp_llm_enabled'] else 'OFF'} "
+                f"(principal: {eng['primary_provider']}), "
+                f"métier={'ON' if eng['whatsapp_rule_assistant_enabled'] else 'OFF'}, "
+                f"bascules auto={eng['metrics']['rule_fallbacks_total']}."
+            ),
+            "data": eng,
+        }
+
     if any(kw in norm for kw in ("sante systeme", "metriques", "statut canaux")):
         if not _has_role(staff):
             return {

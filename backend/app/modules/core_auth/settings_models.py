@@ -22,6 +22,10 @@ class ShopSettings(Base, TimestampMixin):
         CheckConstraint("loyalty_orders_threshold >= 1", name="ck_shop_settings_loyalty_threshold_positive"),
         CheckConstraint("referral_reward_value >= 0", name="ck_shop_settings_referral_value_non_negative"),
         CheckConstraint("referral_min_order_amount >= 0", name="ck_shop_settings_referral_min_order_non_negative"),
+        CheckConstraint(
+            "whatsapp_llm_timeout_seconds >= 1 AND whatsapp_llm_timeout_seconds <= 30",
+            name="ck_shop_settings_whatsapp_llm_timeout_range",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -56,6 +60,24 @@ class ShopSettings(Base, TimestampMixin):
     )
     referral_min_order_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2), default=Decimal("5000.00"), server_default="5000.00", nullable=False
+    )
+    whatsapp_llm_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    whatsapp_rule_assistant_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1", nullable=False
+    )
+    whatsapp_llm_primary_provider: Mapped[str] = mapped_column(
+        String(30), default="gemini", server_default="gemini", nullable=False
+    )
+    whatsapp_llm_fallback_order: Mapped[str | None] = mapped_column(
+        String(120),
+        default="gemini,openai,anthropic,custom",
+        server_default="gemini,openai,anthropic,custom",
+        nullable=True,
+    )
+    whatsapp_llm_timeout_seconds: Mapped[int] = mapped_column(
+        Integer, default=8, server_default="8", nullable=False
     )
     about_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 

@@ -26,6 +26,7 @@ from app.models import AssistantSession, Customer, Notification, NotificationCha
 from app.modules.assistants_whatsapp import (
     actions_service,
     assistant_service,
+    llm_orchestrator,
     staff_commands_service,
 )
 from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
@@ -548,12 +549,24 @@ def process_incoming_webhook(
                     )
                     notif_title = "Assistant Personnel WhatsApp"
                 else:
-                    reply = assistant_service.answer_customer_question(
+                    reply = llm_orchestrator.answer_whatsapp_customer_hybrid(
                         db=db,
                         question=text_body,
                         customer=customer,
-                        channel="whatsapp",
                     )
+                    if reply is None:
+                        db.add(
+                            Notification(
+                                customer_id=customer.id,
+                                channel=NotificationChannel.IN_APP,
+                                title="Message WhatsApp entrant (prise en charge humaine)",
+                                message=text_body[:1000],
+                                status="envoye",
+                                external_message_id=dedup_key,
+                            )
+                        )
+                        db.commit()
+                        continue
                     notif_title = "Réponse WhatsApp"
 
                 order_id = reply.get("data", {}).get("order_id")

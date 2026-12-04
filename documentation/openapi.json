@@ -8376,6 +8376,60 @@
         }
       }
     },
+    "/api/assistant/engine-status": {
+      "get": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Get Assistant Engine Status",
+        "description": "Retourne l'état des moteurs IA/métier, les fournisseurs LLM et les coupe-circuits.",
+        "operationId": "get_assistant_engine_status_api_assistant_engine_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantEngineStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/assistant/engine-reset-circuits": {
+      "post": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Reset Assistant Engine Circuits",
+        "description": "Réinitialise manuellement les coupe-circuits des fournisseurs LLM.",
+        "operationId": "reset_assistant_engine_circuits_api_assistant_engine_reset_circuits_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantEngineStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/webhooks/whatsapp": {
       "get": {
         "tags": [
@@ -8572,6 +8626,63 @@
         ],
         "title": "AssistantAnswerOut",
         "description": "Réponse structurée retournée par un assistant intelligent."
+      },
+      "AssistantEngineStatusOut": {
+        "properties": {
+          "active_mode": {
+            "type": "string",
+            "title": "Active Mode"
+          },
+          "whatsapp_llm_enabled": {
+            "type": "boolean",
+            "title": "Whatsapp Llm Enabled"
+          },
+          "whatsapp_rule_assistant_enabled": {
+            "type": "boolean",
+            "title": "Whatsapp Rule Assistant Enabled"
+          },
+          "primary_provider": {
+            "type": "string",
+            "title": "Primary Provider"
+          },
+          "fallback_order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fallback Order"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds"
+          },
+          "providers": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Providers"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metrics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active_mode",
+          "whatsapp_llm_enabled",
+          "whatsapp_rule_assistant_enabled",
+          "primary_provider",
+          "fallback_order",
+          "timeout_seconds",
+          "providers",
+          "metrics"
+        ],
+        "title": "AssistantEngineStatusOut",
+        "description": "État opérationnel des moteurs WhatsApp hybrides (multi-LLM + métier)."
       },
       "AssistantQuestionRequest": {
         "properties": {
@@ -16780,6 +16891,38 @@
             "type": "string",
             "title": "Referral Min Order Amount"
           },
+          "whatsapp_llm_enabled": {
+            "type": "boolean",
+            "title": "Whatsapp Llm Enabled",
+            "default": false
+          },
+          "whatsapp_rule_assistant_enabled": {
+            "type": "boolean",
+            "title": "Whatsapp Rule Assistant Enabled",
+            "default": true
+          },
+          "whatsapp_llm_primary_provider": {
+            "type": "string",
+            "title": "Whatsapp Llm Primary Provider",
+            "default": "gemini"
+          },
+          "whatsapp_llm_fallback_order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Llm Fallback Order",
+            "default": "gemini,openai,anthropic,custom"
+          },
+          "whatsapp_llm_timeout_seconds": {
+            "type": "integer",
+            "title": "Whatsapp Llm Timeout Seconds",
+            "default": 8
+          },
           "about_text": {
             "anyOf": [
               {
@@ -17034,6 +17177,70 @@
               }
             ],
             "title": "Referral Min Order Amount"
+          },
+          "whatsapp_llm_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Llm Enabled"
+          },
+          "whatsapp_rule_assistant_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Rule Assistant Enabled"
+          },
+          "whatsapp_llm_primary_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "gemini",
+                  "openai",
+                  "anthropic",
+                  "custom"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Llm Primary Provider"
+          },
+          "whatsapp_llm_fallback_order": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Llm Fallback Order"
+          },
+          "whatsapp_llm_timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 30.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Llm Timeout Seconds"
           },
           "about_text": {
             "anyOf": [

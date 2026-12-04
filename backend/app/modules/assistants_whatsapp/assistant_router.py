@@ -21,8 +21,13 @@ from app.core.modules import require_module
 from app.core.rate_limit import assistant_rate_limiter
 from app.core.security import decode_access_token
 from app.models import AssistantPendingAction, AuditLog, Customer, PendingActionStatus, User
-from app.modules.assistants_whatsapp import actions_service as assistant_actions_service, assistant_service
+from app.modules.assistants_whatsapp import (
+    actions_service as assistant_actions_service,
+    assistant_service,
+    llm_orchestrator,
+)
 from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
+from app.modules.core_auth.permissions import CORE_SETTINGS_MANAGE
 
 router = APIRouter(prefix="/api/assistant", tags=["Assistants Intelligents"], dependencies=[Depends(require_module("assistants_whatsapp"))])
 
@@ -181,4 +186,45 @@ def cancel_staff_action(
 ):
     """Annule une action en attente sans modifier la base de données."""
     return assistant_actions_service.cancel_staff_action(db=db, action_id=action_id, staff=staff)
+
+
+class AssistantEngineStatusOut(BaseModel):
+    """État opérationnel des moteurs WhatsApp hybrides (multi-LLM + métier)."""
+
+    active_mode: str
+    whatsapp_llm_enabled: bool
+    whatsapp_rule_assistant_enabled: bool
+    primary_provider: str
+    fallback_order: list[str]
+    timeout_seconds: int
+    providers: dict[str, dict[str, Any]]
+    metrics: dict[str, Any]
+
+
+@router.get("/engine-status", response_model=AssistantEngineStatusOut)
+def get_assistant_engine_status(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Retourne l'état des moteurs IA/métier, les fournisseurs LLM et les coupe-circuits."""
+    return llm_orchestrator.get_engine_status(db)
+
+
+@router.post("/engine-reset-circuits", response_model=AssistantEngineStatusOut)
+def reset_assistant_engine_circuits(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Réinitialise manuellement les coupe-circuits des fournisseurs LLM."""
+    llm_orchestrator.llm_circuit_breaker.reset()
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="reset_llm_circuit_breakers",
+            entity_type="assistant_engine",
+            entity_id="whatsapp",
+        )
+    )
+    db.commit()
+    return llm_orchestrator.get_engine_status(db)
 

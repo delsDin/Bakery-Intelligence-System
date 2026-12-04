@@ -95,6 +95,23 @@ class Settings(BaseSettings):
     SENTRY_DSN: str = ""
     SENTRY_TRACES_SAMPLE_RATE: float = 0.1
 
+    # Fournisseurs API LLM pour l'assistant WhatsApp hybride (multi-fournisseurs)
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_API_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
+
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    OPENAI_API_BASE_URL: str = "https://api.openai.com/v1"
+
+    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_MODEL: str = "claude-3-5-haiku-latest"
+    ANTHROPIC_API_BASE_URL: str = "https://api.anthropic.com/v1"
+
+    CUSTOM_LLM_API_KEY: str = ""
+    CUSTOM_LLM_MODEL: str = ""
+    CUSTOM_LLM_API_BASE_URL: str = ""
+
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"
