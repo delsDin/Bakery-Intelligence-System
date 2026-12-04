@@ -10,17 +10,21 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import re
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.http_client import post_json
+from app.core.permissions import permission_registry
 from app.core.security import normalize_phone
-from app.models import AssistantSession, Customer, Notification, NotificationChannel
-from app.modules.assistants_whatsapp import assistant_service
+from app.models import AssistantSession, Customer, Notification, NotificationChannel, User
+from app.modules.assistants_whatsapp import actions_service, assistant_service
+from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
 from app.modules.referrals import service as referral_service
 
 META_STATUS_MAP: dict[str, str] = {
@@ -332,6 +336,97 @@ def _process_delivery_statuses(db: Session, statuses: list[dict[str, Any]]) -> i
     return updated
 
 
+STAFF_PREFIX_RE = re.compile(r"^[!/](?:staff|atelier)\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
+STAFF_ACTION_CMD_RE = re.compile(r"^(confirmer|valider|annuler)\s+#?(\d+)\s*$", re.IGNORECASE)
+
+
+def _extract_staff_command(text_body: str) -> tuple[bool, str]:
+    """Détecte si un message WhatsApp cible l'assistant personnel (/atelier ou /staff)."""
+    match = STAFF_PREFIX_RE.match(text_body.strip())
+    if not match:
+        return False, ""
+    return True, match.group(1).strip()
+
+
+def _resolve_authorized_staff_by_phone(db: Session, wa_phone: str) -> User | None:
+    """Retourne le membre du personnel actif et habilité correspondant au numéro WhatsApp."""
+    normalized = normalize_phone(wa_phone if wa_phone.startswith("+") else f"+{wa_phone}")
+    users = list(
+        db.scalars(select(User).where(User.is_active.is_(True), User.phone.is_not(None))).all()
+    )
+    for user in users:
+        if user.phone and normalize_phone(user.phone) == normalized:
+            if permission_registry.has_permission(user.role_codes, ASSISTANT_STAFF_USE):
+                return user
+            return None
+    return None
+
+
+def _handle_whatsapp_staff_command(db: Session, wa_phone: str, command_text: str) -> dict[str, Any]:
+    """Traite une commande personnel sur WhatsApp sous contrôle RBAC strict."""
+    staff = _resolve_authorized_staff_by_phone(db, wa_phone)
+    if staff is None:
+        return {
+            "assistant": "staff",
+            "intent": "staff_unauthorized",
+            "answer": "Accès refusé : ce numéro n'est pas autorisé à utiliser l'assistant personnel de l'atelier.",
+            "data": {"authorized": False},
+        }
+
+    if not command_text:
+        return {
+            "assistant": "staff",
+            "intent": "staff_help",
+            "answer": (
+                f"Mode atelier actif ({staff.full_name}). Exemples : "
+                "'/atelier alertes stock', '/atelier besoins production', "
+                "'/atelier commandes en attente', '/atelier chiffre d'affaires', "
+                "'/atelier confirmer <id>' ou '/atelier annuler <id>'."
+            ),
+            "data": {"staff_user_id": staff.id},
+        }
+
+    action_match = STAFF_ACTION_CMD_RE.match(command_text)
+    if action_match:
+        verb = action_match.group(1).lower()
+        action_id = int(action_match.group(2))
+        try:
+            if verb in ("confirmer", "valider"):
+                res = actions_service.confirm_staff_action(db=db, action_id=action_id, staff=staff)
+                return {
+                    "assistant": "staff",
+                    "intent": "action_confirmed",
+                    "answer": str(res.get("message") or res.get("summary") or f"Action #{action_id} confirmée."),
+                    "data": res,
+                }
+            res = actions_service.cancel_staff_action(db=db, action_id=action_id, staff=staff)
+            return {
+                "assistant": "staff",
+                "intent": "action_cancelled",
+                "answer": str(res.get("message") or res.get("summary") or f"Action #{action_id} annulée."),
+                "data": res,
+            }
+        except HTTPException as exc:
+            return {
+                "assistant": "staff",
+                "intent": "action_error",
+                "answer": str(exc.detail),
+                "data": {"action_id": action_id, "status_code": exc.status_code},
+            }
+
+    reply = assistant_service.answer_staff_question(db=db, question=command_text, staff=staff)
+    if reply.get("intent") == "action_proposed" and reply.get("data", {}).get("action_id"):
+        action_id = reply["data"]["action_id"]
+        reply = {
+            **reply,
+            "answer": (
+                f"{reply['answer']} "
+                f"(Répondez '/atelier confirmer {action_id}' ou '/atelier annuler {action_id}')"
+            ),
+        }
+    return reply
+
+
 def process_incoming_webhook(
     db: Session,
     payload: dict[str, Any],
@@ -397,17 +492,29 @@ def process_incoming_webhook(
                 if not text_body:
                     continue
 
-                reply = assistant_service.answer_customer_question(
-                    db=db,
-                    question=text_body,
-                    customer=customer,
-                    channel="whatsapp",
-                )
+                is_staff_cmd, staff_cmd_text = _extract_staff_command(text_body)
+                if is_staff_cmd:
+                    reply = _handle_whatsapp_staff_command(
+                        db=db,
+                        wa_phone=sender_phone,
+                        command_text=staff_cmd_text,
+                    )
+                    notif_title = "Assistant Personnel WhatsApp"
+                else:
+                    reply = assistant_service.answer_customer_question(
+                        db=db,
+                        question=text_body,
+                        customer=customer,
+                        channel="whatsapp",
+                    )
+                    notif_title = "Réponse WhatsApp"
+
                 order_id = reply.get("data", {}).get("order_id")
                 send_whatsapp_message(
                     db=db,
                     customer=customer,
                     message=reply["answer"],
+                    title=notif_title,
                     order_id=int(order_id) if order_id is not None else None,
                     background_tasks=background_tasks,
                     external_message_id=dedup_key,

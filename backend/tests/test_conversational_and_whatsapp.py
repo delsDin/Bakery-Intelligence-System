@@ -258,3 +258,78 @@ def test_whatsapp_webhook_verification_hmac_and_full_order(client, monkeypatch):
     assert wa_orders[0]["delivery"]["recipient_name"] == "Moussa Diop"
     assert wa_orders[0]["delivery"]["recipient_phone"] == "+22997909091"
 
+
+def test_whatsapp_staff_assistant_routing_rbac_and_action_confirm(client, monkeypatch):
+    """Vérifie l'accès personnel (/atelier, /staff) sur WhatsApp, l'isolation RBAC et la confirmation d'action."""
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", "meta-staff-secret")
+
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # Création d'un compte admin avec téléphone + un livreur (non autorisé à l'assistant staff)
+    staff_admin_resp = client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Chef Atelier",
+            "email": "chef.wa@bakery-atelier.com",
+            "phone": "+22997111111",
+            "password": "Password123!",
+            "role_codes": ["admin"],
+        },
+    )
+    assert staff_admin_resp.status_code == 201
+    livreur_resp = client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Livreur Test",
+            "email": "livreur.wa@bakery-atelier.com",
+            "phone": "+22997222222",
+            "password": "Password123!",
+            "role_codes": ["livreur"],
+        },
+    )
+    assert livreur_resp.status_code == 201
+
+    cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Cakes Staff", "slug": "cakes-staff"}).json()["id"]
+    prod_id = client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Brownie", "slug": "brownie-staff-wa", "base_price": "4500.00"},
+    ).json()["id"]
+
+    def send_from(phone: str, text: str) -> dict:
+        body = json.dumps(_wa_payload(phone, "User", text)).encode("utf-8")
+        sig = _sign_body(body, "meta-staff-secret")
+        resp = client.post(
+            "/api/webhooks/whatsapp",
+            content=body,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": sig},
+        )
+        assert resp.status_code == 200
+        return resp.json()["replies"][0]
+
+    # 1. Numéro client inconnu -> refusé sur /atelier
+    unauth = send_from("22997999999", "/atelier alertes stock")
+    assert unauth["intent"] == "staff_unauthorized"
+
+    # 2. Livreur sans permission assistants_whatsapp:staff:use -> refusé
+    livreur_denied = send_from("22997222222", "/staff alertes stock")
+    assert livreur_denied["intent"] == "staff_unauthorized"
+
+    # 3. Admin authentifié par téléphone : aide, requête stock, proposition et confirmation d'action
+    help_reply = send_from("22997111111", "/atelier")
+    assert help_reply["intent"] == "staff_help"
+
+    stock_reply = send_from("22997111111", "/atelier alertes stock")
+    assert stock_reply["intent"] == "stock_alerts"
+
+    prop = send_from("22997111111", "/atelier Change le prix du Brownie à 6000")
+    assert prop["intent"] == "action_proposed"
+    action_id = prop["data"]["action_id"]
+    assert f"/atelier confirmer {action_id}" in prop["answer"]
+
+    confirmed = send_from("22997111111", f"/atelier confirmer {action_id}")
+    assert confirmed["intent"] == "action_confirmed"
+    assert client.get(f"/api/products/{prod_id}").json()["base_price"] == "6000.00"
+
