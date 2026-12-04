@@ -6,6 +6,8 @@ bascule automatique en cascade entre fournisseurs via coupe-circuit par
 fournisseur, et repli transparent vers l'assistant métier intégré au backend.
 """
 
+from datetime import datetime, timedelta, timezone
+import inspect
 import json
 import logging
 import threading
@@ -17,8 +19,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.http_client import post_json
-from app.models import Customer, Product, ShopSettings
-from app.modules.assistants_whatsapp import assistant_service
+from app.models import AssistantSession, Customer, DeliveryZone, Product, Promotion, ShopSettings
+from app.modules.assistants_whatsapp import actions_service, assistant_service
 
 logger = logging.getLogger("bakery_api")
 
@@ -159,15 +161,133 @@ def _build_candidate_providers(cfg: ShopSettings | None) -> list[str]:
     return [p for p in ordered if is_provider_configured(p)]
 
 
-def _build_grounded_system_prompt(db: Session, cfg: ShopSettings | None) -> str:
-    """Construit l'instruction système bornée sur les données réelles de l'atelier."""
+CONVERSATION_MEMORY_STATE = "conversation_memory"
+MAX_MEMORY_MESSAGES = 10
+
+STATE_LABELS_FR: dict[str, str] = {
+    "collecting_delivery": "En attente du choix retrait à l'atelier ou livraison (et zone si livraison)",
+    "collecting_address": "En attente de l'adresse précise de livraison (quartier, rue ou repère)",
+    "collecting_customer_name": "En attente du prénom et nom complet du client pour enregistrer la commande",
+    "collecting_phone": "En attente du numéro d'appel (ou la réponse 'même' pour utiliser le numéro WhatsApp)",
+    "awaiting_confirmation": "En attente de la confirmation finale ('oui' pour valider, 'non' pour annuler, ou modification)",
+}
+
+SIDE_QUERY_MAP: dict[str, str] = {
+    "query_catalog": "Quels sont vos produits disponibles ?",
+    "query_promos": "Quelles sont les promotions actives ?",
+    "query_delivery": "Quels sont vos frais, zones de livraison et horaires ?",
+    "query_orders": "Où en sont mes commandes ?",
+    "query_loyalty": "Où en sont mes récompenses de fidélité ?",
+    "pay_order": "Je veux payer ma commande",
+    "escalate_human": "Je veux parler à un conseiller humain",
+}
+
+
+def _ensure_aware(dt: datetime) -> datetime:
+    """Normalise un horodatage naïf en UTC."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def get_conversation_history(
+    db: Session,
+    customer_id: int,
+    *,
+    channel: str = "whatsapp",
+    max_messages: int = MAX_MEMORY_MESSAGES,
+) -> list[dict[str, str]]:
+    """Retourne les derniers échanges (client et assistant) conservés en mémoire glissante."""
+    now = datetime.now(timezone.utc)
+    mem_session = db.scalar(
+        select(AssistantSession)
+        .where(
+            AssistantSession.customer_id == customer_id,
+            AssistantSession.channel == channel,
+            AssistantSession.state == CONVERSATION_MEMORY_STATE,
+        )
+        .order_by(AssistantSession.id.desc())
+    )
+    if mem_session is None:
+        return []
+    if _ensure_aware(mem_session.expires_at) < now:
+        return []
+    try:
+        payload = json.loads(mem_session.draft_json)
+    except Exception:
+        return []
+    raw_msgs = payload.get("messages") if isinstance(payload, dict) else None
+    if not isinstance(raw_msgs, list):
+        return []
+    valid: list[dict[str, str]] = []
+    for item in raw_msgs:
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str):
+            content = item["content"].strip()
+            if content:
+                valid.append({"role": str(item["role"]), "content": content})
+    return valid[-max_messages:]
+
+
+def append_conversation_turn(
+    db: Session,
+    customer_id: int,
+    *,
+    user_message: str,
+    assistant_reply: str,
+    channel: str = "whatsapp",
+    max_messages: int = MAX_MEMORY_MESSAGES,
+) -> None:
+    """Enregistre un tour de conversation (client + réponse) dans la mémoire glissante."""
+    now = datetime.now(timezone.utc)
+    mem_session = db.scalar(
+        select(AssistantSession)
+        .where(
+            AssistantSession.customer_id == customer_id,
+            AssistantSession.channel == channel,
+            AssistantSession.state == CONVERSATION_MEMORY_STATE,
+        )
+        .order_by(AssistantSession.id.desc())
+    )
+    history = get_conversation_history(db, customer_id, channel=channel, max_messages=max_messages)
+    history.append({"role": "user", "content": user_message.strip()[:600]})
+    history.append({"role": "assistant", "content": assistant_reply.strip()[:800]})
+    trimmed = history[-max_messages:]
+
+    expires_at = now + timedelta(hours=4)
+    if mem_session is None:
+        mem_session = AssistantSession(
+            customer_id=customer_id,
+            channel=channel,
+            state=CONVERSATION_MEMORY_STATE,
+            draft_json=json.dumps({"messages": trimmed}, ensure_ascii=False),
+            expires_at=expires_at,
+        )
+        db.add(mem_session)
+    else:
+        mem_session.draft_json = json.dumps({"messages": trimmed}, ensure_ascii=False)
+        mem_session.expires_at = expires_at
+    db.commit()
+
+
+def _build_grounded_system_prompt(
+    db: Session,
+    cfg: ShopSettings | None,
+    customer: Customer | None = None,
+    active_order_ctx: dict[str, Any] | None = None,
+) -> str:
+    """Construit l'instruction système complète, chaleureuse et strictement cadrée sur l'atelier."""
     shop_name = cfg.shop_name if cfg else "Atelier Pâtisserie"
+    opening_hours = (
+        cfg.opening_hours
+        if (cfg and cfg.opening_hours)
+        else "Horaires disponibles sur demande"
+    )
+    min_order_hours = cfg.min_order_hours if cfg else 24
+
     products = list(
         db.scalars(
             select(Product)
             .where(Product.is_active.is_(True), Product.is_available.is_(True))
             .order_by(Product.is_featured.desc(), Product.id.asc())
-            .limit(20)
+            .limit(25)
         ).all()
     )
     catalog_str = (
@@ -175,14 +295,93 @@ def _build_grounded_system_prompt(db: Session, cfg: ShopSettings | None) -> str:
         if products
         else "Catalogue vide"
     )
+
+    zones = list(
+        db.scalars(
+            select(DeliveryZone).where(DeliveryZone.is_active.is_(True)).order_by(DeliveryZone.name)
+        ).all()
+    )
+    zones_str = (
+        ", ".join(f"{z.name} ({float(z.fee):.0f} FCFA)" for z in zones[:10])
+        if zones
+        else "Tarification selon adresse"
+    )
+
+    now = datetime.now(timezone.utc)
+    promos = list(
+        db.scalars(
+            select(Promotion)
+            .where(
+                Promotion.is_active.is_(True),
+                Promotion.start_date <= now,
+                Promotion.end_date >= now,
+            )
+            .order_by(Promotion.end_date.asc())
+            .limit(5)
+        ).all()
+    )
+    promos_str = (
+        ", ".join(
+            f"{p.name}" + (f" (code {p.code})" if p.code else "")
+            for p in promos
+        )
+        if promos
+        else "Aucune promotion active actuellement"
+    )
+
+    customer_lines: list[str] = []
+    if customer is not None:
+        full_name = f"{customer.first_name} {customer.last_name}".strip()
+        customer_lines.append(f"Client actuel : {full_name} (téléphone WhatsApp : {customer.phone}).")
+
+    if active_order_ctx is not None:
+        state = str(active_order_ctx.get("state") or "")
+        draft = active_order_ctx.get("draft") or {}
+        state_desc = STATE_LABELS_FR.get(state, state)
+        customer_lines.append(
+            f"COMMANDE EN COURS (session active) : étape = '{state}' ({state_desc}). "
+            f"Panier = {draft.get('summary') or 'vide'}, sous-total = {draft.get('subtotal') or '0'} FCFA, "
+            f"mode = {draft.get('reception_mode') or 'non défini'}, "
+            f"adresse = {draft.get('address') or 'non définie'}, "
+            f"nom = {draft.get('recipient_name') or 'non défini'}, "
+            f"téléphone = {draft.get('contact_phone') or 'non défini'}."
+        )
+    else:
+        customer_lines.append("COMMANDE EN COURS : aucune session de commande active.")
+
+    context_block = "\n".join(customer_lines)
+
     return (
-        f"Tu es l'assistant WhatsApp de '{shop_name}'. "
-        f"Catalogue réel disponible : {catalog_str}. "
-        "Ne jamais inventer un prix, un produit ou une confirmation de commande. "
-        "Réponds UNIQUEMENT en JSON valide de la forme : "
-        '{"normalized_command": "<commande claire pour le moteur métier ou null>", "direct_reply": "<réponse courte en français ou null>"}. '
-        "Si le client veut commander, consulter le catalogue, un prix, une promo, un suivi, payer ou annuler, "
-        "renseigne 'normalized_command' (ex: 'Je veux commander 2 Tarte Citron') et mets 'direct_reply' à null."
+        f"Tu es le conseiller clientèle WhatsApp humain, chaleureux, naturel et efficace de '{shop_name}'.\n"
+        "REGLES DE CADRAGE STRICTES :\n"
+        "1. Discute naturellement en français, avec des réponses courtes et fluides adaptées à WhatsApp. Lorsque tu listes plusieurs éléments (produits, promotions, zones ou articles), utilise toujours des puces ('- ...', un élément par ligne) au lieu de tout mettre sur une seule ligne.\n"
+        "2. Reste strictement dans le contexte de la pâtisserie (produits, conseils, commandes, livraison, retrait, promotions, fidélité, paiement, suivi). Si le client sort du sujet, recadre-le poliment en une phrase en proposant de l'aider sur nos créations.\n"
+        "3. Ne jamais inventer un produit, un prix, une promotion, un délai ou une référence de commande.\n"
+        "4. Tiens toujours compte de l'historique de conversation et de l'étape de la COMMANDE EN COURS ci-dessous.\n"
+        "   - Si l'étape attend un nom et que le client répond son nom (ex: 'Test AA' ou 'Mon nom est Suk Lol'), utilise action='set_customer_name'.\n"
+        "   - Si l'étape attend un numéro et que le client répond 'même' ou 'oui', utilise action='set_phone' avec use_same_phone=true.\n"
+        "   - Si le client corrige son panier à n'importe quelle étape (ex: 'J'ai dit deux Tartes Citron et 1 gâteau'), utilise action='set_cart' avec TOUS les produits souhaités.\n"
+        "   - Si le client pose une question annexe pendant une commande (ex: 'Je veux promo'), utilise l'action de requête adaptée ('query_promos', 'query_catalog', etc.) sans annuler sa commande.\n\n"
+        f"DONNEES REELLES DE L'ATELIER :\n"
+        f"- Catalogue disponible : {catalog_str}.\n"
+        f"- Zones de livraison : {zones_str}.\n"
+        f"- Promotions actives : {promos_str}.\n"
+        f"- Horaires : {opening_hours}. Délai minimum : {min_order_hours}h.\n"
+        f"{context_block}\n\n"
+        "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
+        "{\n"
+        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_delivery | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
+        '  "items": [{"product_name": "nom exact du catalogue", "quantity": 1}],\n'
+        '  "reception_mode": "retrait | livraison | null",\n'
+        '  "zone_name": "nom de zone ou null",\n'
+        '  "address": "adresse ou null",\n'
+        '  "customer_name": "prénom nom ou null",\n'
+        '  "phone": "numéro ou null",\n'
+        '  "use_same_phone": false,\n'
+        '  "promo_code": "code ou null",\n'
+        '  "custom_message": "message ou null",\n'
+        '  "reply": "réponse naturelle courte en français (utilisée pour action=chat ou en introduction chaleureuse)"\n'
+        "}"
     )
 
 
@@ -209,9 +408,12 @@ def call_llm_provider(
     system_prompt: str,
     user_message: str,
     timeout_seconds: float = 8.0,
+    history: list[dict[str, str]] | None = None,
 ) -> tuple[bool, dict[str, Any] | None, str | None]:
-    """Appelle un fournisseur LLM spécifique et retourne (succes, json_extrait, erreur)."""
+    """Appelle un fournisseur LLM spécifique avec historique glissant et retourne (succes, json_extrait, erreur)."""
     p = provider.lower()
+    turns = history or []
+
     if p == "gemini":
         clean_model = settings.GEMINI_MODEL.strip()
         if clean_model.startswith("models/"):
@@ -222,12 +424,20 @@ def call_llm_provider(
             f"{settings.GEMINI_API_BASE_URL.rstrip('/')}/models/"
             f"{clean_model}:generateContent?key={settings.GEMINI_API_KEY}"
         )
+        contents: list[dict[str, Any]] = [
+            {
+                "role": "model" if msg["role"] == "assistant" else "user",
+                "parts": [{"text": msg["content"]}],
+            }
+            for msg in turns
+        ]
+        contents.append({"role": "user", "parts": [{"text": user_message}]})
         ok, _code, body, err = post_json(
             url,
             payload={
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": user_message}]}],
-                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"},
             },
             timeout_seconds=timeout_seconds,
             max_retries=1,
@@ -247,15 +457,16 @@ def call_llm_provider(
         api_key = settings.OPENAI_API_KEY if p == "openai" else settings.CUSTOM_LLM_API_KEY
         model = settings.OPENAI_MODEL if p == "openai" else settings.CUSTOM_LLM_MODEL
         url = f"{base_url.rstrip('/')}/chat/completions"
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        for msg in turns:
+            messages.append({"role": msg["role"], "content": msg["content"]})
+        messages.append({"role": "user", "content": user_message})
         ok, _code, body, err = post_json(
             url,
             payload={
                 "model": model,
-                "temperature": 0.1,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
+                "temperature": 0.25,
+                "messages": messages,
             },
             headers={"Authorization": f"Bearer {api_key}"},
             timeout_seconds=timeout_seconds,
@@ -272,14 +483,19 @@ def call_llm_provider(
 
     if p == "anthropic":
         url = f"{settings.ANTHROPIC_API_BASE_URL.rstrip('/')}/messages"
+        anth_messages: list[dict[str, str]] = [
+            {"role": msg["role"], "content": msg["content"]}
+            for msg in turns
+        ]
+        anth_messages.append({"role": "user", "content": user_message})
         ok, _code, body, err = post_json(
             url,
             payload={
                 "model": settings.ANTHROPIC_MODEL,
-                "max_tokens": 400,
-                "temperature": 0.1,
+                "max_tokens": 450,
+                "temperature": 0.25,
                 "system": system_prompt,
-                "messages": [{"role": "user", "content": user_message}],
+                "messages": anth_messages,
             },
             headers={
                 "x-api-key": settings.ANTHROPIC_API_KEY,
@@ -350,6 +566,130 @@ def get_engine_status(db: Session) -> dict[str, Any]:
     }
 
 
+def _invoke_llm_with_optional_history(
+    provider: str,
+    *,
+    system_prompt: str,
+    user_message: str,
+    timeout_seconds: float,
+    history: list[dict[str, str]],
+) -> tuple[bool, dict[str, Any] | None, str | None]:
+    """Appelle call_llm_provider en passant l'historique si la signature l'accepte."""
+    sig = inspect.signature(call_llm_provider)
+    if "history" in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    ):
+        return call_llm_provider(
+            provider,
+            system_prompt=system_prompt,
+            user_message=user_message,
+            timeout_seconds=timeout_seconds,
+            history=history,
+        )
+    return call_llm_provider(
+        provider,
+        system_prompt=system_prompt,
+        user_message=user_message,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def _execute_llm_structured_output(
+    db: Session,
+    *,
+    parsed: dict[str, Any],
+    question: str,
+    customer: Customer,
+    provider: str,
+) -> dict[str, Any] | None:
+    """Exécute la sortie structurée du LLM sur les services métier réels."""
+    action = str(parsed.get("action") or "").strip().lower()
+    llm_reply = parsed.get("reply") or parsed.get("direct_reply")
+    clean_llm_reply = llm_reply.strip() if isinstance(llm_reply, str) and llm_reply.strip() else None
+
+    # 1. Actions structurées sur le panier et la commande
+    order_actions = (
+        "set_cart",
+        "add_to_cart",
+        "remove_from_cart",
+        "set_delivery",
+        "set_address",
+        "set_customer_name",
+        "set_phone",
+        "apply_promo",
+        "set_custom_message",
+        "confirm_order",
+        "cancel_order",
+    )
+    if action in order_actions:
+        order_reply = actions_service.apply_structured_order_action(
+            db=db,
+            action=action,
+            payload=parsed,
+            customer=customer,
+            channel="whatsapp",
+        )
+        if order_reply is not None:
+            order_reply["data"] = {
+                **order_reply.get("data", {}),
+                "engine_used": "llm",
+                "llm_provider": provider,
+                "llm_action": action,
+            }
+            return order_reply
+
+    # 2. Requêtes d'information (catalogue, promos, livraison, suivi, fidélité, paiement, escalade)
+    if action in SIDE_QUERY_MAP:
+        query_text = question if action in ("pay_order", "escalate_human", "query_orders") else SIDE_QUERY_MAP[action]
+        info_reply = assistant_service._answer_customer_info_or_operation(
+            db=db,
+            question=query_text,
+            customer=customer,
+        )
+        reminder = actions_service.get_pending_step_prompt(db=db, customer=customer, channel="whatsapp")
+        answer_text = info_reply["answer"]
+        if reminder and reminder not in answer_text:
+            answer_text = f"{answer_text}\n\n{reminder}"
+        return {
+            **info_reply,
+            "answer": answer_text,
+            "data": {
+                **info_reply.get("data", {}),
+                "engine_used": "llm",
+                "llm_provider": provider,
+                "llm_action": action,
+            },
+        }
+
+    # 3. Compatibilité avec l'ancien format normalized_command
+    normalized_cmd = parsed.get("normalized_command")
+    if isinstance(normalized_cmd, str) and normalized_cmd.strip():
+        reply = assistant_service.answer_customer_question(
+            db=db,
+            question=normalized_cmd.strip(),
+            customer=customer,
+            channel="whatsapp",
+        )
+        reply["data"] = {
+            **reply.get("data", {}),
+            "engine_used": "llm",
+            "llm_provider": provider,
+        }
+        return reply
+
+    # 4. Discussion naturelle (action == "chat" ou direct_reply)
+    if clean_llm_reply:
+        return {
+            "assistant": "customer",
+            "intent": "llm_direct_reply",
+            "answer": clean_llm_reply,
+            "data": {"engine_used": "llm", "llm_provider": provider, "llm_action": action or "chat"},
+            "suggestions": ["Quels sont vos produits disponibles ?"],
+        }
+
+    return None
+
+
 def answer_whatsapp_customer_hybrid(
     db: Session,
     *,
@@ -368,9 +708,17 @@ def answer_whatsapp_customer_hybrid(
     if not llm_enabled and not rule_enabled:
         return None
 
+    history = get_conversation_history(db, customer.id, channel="whatsapp")
+    active_order_ctx = actions_service.get_active_order_context(db, customer.id, channel="whatsapp")
+
     if llm_enabled:
         candidates = _build_candidate_providers(cfg)
-        system_prompt = _build_grounded_system_prompt(db, cfg)
+        system_prompt = _build_grounded_system_prompt(
+            db,
+            cfg,
+            customer=customer,
+            active_order_ctx=active_order_ctx,
+        )
         primary = (cfg.whatsapp_llm_primary_provider if cfg else "gemini").strip().lower()
         failure_reasons: list[str] = []
 
@@ -380,39 +728,31 @@ def answer_whatsapp_customer_hybrid(
                 continue
 
             llm_circuit_breaker.record_call()
-            ok, parsed, err = call_llm_provider(
+            ok, parsed, err = _invoke_llm_with_optional_history(
                 provider,
                 system_prompt=system_prompt,
                 user_message=question,
                 timeout_seconds=timeout_seconds,
+                history=history,
             )
             if ok and parsed is not None:
                 llm_circuit_breaker.record_success(provider, switched=(provider != primary))
-                normalized_cmd = parsed.get("normalized_command")
-                direct_reply = parsed.get("direct_reply")
-
-                if isinstance(normalized_cmd, str) and normalized_cmd.strip():
-                    reply = assistant_service.answer_customer_question(
-                        db=db,
-                        question=normalized_cmd.strip(),
-                        customer=customer,
+                structured_reply = _execute_llm_structured_output(
+                    db,
+                    parsed=parsed,
+                    question=question,
+                    customer=customer,
+                    provider=provider,
+                )
+                if structured_reply is not None:
+                    append_conversation_turn(
+                        db,
+                        customer.id,
+                        user_message=question,
+                        assistant_reply=structured_reply["answer"],
                         channel="whatsapp",
                     )
-                    reply["data"] = {
-                        **reply.get("data", {}),
-                        "engine_used": "llm",
-                        "llm_provider": provider,
-                    }
-                    return reply
-
-                if isinstance(direct_reply, str) and direct_reply.strip():
-                    return {
-                        "assistant": "customer",
-                        "intent": "llm_direct_reply",
-                        "answer": direct_reply.strip(),
-                        "data": {"engine_used": "llm", "llm_provider": provider},
-                        "suggestions": ["Quels sont vos produits disponibles ?"],
-                    }
+                    return structured_reply
 
                 llm_circuit_breaker.record_failure(provider, "empty_structured_output")
                 failure_reasons.append(f"{provider}: empty_structured_output")
@@ -436,6 +776,13 @@ def answer_whatsapp_customer_hybrid(
                 "engine_used": "rule_based_fallback",
                 "fallback_reason": fallback_reason,
             }
+            append_conversation_turn(
+                db,
+                customer.id,
+                user_message=question,
+                assistant_reply=reply["answer"],
+                channel="whatsapp",
+            )
             return reply
 
         return {
@@ -457,5 +804,12 @@ def answer_whatsapp_customer_hybrid(
         channel="whatsapp",
     )
     reply["data"] = {**reply.get("data", {}), "engine_used": "rule_based"}
+    append_conversation_turn(
+        db,
+        customer.id,
+        user_message=question,
+        assistant_reply=reply["answer"],
+        channel="whatsapp",
+    )
     return reply
 

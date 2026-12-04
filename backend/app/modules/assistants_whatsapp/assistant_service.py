@@ -75,6 +75,19 @@ def answer_customer_question(
     if order_flow_reply is not None:
         return order_flow_reply
 
+    reply = _answer_customer_info_or_operation(db=db, question=question, customer=customer)
+    reminder = assistant_actions_service.get_pending_step_prompt(db=db, customer=customer, channel=channel)
+    if reminder and reminder not in reply["answer"]:
+        reply = {**reply, "answer": f"{reply['answer']}\n\n{reminder}"}
+    return reply
+
+
+def _answer_customer_info_or_operation(
+    db: Session,
+    question: str,
+    customer: Customer | None = None,
+) -> dict[str, Any]:
+    """Répond aux questions d'information et opérations étendues sans casser un brouillon en cours."""
     extended_reply = customer_operations_service.try_handle_extended_customer_operation(
         db=db,
         question=question,
@@ -222,13 +235,13 @@ def answer_customer_question(
                 "data": {"promotions": []},
                 "suggestions": ["Quels sont vos produits ?", "Quels sont vos horaires ?"],
             }
-        details = ", ".join(
-            f"{p.name} (code {p.code})" if p.code else p.name for p in promos[:5]
+        details = "\n".join(
+            f"- {p.name} (code {p.code})" if p.code else f"- {p.name}" for p in promos[:5]
         )
         return {
             "assistant": "customer",
             "intent": "promotions",
-            "answer": f"Nous avons {len(promos)} offre(s) active(s) : {details}.",
+            "answer": f"Nous avons {len(promos)} offre(s) active(s) :\n{details}",
             "data": {
                 "promotions": [
                     {
@@ -252,17 +265,18 @@ def answer_customer_question(
         opening = cfg.opening_hours if cfg and cfg.opening_hours else "Horaires disponibles sur la page contact"
         min_hours = cfg.min_order_hours if cfg else 24
         zone_summary = (
-            ", ".join(f"{z.name} ({float(z.fee):.0f} FCFA)" for z in zones[:6])
+            "\n" + "\n".join(f"- {z.name} : {float(z.fee):.0f} FCFA" for z in zones[:6])
             if zones
-            else "tarification sur demande selon votre adresse"
+            else " tarification sur demande selon votre adresse."
         )
         return {
             "assistant": "customer",
             "intent": "delivery_and_info",
             "answer": (
-                f"Vous pouvez choisir le retrait à l'atelier ou la livraison. "
-                f"Zones desservies : {zone_summary}. "
-                f"Délai minimum de commande : {min_hours}h. Horaires : {opening}."
+                f"Vous pouvez choisir le retrait à l'atelier ou la livraison.\n"
+                f"Zones desservies :{zone_summary}\n"
+                f"Délai minimum de commande : {min_hours}h.\n"
+                f"Horaires : {opening}."
             ),
             "data": {
                 "min_order_hours": min_hours,
@@ -286,11 +300,11 @@ def answer_customer_question(
                 "data": {"products": []},
                 "suggestions": ["Quels sont vos horaires ?"],
             }
-        names = ", ".join(f"{r['product_name']} ({r['base_price']:.0f} FCFA)" for r in recs)
+        names = "\n".join(f"- {r['product_name']} : {r['base_price']:.0f} FCFA" for r in recs)
         return {
             "assistant": "customer",
             "intent": "recommendations",
-            "answer": f"Voici nos suggestions pour vous : {names}.",
+            "answer": f"Voici nos suggestions pour vous :\n{names}",
             "data": {"products": recs},
             "suggestions": ["Quelles sont les promotions actives ?", "Quels sont vos délais de livraison ?"],
         }
@@ -314,11 +328,11 @@ def answer_customer_question(
                 "data": {"products": []},
                 "suggestions": ["Quels sont vos horaires ?"],
             }
-        listing = ", ".join(f"{p.name} à partir de {float(p.base_price):.0f} FCFA" for p in display)
+        listing = "\n".join(f"- {p.name} : à partir de {float(p.base_price):.0f} FCFA" for p in display)
         return {
             "assistant": "customer",
             "intent": "catalog_search",
-            "answer": f"Voici les produits disponibles : {listing}. Vous pouvez les personnaliser depuis leur fiche produit.",
+            "answer": f"Voici les produits disponibles :\n{listing}\n\nVous pouvez les personnaliser depuis leur fiche produit.",
             "data": {
                 "products": [
                     {
