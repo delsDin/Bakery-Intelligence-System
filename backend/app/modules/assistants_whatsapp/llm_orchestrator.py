@@ -213,9 +213,14 @@ def call_llm_provider(
     """Appelle un fournisseur LLM spécifique et retourne (succes, json_extrait, erreur)."""
     p = provider.lower()
     if p == "gemini":
+        clean_model = settings.GEMINI_MODEL.strip()
+        if clean_model.startswith("models/"):
+            clean_model = clean_model[len("models/") :]
+        if ":" in clean_model:
+            clean_model = clean_model.split(":", 1)[0]
         url = (
             f"{settings.GEMINI_API_BASE_URL.rstrip('/')}/models/"
-            f"{settings.GEMINI_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
+            f"{clean_model}:generateContent?key={settings.GEMINI_API_KEY}"
         )
         ok, _code, body, err = post_json(
             url,
