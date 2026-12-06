@@ -1028,6 +1028,13 @@ def try_handle_customer_order_flow(
                 customer_id=customer.id,
                 created_by_user_id=int(created_by_uid) if created_by_uid is not None else None,
             )
+            from app.modules.assistants_whatsapp import customer_memory_service
+
+            customer_memory_service.record_ordered_products_in_memory(
+                db,
+                customer=customer,
+                product_names=[str(it["product_name"]) for it in draft["items"]],
+            )
             if created_by_uid is not None:
                 db.add(
                     AuditLog(

@@ -24,6 +24,7 @@ from app.models import AssistantPendingAction, AuditLog, Customer, PendingAction
 from app.modules.assistants_whatsapp import (
     actions_service as assistant_actions_service,
     assistant_service,
+    customer_memory_service,
     escalation_service,
     llm_orchestrator,
 )
@@ -374,4 +375,62 @@ def resume_assistant_for_customer(
     )
     db.commit()
     return {"customer_id": customer_id, "resumed_handoffs": count}
+
+
+class ConversationMessageOut(BaseModel):
+    """Message enregistré dans le fil conversationnel d'un client."""
+
+    id: int
+    customer_id: int
+    channel: str
+    role: str
+    content: str
+    created_at: str
+
+
+class CustomerMemoryEraseOut(BaseModel):
+    """Confirmation d'effacement RGPD de la mémoire conversationnelle d'un client."""
+
+    customer_id: int
+    deleted_messages: int
+    preferences_cleared: bool
+
+
+@router.get("/conversations/{customer_id}", response_model=list[ConversationMessageOut])
+def get_customer_conversation_history(
+    customer_id: int,
+    channel: str | None = None,
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+):
+    """Consulte l'historique conversationnel persistant d'un client (paginé)."""
+    return customer_memory_service.list_conversation_messages(
+        db,
+        customer_id=customer_id,
+        channel=channel,
+        skip=skip,
+        limit=limit,
+    )
+
+
+@router.delete("/conversations/{customer_id}", response_model=CustomerMemoryEraseOut)
+def erase_customer_conversation_memory(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Efface les messages et préférences mémorisées d'un client (droit à l'effacement RGPD)."""
+    res = customer_memory_service.erase_customer_assistant_memory(db, customer_id=customer_id)
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="erase_customer_assistant_memory",
+            entity_type="customer",
+            entity_id=str(customer_id),
+        )
+    )
+    db.commit()
+    return res
 

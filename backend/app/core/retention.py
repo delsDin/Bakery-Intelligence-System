@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import (
+    AssistantConversationMessage,
     AssistantPendingAction,
     AssistantSession,
     AuditLog,
@@ -94,6 +95,7 @@ def run_data_retention_policy(
     )
     behavior_cond = UserBehaviorEvent.created_at < behavior_cutoff
     notif_cond = Notification.created_at < notif_cutoff
+    conv_msg_cond = AssistantConversationMessage.created_at < notif_cutoff
     forecast_cond = SalesForecast.created_at < forecast_cutoff
     audit_cond = AuditLog.created_at < audit_cutoff
 
@@ -110,6 +112,9 @@ def run_data_retention_policy(
             ),
             "notifications": int(
                 db.scalar(select(func.count(Notification.id)).where(notif_cond)) or 0
+            ),
+            "conversation_messages": int(
+                db.scalar(select(func.count(AssistantConversationMessage.id)).where(conv_msg_cond)) or 0
             ),
             "sales_forecasts": int(
                 db.scalar(select(func.count(SalesForecast.id)).where(forecast_cond)) or 0
@@ -150,6 +155,10 @@ def run_data_retention_policy(
         CursorResult[Any],
         db.execute(delete(Notification).where(notif_cond)),
     )
+    del_conv_msgs = cast(
+        CursorResult[Any],
+        db.execute(delete(AssistantConversationMessage).where(conv_msg_cond)),
+    )
     del_forecasts = cast(
         CursorResult[Any],
         db.execute(delete(SalesForecast).where(forecast_cond)),
@@ -182,6 +191,7 @@ def run_data_retention_policy(
             "expired_assistant_actions": int(del_actions.rowcount or 0),
             "behavior_events": int(del_behavior.rowcount or 0),
             "notifications": int(del_notifs.rowcount or 0),
+            "conversation_messages": int(del_conv_msgs.rowcount or 0),
             "sales_forecasts": int(del_forecasts.rowcount or 0),
             "audit_logs_eligible": len(audit_eligible_rows),
             "audit_logs_purged": audit_purged,

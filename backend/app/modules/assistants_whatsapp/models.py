@@ -144,3 +144,20 @@ class WhatsAppInboundMessage(Base, TimestampMixin):
     )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+class AssistantConversationMessage(Base, TimestampMixin):
+    """Historique persistant des échanges client/personnel avec l'assistant (mémoire et suivi)."""
+
+    __tablename__ = "assistant_conversation_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    customer_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("customers.id", name="fk_assistant_conversation_messages_customer_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    channel: Mapped[str] = mapped_column(String(30), default="whatsapp", nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+

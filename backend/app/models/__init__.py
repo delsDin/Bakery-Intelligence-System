@@ -7,6 +7,7 @@ qu'Alembic et SQLAlchemy disposent du schéma relationnel complet.
 from app.models.base import Base
 from app.modules.analytics_ml.models import CustomerSegment, SalesForecast
 from app.modules.assistants_whatsapp.models import (
+    AssistantConversationMessage,
     AssistantEscalationRecipient,
     AssistantHumanHandoff,
     AssistantPendingAction,
@@ -99,6 +100,7 @@ __all__ = [
     "ReferralStatus",
     "WalletTransaction",
     "WalletTransactionType",
+    "AssistantConversationMessage",
     "AssistantEscalationRecipient",
     "AssistantHumanHandoff",
     "AssistantSession",

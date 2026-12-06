@@ -39,6 +39,7 @@ from app.modules.analytics_ml import ml_service
 from app.modules.assistants_whatsapp import (
     actions_service as assistant_actions_service,
     customer_operations_service,
+    knowledge_service,
 )
 from app.modules.production_inventory import service as inventory_service
 
@@ -164,6 +165,20 @@ def answer_customer_info_or_operation(
     norm_photo = _normalize_text(question)
     if _contains_any(norm_photo, ("photo", "image", "montre", "voir le ", "voir la ", "apercu")):
         return build_product_photo_reply(db=db, product_query=question, customer=customer)
+
+    if _contains_any(
+        norm_photo,
+        ("allergen", "allergie", "gluten", "lactose", "halal", "alcool", "conserv", "frigo", "mariage", "bapteme", "parts"),
+    ):
+        kb_docs = knowledge_service.search_knowledge(question, top_k=1)
+        if kb_docs:
+            return {
+                "assistant": "customer",
+                "intent": "knowledge_answer",
+                "answer": knowledge_service.format_knowledge_excerpt(kb_docs),
+                "data": {"knowledge_slugs": [d.slug for d in kb_docs]},
+                "suggestions": ["Quels sont vos produits disponibles ?", "Parler à un conseiller humain"],
+            }
 
     norm = _normalize_text(question)
 

@@ -22,7 +22,13 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.http_client import post_json
 from app.models import AssistantSession, Customer, DeliveryZone, Product, ProductOption, Promotion, ShopSettings, User
-from app.modules.assistants_whatsapp import actions_service, assistant_service, escalation_service
+from app.modules.assistants_whatsapp import (
+    actions_service,
+    assistant_service,
+    customer_memory_service,
+    escalation_service,
+    knowledge_service,
+)
 
 logger = logging.getLogger("bakery_api")
 
@@ -217,6 +223,9 @@ class LLMStructuredOutput(BaseModel):
     skip_customization: bool = False
     requested_date: str | None = None
     requested_slot: str | None = None
+    knowledge_topic: str | None = None
+    preference_category: str | None = None
+    preference_value: str | None = None
     promo_code: str | None = None
     custom_message: str | None = None
     reply: str | None = None
@@ -289,35 +298,13 @@ def get_conversation_history(
     channel: str = "whatsapp",
     max_messages: int = MAX_MEMORY_MESSAGES,
 ) -> list[dict[str, str]]:
-    """Retourne les derniers échanges (client et assistant) conservés en mémoire glissante."""
-    now = datetime.now(timezone.utc)
-    mem_session = db.scalar(
-        select(AssistantSession)
-        .where(
-            AssistantSession.customer_id == customer_id,
-            AssistantSession.channel == channel,
-            AssistantSession.state == CONVERSATION_MEMORY_STATE,
-        )
-        .order_by(AssistantSession.id.desc())
+    """Retourne les derniers échanges (client et assistant) depuis assistant_conversation_messages."""
+    return customer_memory_service.get_recent_messages(
+        db,
+        customer_id=customer_id,
+        channel=channel,
+        limit=max_messages,
     )
-    if mem_session is None:
-        return []
-    if _ensure_aware(mem_session.expires_at) < now:
-        return []
-    try:
-        payload = json.loads(mem_session.draft_json)
-    except Exception:
-        return []
-    raw_msgs = payload.get("messages") if isinstance(payload, dict) else None
-    if not isinstance(raw_msgs, list):
-        return []
-    valid: list[dict[str, str]] = []
-    for item in raw_msgs:
-        if isinstance(item, dict) and item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str):
-            content = item["content"].strip()
-            if content:
-                valid.append({"role": str(item["role"]), "content": content})
-    return valid[-max_messages:]
 
 
 def append_conversation_turn(
@@ -329,36 +316,15 @@ def append_conversation_turn(
     channel: str = "whatsapp",
     max_messages: int = MAX_MEMORY_MESSAGES,
 ) -> None:
-    """Enregistre un tour de conversation (client + réponse) dans la mémoire glissante."""
-    now = datetime.now(timezone.utc)
-    mem_session = db.scalar(
-        select(AssistantSession)
-        .where(
-            AssistantSession.customer_id == customer_id,
-            AssistantSession.channel == channel,
-            AssistantSession.state == CONVERSATION_MEMORY_STATE,
-        )
-        .order_by(AssistantSession.id.desc())
+    """Enregistre un tour de conversation (client + réponse) dans assistant_conversation_messages."""
+    _ = max_messages
+    customer_memory_service.append_message_turn(
+        db,
+        customer_id=customer_id,
+        user_message=user_message,
+        assistant_reply=assistant_reply,
+        channel=channel,
     )
-    history = get_conversation_history(db, customer_id, channel=channel, max_messages=max_messages)
-    history.append({"role": "user", "content": user_message.strip()[:600]})
-    history.append({"role": "assistant", "content": assistant_reply.strip()[:800]})
-    trimmed = history[-max_messages:]
-
-    expires_at = now + timedelta(hours=4)
-    if mem_session is None:
-        mem_session = AssistantSession(
-            customer_id=customer_id,
-            channel=channel,
-            state=CONVERSATION_MEMORY_STATE,
-            draft_json=json.dumps({"messages": trimmed}, ensure_ascii=False),
-            expires_at=expires_at,
-        )
-        db.add(mem_session)
-    else:
-        mem_session.draft_json = json.dumps({"messages": trimmed}, ensure_ascii=False)
-        mem_session.expires_at = expires_at
-    db.commit()
 
 
 def _build_grounded_system_prompt(
@@ -436,7 +402,16 @@ def _build_grounded_system_prompt(
     customer_lines: list[str] = []
     if customer is not None:
         full_name = f"{customer.first_name} {customer.last_name}".strip()
+        mem_summary = customer_memory_service.build_customer_memory_summary(db, customer)
         customer_lines.append(f"Client actuel : {full_name} (téléphone WhatsApp : {customer.phone}).")
+        customer_lines.append(f"Profil mémorisé du client : {mem_summary}.")
+
+    kb_titles = knowledge_service.list_knowledge_titles()
+    kb_line = (
+        f"- Base de connaissances consultable sur demande (titres uniquement) : {', '.join(kb_titles)}."
+        if kb_titles
+        else ""
+    )
 
     if active_order_ctx is not None:
         state = str(active_order_ctx.get("state") or "")
@@ -464,14 +439,18 @@ def _build_grounded_system_prompt(
         f"- Zones de livraison : {zones_str}.\n"
         f"- Promotions actives : {promos_str}.\n"
         f"- Horaires : {opening_hours}. Délai minimum : {min_order_hours}h.\n"
-        f"{context_block}\n\n"
+        + (f"{kb_line}\n" if kb_line else "")
+        + f"{context_block}\n\n"
         "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
         "{\n"
-        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_customization | set_delivery | set_requested_date | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
+        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_customization | set_delivery | set_requested_date | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | consult_knowledge | remember_preference | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
         '  "items": [{"product_name": "nom exact du catalogue", "quantity": 1}],\n'
         '  "option_names": ["nom option si personnalisation"],\n'
         '  "skip_customization": false,\n'
         '  "product_name": "nom du produit pour send_product_photo ou null",\n'
+        '  "knowledge_topic": "sujet à consulter dans la base de connaissances ou null",\n'
+        '  "preference_category": "allergy | favorite_product | important_date | tone | note | null",\n'
+        '  "preference_value": "valeur à mémoriser sur le client ou null",\n'
         '  "reception_mode": "retrait | livraison | null",\n'
         '  "requested_date": "date souhaitée (ex: demain 14h ou 2026-12-15 15:00) ou null",\n'
         '  "requested_slot": "créneau optionnel ou null",\n'
@@ -703,6 +682,10 @@ def _execute_llm_structured_output(
     question: str,
     customer: Customer,
     provider: str,
+    system_prompt: str = "",
+    history: list[dict[str, str]] | None = None,
+    timeout_seconds: float = 8.0,
+    allow_knowledge_followup: bool = True,
 ) -> dict[str, Any] | None:
     """Valide par Pydantic puis exécute la sortie structurée du LLM sur les services métier réels."""
     try:
@@ -713,6 +696,96 @@ def _execute_llm_structured_output(
     action = (structured.action or "").strip().lower()
     raw_reply = structured.reply or structured.direct_reply
     clean_llm_reply = raw_reply.strip() if isinstance(raw_reply, str) and raw_reply.strip() else None
+
+    # 0. Consultation à la demande de la base de connaissances Markdown de l'atelier
+    if action == "consult_knowledge":
+        topic = (structured.knowledge_topic or question).strip()
+        docs = knowledge_service.search_knowledge(topic, top_k=2)
+        if not docs:
+            answer = clean_llm_reply or (
+                "Je n'ai pas d'information détaillée sur ce point dans nos fiches. "
+                "Souhaitez-vous que je vous mette en relation avec un membre de l'atelier ?"
+            )
+            return {
+                "assistant": "customer",
+                "intent": "knowledge_not_found",
+                "answer": answer,
+                "data": {"engine_used": "llm", "llm_provider": provider, "llm_action": action, "knowledge_slugs": []},
+                "suggestions": ["Parler à un conseiller humain"],
+            }
+
+        excerpt = knowledge_service.format_knowledge_excerpt(docs)
+        slugs = [d.slug for d in docs]
+        final_answer: str | None = None
+        if allow_knowledge_followup and system_prompt:
+            grounded_prompt = (
+                f"{system_prompt}\n\n"
+                f"EXTRAIT DE LA BASE DE CONNAISSANCES (réponds maintenant au client avec action='chat' en t'appuyant uniquement sur cet extrait) :\n"
+                f"{excerpt}"
+            )
+            ok2, parsed2, _err2 = _invoke_llm_with_optional_history(
+                provider,
+                system_prompt=grounded_prompt,
+                user_message=question,
+                timeout_seconds=timeout_seconds,
+                history=history or [],
+            )
+            if ok2 and parsed2 is not None:
+                try:
+                    st2 = LLMStructuredOutput.model_validate(parsed2)
+                    cand = (st2.reply or st2.direct_reply or "").strip()
+                    if cand:
+                        final_answer = cand
+                except ValidationError:
+                    final_answer = None
+
+        if not final_answer:
+            final_answer = excerpt
+
+        reminder = actions_service.get_pending_step_prompt(db=db, customer=customer, channel="whatsapp")
+        if reminder and reminder not in final_answer:
+            final_answer = f"{final_answer}\n\n{reminder}"
+
+        return {
+            "assistant": "customer",
+            "intent": "knowledge_answer",
+            "answer": final_answer,
+            "data": {
+                "engine_used": "llm",
+                "llm_provider": provider,
+                "llm_action": action,
+                "knowledge_slugs": slugs,
+            },
+            "suggestions": ["Quels sont vos produits disponibles ?"],
+        }
+
+    # 0b. Mémorisation d'une préférence durable du client (allergie, date importante, etc.)
+    if action == "remember_preference":
+        cat = (structured.preference_category or "note").strip().lower()
+        val = (structured.preference_value or "").strip()
+        if val:
+            prefs = customer_memory_service.remember_customer_preference(
+                db,
+                customer=customer,
+                category=cat,
+                value=val,
+            )
+            answer = clean_llm_reply or f"C'est bien noté dans votre profil ({val}). Je m'en souviendrai pour vos prochaines commandes."
+            reminder = actions_service.get_pending_step_prompt(db=db, customer=customer, channel="whatsapp")
+            if reminder and reminder not in answer:
+                answer = f"{answer}\n\n{reminder}"
+            return {
+                "assistant": "customer",
+                "intent": "preference_remembered",
+                "answer": answer,
+                "data": {
+                    "engine_used": "llm",
+                    "llm_provider": provider,
+                    "llm_action": action,
+                    "preferences": prefs,
+                },
+                "suggestions": ["Quels sont vos produits disponibles ?"],
+            }
 
     # 1. Envoi de photo produit
     if action == "send_product_photo":
@@ -889,6 +962,10 @@ def answer_whatsapp_customer_hybrid(
                     question=question,
                     customer=customer,
                     provider=provider,
+                    system_prompt=system_prompt,
+                    history=history,
+                    timeout_seconds=timeout_seconds,
+                    allow_knowledge_followup=True,
                 )
                 if structured_reply is not None:
                     append_conversation_turn(
