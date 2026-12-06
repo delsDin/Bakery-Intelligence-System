@@ -1162,6 +1162,22 @@ def answer_whatsapp_customer_hybrid(
             customer=customer,
             active_order_ctx=active_order_ctx,
         )
+        # Résolution automatique d'un lien Maps présent n'importe où dans le message (même hors commande)
+        if location_service.extract_allowed_map_url(question) is not None:
+            resolved_loc = location_service.resolve_map_link(question)
+            if resolved_loc and resolved_loc.get("resolved") and resolved_loc.get("address"):
+                gps_txt = ""
+                if resolved_loc.get("latitude") is not None and resolved_loc.get("longitude") is not None:
+                    gps_txt = (
+                        f" (GPS : {float(resolved_loc['latitude']):.5f}, "
+                        f"{float(resolved_loc['longitude']):.5f})"
+                    )
+                system_prompt += (
+                    "\n\nLOCALISATION EXTRAITE AUTOMATIQUEMENT DU LIEN MAPS DANS LE MESSAGE DU CLIENT :\n"
+                    f"- Adresse : {resolved_loc['address']}{gps_txt}\n"
+                    "- Utilise cette adresse réelle pour répondre précisément au client (livraison, zone, confirmation). "
+                    "Ne redemande pas le quartier si l'adresse extraite est déjà précise."
+                )
         primary = (cfg.whatsapp_llm_primary_provider if cfg else "gemini").strip().lower()
         failure_reasons: list[str] = []
 

@@ -398,3 +398,69 @@ def test_map_link_extraction_ssrf_guard_and_confirmation_before_saving(client, m
     assert recap["data"]["destination_longitude"] == 2.39124
 
 
+def test_pre_llm_map_link_resolution_in_long_message_without_active_order(client, monkeypatch):
+    """Vérifie la résolution d'un lien Maps au milieu d'un long message avant appel LLM (sans commande active)."""
+    from app.modules.assistants_whatsapp import llm_orchestrator, location_service
+
+    llm_orchestrator.llm_circuit_breaker.reset()
+    secret = "wa-lot3-prellm-maps"
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
+
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    client.patch(
+        "/api/settings",
+        headers=admin_headers,
+        json={
+            "whatsapp_llm_enabled": True,
+            "whatsapp_rule_assistant_enabled": False,
+            "whatsapp_llm_primary_provider": "gemini",
+            "whatsapp_llm_fallback_order": "gemini",
+        },
+    )
+
+    monkeypatch.setattr(
+        location_service,
+        "resolve_map_link",
+        lambda raw_text: {
+            "resolved": True,
+            "url": "https://maps.app.goo.gl/1DZrNjm2pRTam7UPA",
+            "resolved_url": "https://www.google.com/maps/place/Pharmacie+Menontin/@6.37451,2.39124,17z",
+            "latitude": 6.37451,
+            "longitude": 2.39124,
+            "address": "Pharmacie Menontin, Cotonou",
+        },
+    )
+
+    seen_prompts: list[str] = []
+
+    def _mock_llm(
+        provider: str,
+        *,
+        system_prompt: str,
+        user_message: str,
+        timeout_seconds: float = 8.0,
+        history: list[dict[str, str]] | None = None,
+    ):
+        seen_prompts.append(system_prompt)
+        return True, {
+            "action": "chat",
+            "reply": "Oui, nous livrons bien vers Pharmacie Menontin à Cotonou !",
+        }, None
+
+    monkeypatch.setattr(llm_orchestrator, "call_llm_provider", _mock_llm)
+
+    long_msg = (
+        "Bonjour l'atelier, j'organise un anniversaire samedi prochain et je voudrais savoir "
+        "si vous pouvez livrer à cette adresse : https://maps.app.goo.gl/1DZrNjm2pRTam7UPA "
+        "et quels sont vos frais de livraison ?"
+    )
+    rep = _send_text(client, "22997123500", long_msg, secret)
+    assert rep["intent"] == "llm_direct_reply"
+    assert "Pharmacie Menontin, Cotonou" in seen_prompts[0]
+    assert "6.37451" in seen_prompts[0]
+    assert "Pharmacie Menontin" in rep["answer"]
+
+
+

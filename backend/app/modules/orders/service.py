@@ -178,8 +178,8 @@ def create_order(
     if payload.requested_datetime is not None:
         shop_cfg = db.get(ShopSettings, 1)
         enforce_delay = (
-            bool(shop_cfg.whatsapp_enforce_min_delay)
-            if (payload.channel == OrderChannel.WHATSAPP and shop_cfg is not None)
+            (bool(shop_cfg.whatsapp_enforce_min_delay) if shop_cfg is not None else False)
+            if payload.channel in (OrderChannel.WHATSAPP, OrderChannel.ATELIER)
             else True
         )
         if enforce_delay:
