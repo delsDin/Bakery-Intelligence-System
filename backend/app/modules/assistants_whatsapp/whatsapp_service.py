@@ -789,7 +789,7 @@ def _handle_whatsapp_staff_command(db: Session, wa_phone: str, command_text: str
             **reply,
             "answer": (
                 f"{reply['answer']} "
-                f"(Répondez '/atelier confirmer {action_id}' ou '/atelier annuler {action_id}')"
+                f"(Répondez 'confirmer {action_id}' ou '/atelier confirmer {action_id}' pour autoriser, 'annuler {action_id}' pour refuser)"
             ),
         }
     return reply
@@ -1081,6 +1081,46 @@ def process_incoming_webhook(
                             "intent": denied_reply["intent"],
                             "answer": denied_reply["answer"],
                             "data": denied_reply["data"],
+                        }
+                    )
+                    continue
+
+                # Routage libre du personnel actif sans préfixe /atelier
+                active_staff_user = _resolve_active_staff_by_phone(db, sender_phone)
+                if active_staff_user is not None:
+                    if STAFF_ACTION_CMD_RE.match(text_body.strip()):
+                        staff_reply = _handle_whatsapp_staff_command(
+                            db=db,
+                            wa_phone=sender_phone,
+                            command_text=text_body.strip(),
+                        )
+                    else:
+                        staff_reply = llm_orchestrator.answer_whatsapp_staff_hybrid(
+                            db=db,
+                            question=text_body,
+                            staff=active_staff_user,
+                            staff_customer=customer,
+                            fallback_handler=lambda cmd, _phone=sender_phone: _handle_whatsapp_staff_command(
+                                db=db,
+                                wa_phone=_phone,
+                                command_text=cmd,
+                            ),
+                        )
+                    send_whatsapp_message(
+                        db=db,
+                        customer=customer,
+                        message=staff_reply["answer"],
+                        title="Assistant Personnel WhatsApp",
+                        background_tasks=background_tasks,
+                        external_message_id=dedup_key,
+                    )
+                    replies.append(
+                        {
+                            "customer_id": customer.id,
+                            "phone": customer.phone,
+                            "intent": staff_reply["intent"],
+                            "answer": staff_reply["answer"],
+                            "data": staff_reply["data"],
                         }
                     )
                     continue

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.http_client import post_json
-from app.models import AssistantSession, Customer, DeliveryZone, Product, ProductOption, Promotion, ShopSettings
+from app.models import AssistantSession, Customer, DeliveryZone, Product, ProductOption, Promotion, ShopSettings, User
 from app.modules.assistants_whatsapp import actions_service, assistant_service, escalation_service
 
 logger = logging.getLogger("bakery_api")
@@ -166,6 +166,7 @@ def _build_candidate_providers(cfg: ShopSettings | None) -> list[str]:
 CONVERSATION_MEMORY_STATE = "conversation_memory"
 MAX_MEMORY_MESSAGES = 10
 RULES_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "regles_assistant.md"
+STAFF_RULES_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "regles_assistant_personnel.md"
 
 _rules_cache_lock = threading.Lock()
 _rules_cache_mtime: float = -1.0
@@ -221,6 +222,17 @@ class LLMStructuredOutput(BaseModel):
     reply: str | None = None
     normalized_command: str | None = None
     direct_reply: str | None = None
+
+
+class LLMStaffStructuredOutput(BaseModel):
+    """Schéma Pydantic validant la sortie structurée de l'assistant personnel LLM."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    action: str | None = None
+    command_text: str | None = None
+    action_id: int | None = None
+    reply: str | None = None
 
 
 def _load_assistant_rules_template(rules_path: Path | None = None) -> str:
@@ -956,4 +968,148 @@ def answer_whatsapp_customer_hybrid(
         channel="whatsapp",
     )
     return reply
+
+
+def _describe_allowed_staff_tools(staff: User) -> str:
+    """Construit la liste des outils et actions autorisés selon les rôles RBAC du membre."""
+    roles = staff.role_codes
+    is_admin = "admin" in roles
+    tools: list[str] = []
+
+    if "livreur" in roles or is_admin:
+        tools.append("- Tournées et livraisons : 'mes livraisons', 'démarrer livraison #<id>', 'livrer #<id> pin <6 chiffres>'")
+    if "production" in roles or is_admin:
+        tools.append("- Production : 'planning du jour', 'commandes à préparer', 'besoins de production', 'générer planning'")
+        tools.append("- Propositions d'écriture (avec confirmation manuelle) : changer statut commande ('passe la commande CMD-... en prete'), mouvement de stock ('ajoute 5 kg de farine en stock')")
+    if "commercial" in roles or is_admin:
+        tools.append("- Commercial : 'commandes en attente', 'détail CMD-...', 'client <nom/tél>', 'segmentation RFM', 'performance promotions', 'impayés clients'")
+        tools.append("- Prise en charge humaine : 'repondre <tél> <msg>', 'rendre <tél>'")
+        tools.append("- Propositions d'écriture (avec confirmation manuelle) : changer statut commande")
+    if "stocks_finances" in roles or is_admin:
+        tools.append("- Stocks et finances : 'alertes stock', 'achats ingrédients prévus', 'chiffre d'affaires du mois', 'encaissements du jour', 'dépenses du mois', 'impayés'")
+        tools.append("- Propositions d'écriture (avec confirmation manuelle) : mouvement de stock")
+    if is_admin:
+        tools.append("- Administration : 'santé système', 'statut moteur', 'modifier prix produit' (avec confirmation manuelle)")
+
+    tools.append("- Confirmation manuelle : 'confirmer <id>', 'annuler <id>', 'actions en attente'")
+    return "\n".join(tools)
+
+
+def _build_staff_system_prompt(db: Session, cfg: ShopSettings | None, staff: User) -> str:
+    """Construit le prompt système de l'assistant personnel filtré par grade RBAC."""
+    shop_name = cfg.shop_name if cfg else "Atelier Pâtisserie"
+    rules_tpl = _load_assistant_rules_template(STAFF_RULES_PROMPT_PATH)
+    rules_block = rules_tpl.replace("{shop_name}", shop_name)
+    roles_str = ", ".join(sorted(staff.role_codes)) or "aucun"
+    allowed_tools = _describe_allowed_staff_tools(staff)
+
+    return (
+        f"{rules_block}\n\n"
+        f"MEMBRE DU PERSONNEL CONNECTE :\n"
+        f"- Nom : {staff.full_name}\n"
+        f"- Rôles autorisés : {roles_str}\n"
+        f"- Actions autorisées pour ce profil :\n{allowed_tools}\n\n"
+        "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
+        "{\n"
+        '  "action": "chat | staff_query | propose_action | confirm_action | cancel_action | courier_action",\n'
+        '  "command_text": "commande métier claire en français pour staff_query, propose_action ou courier_action (ou null)",\n'
+        '  "action_id": 12,\n'
+        '  "reply": "réponse naturelle courte en français (utilisée pour action=chat)"\n'
+        "}"
+    )
+
+
+def answer_whatsapp_staff_hybrid(
+    db: Session,
+    *,
+    question: str,
+    staff: User,
+    staff_customer: Customer,
+    fallback_handler: Any,
+) -> dict[str, Any]:
+    """Orchestre la conversation libre du personnel sur WhatsApp avec RBAC et confirmation manuelle.
+
+    - Toute écriture passe obligatoirement par une AssistantPendingAction nécessitant
+      une confirmation manuelle explicite (sauf validation livraison par PIN livreur).
+    - Si le LLM est désactivé ou indisponible, bascule proprement sur le moteur métier personnel.
+    """
+    cfg = db.get(ShopSettings, 1)
+    llm_enabled = cfg.whatsapp_llm_enabled if cfg is not None else False
+    timeout_seconds = float(cfg.whatsapp_llm_timeout_seconds if cfg is not None else 8)
+
+    if llm_enabled:
+        candidates = _build_candidate_providers(cfg)
+        system_prompt = _build_staff_system_prompt(db, cfg, staff)
+        history = get_conversation_history(db, staff_customer.id, channel="whatsapp_staff")
+        primary = (cfg.whatsapp_llm_primary_provider if cfg else "gemini").strip().lower()
+
+        for provider in candidates:
+            if llm_circuit_breaker.is_open(provider):
+                continue
+
+            llm_circuit_breaker.record_call()
+            ok, parsed, err = _invoke_llm_with_optional_history(
+                provider,
+                system_prompt=system_prompt,
+                user_message=question,
+                timeout_seconds=timeout_seconds,
+                history=history,
+            )
+            if ok and parsed is not None:
+                llm_circuit_breaker.record_success(provider, switched=(provider != primary))
+                try:
+                    structured = LLMStaffStructuredOutput.model_validate(parsed)
+                except ValidationError:
+                    llm_circuit_breaker.record_failure(provider, "invalid_staff_schema")
+                    continue
+
+                action = (structured.action or "").strip().lower()
+                reply: dict[str, Any] | None = None
+
+                if action == "confirm_action" and structured.action_id is not None:
+                    reply = fallback_handler(f"confirmer {structured.action_id}")
+                elif action == "cancel_action" and structured.action_id is not None:
+                    reply = fallback_handler(f"annuler {structured.action_id}")
+                elif action in ("staff_query", "propose_action", "courier_action"):
+                    cmd = (structured.command_text or question).strip()
+                    reply = fallback_handler(cmd)
+                elif action == "chat" and structured.reply and structured.reply.strip():
+                    reply = {
+                        "assistant": "staff",
+                        "intent": "staff_llm_chat",
+                        "answer": structured.reply.strip(),
+                        "data": {"staff_user_id": staff.id, "roles": sorted(staff.role_codes)},
+                    }
+
+                if reply is not None:
+                    reply["data"] = {
+                        **reply.get("data", {}),
+                        "engine_used": "llm",
+                        "llm_provider": provider,
+                        "llm_action": action or "chat",
+                    }
+                    append_conversation_turn(
+                        db,
+                        staff_customer.id,
+                        user_message=question,
+                        assistant_reply=reply["answer"],
+                        channel="whatsapp_staff",
+                    )
+                    return reply
+            else:
+                reason = err or "provider_error"
+                llm_circuit_breaker.record_failure(provider, reason)
+
+    # Repli transparent sur le moteur métier personnel (toujours actif pour le staff)
+    fallback_reply: dict[str, Any] = fallback_handler(question)
+    fallback_reply["data"] = {**fallback_reply.get("data", {}), "engine_used": "rule_based_staff"}
+    append_conversation_turn(
+        db,
+        staff_customer.id,
+        user_message=question,
+        assistant_reply=str(fallback_reply["answer"]),
+        channel="whatsapp_staff",
+    )
+    return fallback_reply
+
 
