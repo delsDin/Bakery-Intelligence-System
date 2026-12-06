@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.http_client import post_json
-from app.models import AssistantSession, Customer, DeliveryZone, Product, Promotion, ShopSettings
+from app.models import AssistantSession, Customer, DeliveryZone, Product, ProductOption, Promotion, ShopSettings
 from app.modules.assistants_whatsapp import actions_service, assistant_service, escalation_service
 
 logger = logging.getLogger("bakery_api")
@@ -212,6 +212,10 @@ class LLMStructuredOutput(BaseModel):
     customer_name: str | None = None
     phone: str | None = None
     use_same_phone: bool = False
+    option_names: list[str] = Field(default_factory=list)
+    skip_customization: bool = False
+    requested_date: str | None = None
+    requested_slot: str | None = None
     promo_code: str | None = None
     custom_message: str | None = None
     reply: str | None = None
@@ -241,8 +245,10 @@ def _load_assistant_rules_template(rules_path: Path | None = None) -> str:
     return text or DEFAULT_RULES_TEMPLATE
 
 STATE_LABELS_FR: dict[str, str] = {
+    "collecting_customization": "En attente du choix de personnalisation (options du produit ou 'non merci' pour standard)",
     "collecting_delivery": "En attente du choix retrait à l'atelier ou livraison (et zone si livraison)",
-    "collecting_address": "En attente de l'adresse précise de livraison (quartier, rue ou repère)",
+    "collecting_date": "En attente de la date et heure souhaitées par le client",
+    "collecting_address": "En attente de l'adresse précise de livraison (quartier, repère ou localisation GPS)",
     "collecting_customer_name": "En attente du prénom et nom complet du client pour enregistrer la commande",
     "collecting_phone": "En attente du numéro d'appel (ou la réponse 'même' pour utiliser le numéro WhatsApp)",
     "awaiting_confirmation": "En attente de la confirmation finale ('oui' pour valider, 'non' pour annuler, ou modification)",
@@ -366,11 +372,21 @@ def _build_grounded_system_prompt(
             .limit(25)
         ).all()
     )
-    catalog_str = (
-        ", ".join(f"{p.name} ({float(p.base_price):.0f} FCFA)" for p in products)
-        if products
-        else "Catalogue vide"
-    )
+    catalog_parts: list[str] = []
+    for p in products:
+        opts = list(
+            db.scalars(
+                select(ProductOption)
+                .where(ProductOption.product_id == p.id, ProductOption.is_active.is_(True))
+                .order_by(ProductOption.id.asc())
+            ).all()
+        )
+        if opts:
+            opts_desc = ", ".join(f"{o.name} (+{float(o.price_delta):.0f} FCFA)" for o in opts[:6])
+            catalog_parts.append(f"{p.name} ({float(p.base_price):.0f} FCFA, personnalisable : {opts_desc})")
+        else:
+            catalog_parts.append(f"{p.name} ({float(p.base_price):.0f} FCFA)")
+    catalog_str = ", ".join(catalog_parts) if catalog_parts else "Catalogue vide"
 
     zones = list(
         db.scalars(
@@ -439,10 +455,14 @@ def _build_grounded_system_prompt(
         f"{context_block}\n\n"
         "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
         "{\n"
-        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_delivery | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
+        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_customization | set_delivery | set_requested_date | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
         '  "items": [{"product_name": "nom exact du catalogue", "quantity": 1}],\n'
+        '  "option_names": ["nom option si personnalisation"],\n'
+        '  "skip_customization": false,\n'
         '  "product_name": "nom du produit pour send_product_photo ou null",\n'
         '  "reception_mode": "retrait | livraison | null",\n'
+        '  "requested_date": "date souhaitée (ex: demain 14h ou 2026-12-15 15:00) ou null",\n'
+        '  "requested_slot": "créneau optionnel ou null",\n'
         '  "zone_name": "nom de zone ou null",\n'
         '  "address": "adresse ou null",\n'
         '  "customer_name": "prénom nom ou null",\n'
@@ -706,7 +726,9 @@ def _execute_llm_structured_output(
         "set_cart",
         "add_to_cart",
         "remove_from_cart",
+        "set_customization",
         "set_delivery",
+        "set_requested_date",
         "set_address",
         "set_customer_name",
         "set_phone",
@@ -722,7 +744,11 @@ def _execute_llm_structured_output(
                 for it in structured.items
                 if it.resolved_name()
             ],
+            "option_names": structured.option_names,
+            "skip_customization": structured.skip_customization,
             "reception_mode": structured.reception_mode,
+            "requested_date": structured.requested_date,
+            "requested_slot": structured.requested_slot,
             "zone_name": structured.zone_name,
             "address": structured.address,
             "customer_name": structured.customer_name,

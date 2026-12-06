@@ -497,6 +497,172 @@ def _process_delivery_statuses(db: Session, statuses: list[dict[str, Any]]) -> i
 
 STAFF_PREFIX_RE = re.compile(r"^[!/](?:staff|atelier)\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
 STAFF_ACTION_CMD_RE = re.compile(r"^(confirmer|valider|annuler)\s+#?(\d+)\s*$", re.IGNORECASE)
+STAFF_ORDER_START_RE = re.compile(r"^[!/]commande\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
+STAFF_ORDER_END_RE = re.compile(r"^[!/](?:fin|quitter)\b", re.IGNORECASE)
+
+
+def _get_active_staff_ordering_session(db: Session, staff_customer_id: int) -> AssistantSession | None:
+    """Retourne la session /commande active (non expirée) d'un membre du personnel."""
+    now = datetime.now(timezone.utc)
+    sess = db.scalar(
+        select(AssistantSession)
+        .where(
+            AssistantSession.customer_id == staff_customer_id,
+            AssistantSession.channel == "staff_ordering",
+            AssistantSession.state.in_(("collecting_target_customer", "ordering")),
+        )
+        .order_by(AssistantSession.id.desc())
+    )
+    if sess is None:
+        return None
+    if _ensure_aware(sess.expires_at) < now:
+        sess.state = "expired"
+        db.commit()
+        return None
+    return sess
+
+
+def _handle_staff_ordering_mode(
+    db: Session,
+    *,
+    staff: User,
+    staff_customer: Customer,
+    text_body: str,
+) -> dict[str, Any]:
+    """Pilote le mode /commande ouvert à tout le personnel actif (canal atelier, auteur tracé)."""
+    now = datetime.now(timezone.utc)
+    sess = _get_active_staff_ordering_session(db, staff_customer.id)
+
+    if STAFF_ORDER_END_RE.match(text_body.strip()):
+        if sess is not None:
+            sess.state = "cancelled"
+            db.commit()
+        return {
+            "assistant": "staff",
+            "intent": "staff_ordering_ended",
+            "answer": "Mode commande personnel désactivé.",
+            "data": {"staff_user_id": staff.id},
+        }
+
+    if STAFF_ORDER_START_RE.match(text_body.strip()):
+        if sess is not None:
+            sess.state = "cancelled"
+        new_sess = AssistantSession(
+            customer_id=staff_customer.id,
+            channel="staff_ordering",
+            state="collecting_target_customer",
+            draft_json=json.dumps({"staff_user_id": staff.id}),
+            expires_at=now + timedelta(minutes=30),
+        )
+        db.add(new_sess)
+        db.commit()
+        return {
+            "assistant": "staff",
+            "intent": "staff_ordering_started",
+            "answer": (
+                f"Mode commande personnel activé ({staff.full_name}). "
+                "Indiquez le numéro de téléphone et le nom du client final "
+                "(ex. '+22997112233 Amina Diallo'). Tapez /fin pour quitter."
+            ),
+            "data": {"staff_user_id": staff.id, "session_id": new_sess.id},
+        }
+
+    assert sess is not None
+    sess.expires_at = now + timedelta(minutes=30)
+    meta = json.loads(sess.draft_json)
+
+    if sess.state == "collecting_target_customer":
+        phone_match = actions_service.PHONE_RE.search(text_body)
+        if not phone_match:
+            return {
+                "assistant": "staff",
+                "intent": "staff_ordering_collecting_customer",
+                "answer": (
+                    "Veuillez indiquer le numéro de téléphone et le nom du client final "
+                    "(ex. '+22997112233 Amina Diallo'), ou tapez /fin pour quitter."
+                ),
+                "data": {"staff_user_id": staff.id},
+            }
+        raw_phone = phone_match.group(0)
+        remaining_name = (text_body[: phone_match.start()] + " " + text_body[phone_match.end() :]).strip(" ,:-")
+        target_name = remaining_name if len(remaining_name) >= 2 else "Client Atelier"
+        target_customer = get_or_create_whatsapp_customer(
+            db=db,
+            wa_phone=raw_phone,
+            contact_name=target_name,
+        )
+        meta["target_customer_id"] = target_customer.id
+        meta["target_customer_name"] = f"{target_customer.first_name} {target_customer.last_name}".strip()
+        meta["target_customer_phone"] = target_customer.phone
+        sess.draft_json = json.dumps(meta)
+        sess.state = "ordering"
+        db.commit()
+        return {
+            "assistant": "staff",
+            "intent": "staff_ordering_customer_selected",
+            "answer": (
+                f"Client sélectionné : {meta['target_customer_name']} ({target_customer.phone}). "
+                "Envoyez la commande du client (ex. '2 Tarte Citron'). Tapez /fin pour quitter."
+            ),
+            "data": {
+                "staff_user_id": staff.id,
+                "target_customer_id": target_customer.id,
+                "target_customer_phone": target_customer.phone,
+            },
+        }
+
+    # Mode ordering actif : traiter la commande au nom du client final
+    target_customer = db.get(Customer, int(meta["target_customer_id"]))
+    if target_customer is None:
+        sess.state = "collecting_target_customer"
+        db.commit()
+        return {
+            "assistant": "staff",
+            "intent": "staff_ordering_collecting_customer",
+            "answer": "Client cible introuvable. Indiquez le numéro et le nom du client final.",
+            "data": {},
+        }
+
+    # Pré-marquer un éventuel brouillon actif du client cible avec l'auteur staff et le canal atelier
+    reply = llm_orchestrator.answer_whatsapp_customer_hybrid(
+        db=db,
+        question=text_body,
+        customer=target_customer,
+    )
+    if reply is None:
+        reply = assistant_service.answer_customer_question(
+            db=db,
+            question=text_body,
+            customer=target_customer,
+            channel="whatsapp",
+        )
+
+    # Injecter created_by_user_id, canal atelier et coordonnées client final dans le brouillon actif
+    active_order_sess = actions_service._get_active_customer_session(db, target_customer.id, "whatsapp")
+    if active_order_sess is not None:
+        draft = json.loads(active_order_sess.draft_json)
+        changed = False
+        if draft.get("created_by_user_id") != staff.id:
+            draft["created_by_user_id"] = staff.id
+            draft["order_channel_override"] = "atelier"
+            changed = True
+        if not draft.get("recipient_name"):
+            draft["recipient_name"] = f"{target_customer.first_name} {target_customer.last_name}".strip()
+            changed = True
+        if not draft.get("contact_phone"):
+            draft["contact_phone"] = target_customer.phone
+            changed = True
+        if changed:
+            active_order_sess.draft_json = json.dumps(draft)
+            db.commit()
+
+    reply["data"] = {
+        **reply.get("data", {}),
+        "staff_ordering_mode": True,
+        "staff_user_id": staff.id,
+        "target_customer_id": target_customer.id,
+    }
+    return reply
 
 
 def _extract_staff_command(text_body: str) -> tuple[bool, str]:
@@ -821,7 +987,22 @@ def process_incoming_webhook(
                     contact_name=contacts.get(sender_phone),
                 )
 
-                if msg.get("type") != "text":
+                msg_type = str(msg.get("type") or "")
+                if msg_type == "location":
+                    loc = msg.get("location") or {}
+                    lat = loc.get("latitude")
+                    lon = loc.get("longitude")
+                    if lat is None or lon is None:
+                        continue
+                    loc_label = " ".join(
+                        part for part in (str(loc.get("name") or "").strip(), str(loc.get("address") or "").strip()) if part
+                    )
+                    text_body = f"[GPS:{lat},{lon}] {loc_label}".strip()
+                elif msg_type == "text":
+                    text_body = str(msg.get("text", {}).get("body", "")).strip()
+                    if not text_body:
+                        continue
+                else:
                     send_whatsapp_message(
                         db=db,
                         customer=customer,
@@ -836,13 +1017,9 @@ def process_incoming_webhook(
                             "phone": customer.phone,
                             "intent": "unsupported_media",
                             "answer": UNSUPPORTED_MEDIA_REPLY,
-                            "data": {"message_type": msg.get("type")},
+                            "data": {"message_type": msg_type},
                         }
                     )
-                    continue
-
-                text_body = str(msg.get("text", {}).get("body", "")).strip()
-                if not text_body:
                     continue
 
                 is_staff_cmd, staff_cmd_text = _extract_staff_command(text_body)
@@ -867,6 +1044,43 @@ def process_incoming_webhook(
                             "intent": reply["intent"],
                             "answer": reply["answer"],
                             "data": reply["data"],
+                        }
+                    )
+                    continue
+
+                # Mode /commande pour tout le personnel actif (et continuation sans préfixe jusqu'à /fin)
+                active_staff_ordering = _get_active_staff_ordering_session(db, customer.id)
+                if STAFF_ORDER_START_RE.match(text_body) or active_staff_ordering is not None:
+                    staff_user = _resolve_active_staff_by_phone(db, sender_phone)
+                    if staff_user is None:
+                        denied_reply = {
+                            "assistant": "staff",
+                            "intent": "staff_unauthorized",
+                            "answer": "Accès refusé : le mode /commande est réservé au personnel actif de l'atelier.",
+                            "data": {"authorized": False},
+                        }
+                    else:
+                        denied_reply = _handle_staff_ordering_mode(
+                            db=db,
+                            staff=staff_user,
+                            staff_customer=customer,
+                            text_body=text_body,
+                        )
+                    send_whatsapp_message(
+                        db=db,
+                        customer=customer,
+                        message=denied_reply["answer"],
+                        title="Mode Commande Personnel WhatsApp",
+                        background_tasks=background_tasks,
+                        external_message_id=dedup_key,
+                    )
+                    replies.append(
+                        {
+                            "customer_id": customer.id,
+                            "phone": customer.phone,
+                            "intent": denied_reply["intent"],
+                            "answer": denied_reply["answer"],
+                            "data": denied_reply["data"],
                         }
                     )
                     continue

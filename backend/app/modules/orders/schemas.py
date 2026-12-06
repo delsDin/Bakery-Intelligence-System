@@ -21,6 +21,8 @@ class DeliveryInput(BaseModel):
     address: str
     zone_id: int | None = None
     zone: str | None = None
+    destination_latitude: float | None = None
+    destination_longitude: float | None = None
     instructions: str | None = None
     fee: Decimal = Field(default=Decimal("0.00"), ge=0)
     scheduled_at: datetime | None = None

@@ -92,6 +92,8 @@ class Delivery(Base, TimestampMixin):
     recipient_phone: Mapped[str] = mapped_column(String(30), nullable=False)
     address: Mapped[str] = mapped_column(String(255), nullable=False)
     zone: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    destination_latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    destination_longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     fee: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

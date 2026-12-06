@@ -22,6 +22,7 @@ from app.models import (
     AssistantSession,
     AuditLog,
     Customer,
+    CustomerAddress,
     DeliveryZone,
     Ingredient,
     Order,
@@ -29,7 +30,9 @@ from app.models import (
     OrderStatus,
     PendingActionStatus,
     Product,
+    ProductOption,
     ReceptionMode,
+    ShopSettings,
     StockMovementType,
     User,
 )
@@ -46,6 +49,105 @@ PROMO_CODE_RE = re.compile(r"(?:code\s+promo|promo|code)\s+([A-Z0-9_-]{3,32})", 
 CANCEL_STRONG_RE = re.compile(r"\b(?:annul(?:e|er|ez|ons|ation)?|stop|abandon(?:ne|ner)?)\b")
 CANCEL_NO_RE = re.compile(r"^(?:non(?:\s+merci)?|no|pas\s+maintenant)[.!?\s]*$")
 CONFIRM_EXPLICIT_RE = re.compile(r"\b(?:oui|confirme(?:r|z)?|valide(?:r|z)?|ok|d[' ]?accord|daccord)\b")
+GPS_TAG_RE = re.compile(r"\[GPS:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\]\s*(.*)")
+ISO_DATETIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[T\s](\d{1,2})(?:[:h](\d{2}))?)?")
+FR_DATE_RE = re.compile(r"\b(\d{1,2})[/\-](\d{1,2})(?:[/\-](\d{2,4}))?\b")
+DAY_OF_MONTH_RE = re.compile(r"\ble\s+(\d{1,2})\b")
+IN_DAYS_RE = re.compile(r"\bdans\s+(\d+|un|une|deux|trois|quatre|cinq|six|sept)\s+jours?\b")
+TIME_HINT_RE = re.compile(r"\b(\d{1,2})\s*(?:h|:)\s*(\d{2})?\b")
+
+FRENCH_WEEKDAYS: dict[str, int] = {
+    "lundi": 0,
+    "mardi": 1,
+    "mercredi": 2,
+    "jeudi": 3,
+    "vendredi": 4,
+    "samedi": 5,
+    "dimanche": 6,
+}
+
+VAGUE_ADMIN_PLACES: frozenset[str] = frozenset(
+    {
+        # Départements du Bénin
+        "alibori",
+        "atacora",
+        "atlantique",
+        "borgou",
+        "collines",
+        "couffo",
+        "donga",
+        "littoral",
+        "mono",
+        "oueme",
+        "plateau",
+        "zou",
+        # Principales communes / villes
+        "cotonou",
+        "abomey",
+        "calavi",
+        "porto",
+        "novo",
+        "parakou",
+        "bohicon",
+        "ouidah",
+        "lokossa",
+        "natitingou",
+        "kandi",
+        "djougou",
+        "pobe",
+        "seme",
+        "podji",
+        "kpodji",
+        "allada",
+        "comé",
+        "come",
+        "savalou",
+        "save",
+        "malanville",
+        "ketou",
+        "benin",
+        # Termes administratifs génériques
+        "departement",
+        "commune",
+        "arrondissement",
+        "arr",
+        "ville",
+        "zone",
+        "quartier",
+        "de",
+        "du",
+        "la",
+        "le",
+        "au",
+        "en",
+        "a",
+        "1er",
+        "2e",
+        "2eme",
+        "3e",
+        "3eme",
+        "4e",
+        "4eme",
+        "5e",
+        "5eme",
+        "6e",
+        "6eme",
+        "7e",
+        "7eme",
+        "8e",
+        "8eme",
+        "9e",
+        "9eme",
+        "10e",
+        "10eme",
+        "11e",
+        "11eme",
+        "12e",
+        "12eme",
+        "13e",
+        "13eme",
+    }
+)
 
 FRENCH_NUMBER_WORDS: dict[str, int] = {
     "un": 1,
@@ -69,7 +171,9 @@ FRENCH_NUMBER_WORDS: dict[str, int] = {
 }
 
 ACTIVE_ORDER_STATES: tuple[str, ...] = (
+    "collecting_customization",
     "collecting_delivery",
+    "collecting_date",
     "collecting_address",
     "collecting_customer_name",
     "collecting_phone",
@@ -147,15 +251,261 @@ def _split_full_name(raw_name: str) -> tuple[str, str]:
     return first, last
 
 
+def _parse_gps_tag(raw_text: str) -> tuple[float | None, float | None, str]:
+    """Extrait des coordonnées GPS transmises via [GPS:lat,lon] et le libellé d'adresse associé."""
+    match = GPS_TAG_RE.match(raw_text.strip())
+    if not match:
+        return None, None, raw_text.strip()
+    lat = float(match.group(1))
+    lon = float(match.group(2))
+    label = match.group(3).strip() or f"Position GPS ({lat:.5f}, {lon:.5f})"
+    return lat, lon, label
+
+
+def _is_address_too_vague(raw_addr: str) -> bool:
+    """Indique si une adresse ne mentionne qu'un département, une commune ou un arrondissement sans quartier ni repère."""
+    lat, lon, cleaned = _parse_gps_tag(raw_addr)
+    if lat is not None and lon is not None:
+        return False
+    norm = _normalize(cleaned)
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", norm) if tok]
+    if not tokens:
+        return True
+    specific_tokens = [tok for tok in tokens if tok not in VAGUE_ADMIN_PLACES and not tok.isdigit()]
+    return len(specific_tokens) == 0
+
+
+def _get_default_customer_address(db: Session, customer_id: int) -> CustomerAddress | None:
+    """Retourne l'adresse enregistrée par défaut (ou la plus récente) d'un client."""
+    return db.scalar(
+        select(CustomerAddress)
+        .where(CustomerAddress.customer_id == customer_id)
+        .order_by(CustomerAddress.is_default.desc(), CustomerAddress.id.desc())
+    )
+
+
+def _save_customer_address_if_new(db: Session, customer_id: int, address: str, zone_name: str | None = None) -> None:
+    """Enregistre l'adresse de livraison dans CustomerAddress si elle n'existe pas déjà."""
+    cleaned = address.strip()[:255]
+    if len(cleaned) < 4:
+        return
+    existing = db.scalar(
+        select(CustomerAddress).where(
+            CustomerAddress.customer_id == customer_id,
+            CustomerAddress.street == cleaned,
+        )
+    )
+    if existing is not None:
+        return
+    has_any = db.scalar(
+        select(CustomerAddress.id).where(CustomerAddress.customer_id == customer_id).limit(1)
+    )
+    db.add(
+        CustomerAddress(
+            customer_id=customer_id,
+            label="Livraison WhatsApp",
+            street=cleaned,
+            district=zone_name[:120] if zone_name else None,
+            city=zone_name[:100] if zone_name else "Cotonou",
+            is_default=(has_any is None),
+        )
+    )
+
+
+def _get_draft_customizable_options(db: Session, draft: dict[str, Any]) -> list[dict[str, Any]]:
+    """Retourne les options de personnalisation actives disponibles pour les produits du panier."""
+    result: list[dict[str, Any]] = []
+    for item in draft.get("items", []):
+        opts = list(
+            db.scalars(
+                select(ProductOption)
+                .where(
+                    ProductOption.product_id == item["product_id"],
+                    ProductOption.is_active.is_(True),
+                )
+                .order_by(ProductOption.id.asc())
+            ).all()
+        )
+        if opts:
+            result.append(
+                {
+                    "product_id": item["product_id"],
+                    "product_name": item["product_name"],
+                    "options": opts,
+                }
+            )
+    return result
+
+
+def parse_requested_date_text(
+    db: Session,
+    raw_text: str,
+    draft: dict[str, Any],
+    channel: str = "whatsapp",
+) -> tuple[datetime | None, str | None, str | None]:
+    """Analyse une date/heure souhaitée en français et valide les jours fermés et délais configurés.
+
+    Retourne (requested_datetime_utc, requested_slot, error_message).
+    """
+    now = datetime.now(timezone.utc)
+    norm = _normalize(raw_text)
+    target_date = None
+    hour: int | None = None
+    minute: int = 0
+    slot_label: str | None = None
+
+    iso_match = ISO_DATETIME_RE.search(raw_text.strip())
+    if iso_match:
+        try:
+            year, month, day = (int(x) for x in iso_match.group(1).split("-"))
+            target_date = now.date().replace(year=year, month=month, day=day)
+            if iso_match.group(2):
+                hour = min(23, max(0, int(iso_match.group(2))))
+                minute = min(59, max(0, int(iso_match.group(3) or 0)))
+        except ValueError:
+            return None, None, "Cette date n'est pas valide. Indiquez par exemple 'demain 14h' ou '15/12 à 16h'."
+
+    if target_date is None:
+        fr_match = FR_DATE_RE.search(norm)
+        if fr_match:
+            day = int(fr_match.group(1))
+            month = int(fr_match.group(2))
+            year_raw = fr_match.group(3)
+            year = int(year_raw) if year_raw else now.year
+            if year < 100:
+                year += 2000
+            try:
+                candidate = now.date().replace(year=year, month=month, day=day)
+                if not year_raw and candidate < now.date():
+                    candidate = candidate.replace(year=now.year + 1)
+                target_date = candidate
+            except ValueError:
+                return None, None, "Cette date n'est pas valide. Indiquez par exemple 'demain 14h' ou '15/12 à 16h'."
+
+    if target_date is None:
+        in_days_match = IN_DAYS_RE.search(norm)
+        if in_days_match:
+            token = in_days_match.group(1)
+            delta = int(token) if token.isdigit() else FRENCH_NUMBER_WORDS.get(token, 1)
+            target_date = now.date() + timedelta(days=max(1, delta))
+        elif "apres-demain" in norm or "apres demain" in norm:
+            target_date = now.date() + timedelta(days=2)
+        elif "demain" in norm:
+            target_date = now.date() + timedelta(days=1)
+        elif any(w in norm for w in ("aujourd'hui", "aujourdhui", "ce soir", "cet apres-midi", "ce matin", "maintenant")):
+            target_date = now.date()
+        else:
+            for day_name, wd_idx in FRENCH_WEEKDAYS.items():
+                if re.search(rf"\b{day_name}\b", norm):
+                    days_ahead = (wd_idx - now.weekday()) % 7
+                    if days_ahead == 0:
+                        days_ahead = 7
+                    target_date = now.date() + timedelta(days=days_ahead)
+                    break
+
+    if target_date is None:
+        dom_match = DAY_OF_MONTH_RE.search(norm)
+        if dom_match:
+            day = int(dom_match.group(1))
+            try:
+                candidate = now.date().replace(day=day)
+                if candidate < now.date():
+                    next_month = now.month + 1 if now.month < 12 else 1
+                    next_year = now.year if now.month < 12 else now.year + 1
+                    candidate = candidate.replace(year=next_year, month=next_month)
+                target_date = candidate
+            except ValueError:
+                return None, None, "Ce jour du mois n'est pas valide. Indiquez par exemple 'demain 14h' ou 'le 20 à 16h'."
+
+    if target_date is None:
+        return None, None, "Je n'ai pas reconnu la date souhaitée. Indiquez par exemple 'demain 15h', 'samedi matin' ou '15/12 à 14h'."
+
+    if hour is None:
+        time_match = TIME_HINT_RE.search(norm)
+        if time_match:
+            hour = min(23, max(0, int(time_match.group(1))))
+            minute = min(59, max(0, int(time_match.group(2) or 0)))
+            slot_label = f"{hour:02d}h{minute:02d}"
+        elif "matin" in norm:
+            hour, minute, slot_label = 10, 0, "Matin (10h00)"
+        elif "midi" in norm:
+            hour, minute, slot_label = 12, 30, "Midi (12h30)"
+        elif "apres-midi" in norm or "apres midi" in norm:
+            hour, minute, slot_label = 15, 0, "Après-midi (15h00)"
+        elif "soir" in norm:
+            hour, minute, slot_label = 18, 0, "Soir (18h00)"
+        else:
+            hour, minute = 12, 0
+            slot_label = "12h00"
+    else:
+        slot_label = f"{hour:02d}h{minute:02d}"
+
+    target_dt = datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        hour,
+        minute,
+        tzinfo=timezone.utc,
+    )
+
+    if target_dt < now - timedelta(minutes=5):
+        return None, None, "Cette date est déjà passée. Merci d'indiquer une date et une heure à venir."
+
+    cfg = db.get(ShopSettings, 1)
+    if cfg is not None:
+        if cfg.closed_weekdays:
+            closed_wds = {
+                int(tok.strip())
+                for tok in cfg.closed_weekdays.split(",")
+                if tok.strip().isdigit()
+            }
+            if target_date.weekday() in closed_wds:
+                return None, None, "L'atelier est fermé ce jour-là. Merci de choisir une autre date."
+        if cfg.closed_dates:
+            closed_iso = {tok.strip() for tok in cfg.closed_dates.split(",") if tok.strip()}
+            if target_date.isoformat() in closed_iso:
+                return None, None, f"L'atelier est exceptionnellement fermé le {target_date.isoformat()}. Merci de choisir une autre date."
+
+        # Délai minimum uniquement si l'admin l'a activé explicitement pour WhatsApp
+        enforce_delay = bool(cfg.whatsapp_enforce_min_delay) if channel == "whatsapp" else True
+        if enforce_delay:
+            max_prep = 0
+            for item in draft.get("items", []):
+                prod = db.get(Product, item["product_id"])
+                if prod is not None:
+                    max_prep = max(max_prep, int(prod.min_prep_hours or 0))
+            required_hours = max(max_prep, int(cfg.min_order_hours or 0))
+            earliest = now + timedelta(hours=required_hours)
+            if target_dt < earliest:
+                return (
+                    None,
+                    None,
+                    f"Un délai minimum de {required_hours}h est requis (disponible à partir du {earliest.strftime('%d/%m à %Hh%M')}).",
+                )
+
+    return target_dt, slot_label, None
+
+
 def _recompute_draft_cart(db: Session, draft: dict[str, Any]) -> None:
-    """Recalcule le libellé et le sous-total d'un brouillon multi-produits."""
+    """Recalcule le libellé et le sous-total d'un brouillon multi-produits (options incluses)."""
     total = Decimal("0.00")
     parts: list[str] = []
     for item in draft["items"]:
         prod = db.get(Product, item["product_id"])
         unit_price = prod.base_price if prod is not None else Decimal("0.00")
+        opt_labels: list[str] = []
+        for opt_id in item.get("option_ids") or []:
+            opt = db.get(ProductOption, opt_id)
+            if opt is not None and opt.is_active:
+                unit_price += opt.price_delta
+                opt_labels.append(opt.name)
+        item["options_summary"] = ", ".join(opt_labels) if opt_labels else None
         total += unit_price * Decimal(item["quantity"])
-        parts.append(f"{item['quantity']}x {item['product_name']}")
+        label = f"{item['quantity']}x {item['product_name']}"
+        if opt_labels:
+            label += f" ({', '.join(opt_labels)})"
+        parts.append(label)
     draft["subtotal"] = str(total.quantize(Decimal("0.01")))
     draft["summary"] = ", ".join(parts)
 
@@ -175,6 +525,15 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
     else:
         mode_desc = "en retrait à l'atelier"
 
+    date_line = ""
+    if draft.get("requested_datetime"):
+        try:
+            dt_obj = datetime.fromisoformat(str(draft["requested_datetime"]))
+            slot_str = f" ({draft['requested_slot']})" if draft.get("requested_slot") else ""
+            date_line = f"\nPour le : {dt_obj.strftime('%d/%m/%Y')}{slot_str}."
+        except ValueError:
+            pass
+
     contact_parts: list[str] = []
     if draft.get("recipient_name"):
         contact_parts.append(f"Client : {draft['recipient_name']}")
@@ -186,13 +545,17 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
         contact_parts.append(f"Message : {draft['custom_message']}")
     contact_suffix = f" ({', '.join(contact_parts)})" if contact_parts else ""
 
-    items_lines = "\n".join(f"- {it['quantity']}x {it['product_name']}" for it in draft["items"])
+    items_lines = "\n".join(
+        f"- {it['quantity']}x {it['product_name']}"
+        + (f" [{it['options_summary']}]" if it.get("options_summary") else "")
+        for it in draft["items"]
+    )
     return {
         "assistant": "customer",
         "intent": "order_awaiting_confirmation",
         "answer": (
             f"Récapitulatif de votre commande :\n{items_lines}\n"
-            f"Mode : {mode_desc}{contact_suffix}.\n"
+            f"Mode : {mode_desc}{contact_suffix}.{date_line}\n"
             f"Total estimé : {float(total):.0f} FCFA.\n"
             "Confirmez-vous cette commande ? (oui / non, ou 'ajouter ...' / 'code promo ...' / nouvelle quantité)"
         ),
@@ -201,7 +564,11 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
             "state": "awaiting_confirmation",
             "delivery_fee": float(fee),
             "total_amount": float(total),
+            "requested_datetime": draft.get("requested_datetime"),
+            "requested_slot": draft.get("requested_slot"),
             "address": draft.get("address"),
+            "destination_latitude": draft.get("destination_latitude"),
+            "destination_longitude": draft.get("destination_longitude"),
             "recipient_name": draft.get("recipient_name"),
             "contact_phone": draft.get("contact_phone"),
             "promotion_code": draft.get("promotion_code"),
@@ -220,16 +587,97 @@ def _advance_order_draft(
     channel: str,
 ) -> dict[str, Any]:
     """Fait avancer la session vers la prochaine information manquante ou le récapitulatif."""
+    customizable = _get_draft_customizable_options(db, draft)
+    if customizable and not draft.get("customization_done"):
+        session.draft_json = json.dumps(draft)
+        session.state = "collecting_customization"
+        db.commit()
+        opt_lines: list[str] = []
+        for entry in customizable:
+            for opt in entry["options"]:
+                delta = float(opt.price_delta)
+                price_txt = f" (+{delta:.0f} FCFA)" if delta > 0 else " (inclus)"
+                opt_lines.append(f"- {entry['product_name']} : {opt.name}{price_txt}")
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_customization",
+            "answer": (
+                f"J'ai préparé {draft['summary']} ({float(Decimal(draft['subtotal'])):.0f} FCFA). "
+                "Souhaitez-vous personnaliser votre commande avec l'une de ces options ?\n"
+                + "\n".join(opt_lines)
+                + "\n(Indiquez votre choix ou répondez 'non merci' pour la version standard)"
+            ),
+            "data": {
+                "session_id": session.id,
+                "state": "collecting_customization",
+                "subtotal": float(Decimal(draft["subtotal"])),
+                "items": draft["items"],
+            },
+            "suggestions": ["Non merci", "Annuler"],
+        }
+
+    if not draft.get("reception_mode"):
+        session.draft_json = json.dumps(draft)
+        session.state = "collecting_delivery"
+        db.commit()
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_delivery",
+            "answer": (
+                f"Votre panier : {draft['summary']} ({float(Decimal(draft['subtotal'])):.0f} FCFA). "
+                "Souhaitez-vous un retrait à l'atelier ou une livraison ?"
+            ),
+            "data": {
+                "session_id": session.id,
+                "state": "collecting_delivery",
+                "subtotal": float(Decimal(draft["subtotal"])),
+                "items": draft["items"],
+            },
+            "suggestions": ["Retrait à l'atelier", "Livraison", "Annuler"],
+        }
+
+    if channel == "whatsapp" and not draft.get("requested_datetime"):
+        session.draft_json = json.dumps(draft)
+        session.state = "collecting_date"
+        db.commit()
+        cfg = db.get(ShopSettings, 1)
+        slots_hint = (
+            f" Créneaux habituels : {cfg.available_slots}."
+            if (cfg and cfg.available_slots)
+            else ""
+        )
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_date",
+            "answer": f"Pour quelle date et quelle heure souhaitez-vous votre commande ?{slots_hint}",
+            "data": {"session_id": session.id, "state": "collecting_date"},
+            "suggestions": ["Demain 14h", "Annuler"],
+        }
+
     if draft.get("reception_mode") == "livraison" and not draft.get("address"):
         session.draft_json = json.dumps(draft)
         session.state = "collecting_address"
         db.commit()
+        saved_addr = _get_default_customer_address(db, customer.id)
+        if saved_addr is not None:
+            addr_prompt = (
+                f"Souhaitez-vous être livré à votre adresse habituelle ({saved_addr.street}) ? "
+                "Répondez 'oui' pour la réutiliser, indiquez un autre quartier avec un repère, ou partagez votre localisation WhatsApp."
+            )
+        else:
+            addr_prompt = (
+                "Quelle est votre adresse précise de livraison (quartier et repère proche, ou partagez votre localisation WhatsApp) ?"
+            )
         return {
             "assistant": "customer",
             "intent": "order_collecting_address",
-            "answer": "Quelle est votre adresse précise de livraison (quartier, rue ou repère) ?",
-            "data": {"session_id": session.id, "state": "collecting_address"},
-            "suggestions": ["Annuler"],
+            "answer": addr_prompt,
+            "data": {
+                "session_id": session.id,
+                "state": "collecting_address",
+                "saved_address": saved_addr.street if saved_addr else None,
+            },
+            "suggestions": ["Oui" if saved_addr else "Annuler", "Annuler"],
         }
 
     if channel == "whatsapp" and not draft.get("recipient_name"):
@@ -444,8 +892,12 @@ def get_pending_step_prompt(
         return None
     draft = json.loads(session.draft_json)
     summary = draft.get("summary") or "votre panier"
+    if session.state == "collecting_customization":
+        return f"Pour poursuivre votre commande ({summary}), souhaitez-vous ajouter une option de personnalisation (ou répondez 'non merci') ?"
     if session.state == "collecting_delivery":
         return f"Pour poursuivre votre commande ({summary}), souhaitez-vous un retrait à l'atelier ou une livraison ?"
+    if session.state == "collecting_date":
+        return f"Pour poursuivre votre commande ({summary}), pour quelle date et heure la souhaitez-vous ?"
     if session.state == "collecting_address":
         return f"Pour poursuivre votre commande ({summary}), quelle est votre adresse précise de livraison ?"
     if session.state == "collecting_customer_name":
@@ -497,8 +949,13 @@ def try_handle_customer_order_flow(
         else None
     )
 
-    # Annulation explicite d'une session en cours (mots entiers uniquement)
-    if active_session is not None and _is_explicit_cancel(norm):
+    # Annulation explicite d'une session en cours (sauf 'non' / 'non merci' à l'étape personnalisation qui signifie standard)
+    is_skip_custom_no = (
+        active_session is not None
+        and active_session.state == "collecting_customization"
+        and bool(CANCEL_NO_RE.match(norm))
+    )
+    if active_session is not None and _is_explicit_cancel(norm) and not is_skip_custom_no:
         active_session.state = "cancelled"
         db.commit()
         return {
@@ -522,29 +979,43 @@ def try_handle_customer_order_flow(
 
             delivery_input = None
             if draft["reception_mode"] == "livraison":
+                delivery_addr = draft.get("address") or "Adresse à confirmer"
                 delivery_input = DeliveryInput(
                     recipient_name=recipient_name,
                     recipient_phone=contact_phone,
-                    address=draft.get("address") or "Adresse à confirmer",
+                    address=delivery_addr,
                     zone_id=draft.get("zone_id"),
                     zone=draft.get("zone_name"),
+                    destination_latitude=draft.get("destination_latitude"),
+                    destination_longitude=draft.get("destination_longitude"),
                     fee=Decimal(str(draft.get("delivery_fee", "0.00"))),
                 )
+                _save_customer_address_if_new(db, customer.id, delivery_addr, draft.get("zone_name"))
             note_parts: list[str] = []
             if draft.get("recipient_name") or draft.get("contact_phone"):
                 note_parts.append(f"Contact commande : {recipient_name} ({contact_phone})")
             if draft.get("custom_message"):
                 note_parts.append(f"Message client : {draft['custom_message']}")
             special_notes = " | ".join(note_parts) if note_parts else None
+            req_dt = (
+                datetime.fromisoformat(str(draft["requested_datetime"]))
+                if draft.get("requested_datetime")
+                else None
+            )
+            order_channel_str = str(draft.get("order_channel_override") or channel)
+            created_by_uid = draft.get("created_by_user_id")
             payload = OrderCreate(
-                channel=OrderChannel(channel),
+                channel=OrderChannel(order_channel_str),
                 reception_mode=ReceptionMode(draft["reception_mode"]),
+                requested_datetime=req_dt,
+                requested_slot=draft.get("requested_slot"),
                 special_instructions=special_notes,
                 promotion_code=draft.get("promotion_code"),
                 items=[
                     OrderItemCreate(
                         product_id=item["product_id"],
                         quantity=item["quantity"],
+                        option_ids=list(item.get("option_ids") or []),
                         custom_message=draft.get("custom_message"),
                     )
                     for item in draft["items"]
@@ -555,8 +1026,17 @@ def try_handle_customer_order_flow(
                 db=db,
                 payload=payload,
                 customer_id=customer.id,
-                created_by_user_id=None,
+                created_by_user_id=int(created_by_uid) if created_by_uid is not None else None,
             )
+            if created_by_uid is not None:
+                db.add(
+                    AuditLog(
+                        user_id=int(created_by_uid),
+                        action="staff_whatsapp_order_created",
+                        entity_type="order",
+                        entity_id=str(order.id),
+                    )
+                )
             active_session.state = "completed"
             db.commit()
 
@@ -656,27 +1136,119 @@ def try_handle_customer_order_flow(
             "suggestions": ["Oui, je confirme", "Non, annuler"],
         }
 
-    # Étape 2b : collecte de l'adresse de livraison
+    # Étape 1b : collecte des options de personnalisation (uniquement si le panier contient des produits personnalisables)
+    if active_session is not None and active_session.state == "collecting_customization" and customer is not None:
+        if _is_side_info_question(norm):
+            return None
+        draft = json.loads(active_session.draft_json)
+        if any(w in norm for w in ("non", "aucun", "standard", "sans", "rien", "pas besoin")):
+            draft["customization_done"] = True
+            return _advance_order_draft(db, active_session, draft, customer, channel)
+
+        customizable = _get_draft_customizable_options(db, draft)
+        matched_any = False
+        for entry in customizable:
+            item_ref = next((it for it in draft["items"] if it["product_id"] == entry["product_id"]), None)
+            if item_ref is None:
+                continue
+            selected_ids: list[int] = list(item_ref.get("option_ids") or [])
+            for opt in entry["options"]:
+                opt_norm = _normalize(opt.name)
+                if opt_norm in norm or any(w in norm for w in opt_norm.split() if len(w) >= 4):
+                    if opt.id not in selected_ids:
+                        selected_ids.append(opt.id)
+                        matched_any = True
+            item_ref["option_ids"] = selected_ids
+
+        if "message" in norm and ":" in question:
+            custom_msg = question.split(":", 1)[1].strip()[:250]
+            if custom_msg:
+                draft["custom_message"] = custom_msg
+                matched_any = True
+
+        if not matched_any:
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_customization",
+                "answer": "Je n'ai pas reconnu cette option. Indiquez le nom exact d'une option proposée ou répondez 'non merci' pour la version standard.",
+                "data": {"session_id": active_session.id, "state": "collecting_customization"},
+                "suggestions": ["Non merci", "Annuler"],
+            }
+
+        draft["customization_done"] = True
+        _recompute_draft_cart(db, draft)
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
+    # Étape 2a : collecte de la date et heure souhaitées
+    if active_session is not None and active_session.state == "collecting_date" and customer is not None:
+        if _is_side_info_question(norm):
+            return None
+        draft = json.loads(active_session.draft_json)
+        req_dt, req_slot, err_msg = parse_requested_date_text(db, question, draft, channel=channel)
+        if err_msg or req_dt is None:
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_date",
+                "answer": err_msg or "Pour quelle date et quelle heure souhaitez-vous votre commande ?",
+                "data": {"session_id": active_session.id, "state": "collecting_date"},
+                "suggestions": ["Demain 14h", "Annuler"],
+            }
+        draft["requested_datetime"] = req_dt.isoformat()
+        draft["requested_slot"] = req_slot
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
+    # Étape 2b : collecte de l'adresse de livraison (avec contrôle précision, GPS et adresse enregistrée)
     if active_session is not None and active_session.state == "collecting_address" and customer is not None:
         if _is_side_info_question(norm):
             return None
-        raw_addr = question.strip()
-        if len(raw_addr) < 3:
+        draft = json.loads(active_session.draft_json)
+        saved_addr = _get_default_customer_address(db, customer.id)
+        if saved_addr is not None and (
+            _is_explicit_confirmation(norm) or any(w in norm for w in ("meme", "habituelle", "pareil"))
+        ):
+            draft["address"] = saved_addr.street
+            if saved_addr.district:
+                zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
+                matched_zone = next(
+                    (z for z in zones if _normalize(z.name) in _normalize(saved_addr.district)), None
+                )
+                if matched_zone is not None:
+                    draft["zone_id"] = matched_zone.id
+                    draft["zone_name"] = matched_zone.name
+                    draft["delivery_fee"] = str(matched_zone.fee)
+            return _advance_order_draft(db, active_session, draft, customer, channel)
+
+        lat, lon, cleaned_addr = _parse_gps_tag(question)
+        if len(cleaned_addr) < 3:
             return {
                 "assistant": "customer",
                 "intent": "order_collecting_address",
-                "answer": "Veuillez indiquer une adresse de livraison plus précise (quartier, rue ou repère).",
+                "answer": "Veuillez indiquer une adresse de livraison plus précise (quartier, rue ou repère, ou partagez votre localisation WhatsApp).",
                 "data": {"session_id": active_session.id, "state": "collecting_address"},
                 "suggestions": ["Annuler"],
             }
-        draft = json.loads(active_session.draft_json)
+        if lat is None and _is_address_too_vague(cleaned_addr):
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_address",
+                "answer": (
+                    f"Merci pour '{cleaned_addr}'. Pour faciliter la livraison, pouvez-vous préciser "
+                    "le quartier et un repère proche (ou partager votre localisation WhatsApp) ?"
+                ),
+                "data": {"session_id": active_session.id, "state": "collecting_address", "address_too_vague": True},
+                "suggestions": ["Annuler"],
+            }
         zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
-        matched_zone = next((z for z in zones if _normalize(z.name) in norm), None)
+        norm_addr = _normalize(cleaned_addr)
+        matched_zone = next((z for z in zones if _normalize(z.name) in norm_addr), None)
         if matched_zone is not None:
             draft["zone_id"] = matched_zone.id
             draft["zone_name"] = matched_zone.name
             draft["delivery_fee"] = str(matched_zone.fee)
-        draft["address"] = raw_addr
+        draft["address"] = cleaned_addr
+        if lat is not None and lon is not None:
+            draft["destination_latitude"] = lat
+            draft["destination_longitude"] = lon
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
     # Étape 2c : collecte du nom et prénom du client
@@ -821,7 +1393,6 @@ def try_handle_customer_order_flow(
 
     draft: dict[str, Any] = {"items": extracted_items}
     _recompute_draft_cart(db, draft)
-    subtotal = Decimal(draft["subtotal"])
 
     session = AssistantSession(
         customer_id=customer.id,
@@ -833,22 +1404,7 @@ def try_handle_customer_order_flow(
     db.add(session)
     db.commit()
     db.refresh(session)
-
-    return {
-        "assistant": "customer",
-        "intent": "order_collecting_delivery",
-        "answer": (
-            f"J'ai préparé {draft['summary']} ({float(subtotal):.0f} FCFA). "
-            "Souhaitez-vous un retrait à l'atelier ou une livraison ?"
-        ),
-        "data": {
-            "session_id": session.id,
-            "state": "collecting_delivery",
-            "subtotal": float(subtotal),
-            "items": draft["items"],
-        },
-        "suggestions": ["Retrait à l'atelier", "Livraison", "Annuler"],
-    }
+    return _advance_order_draft(db, session, draft, customer, channel)
 
 
 def apply_structured_order_action(
@@ -922,21 +1478,7 @@ def apply_structured_order_action(
             db.add(session)
             db.commit()
             db.refresh(session)
-            return {
-                "assistant": "customer",
-                "intent": "order_collecting_delivery",
-                "answer": (
-                    f"J'ai préparé {draft['summary']} ({float(Decimal(draft['subtotal'])):.0f} FCFA). "
-                    "Souhaitez-vous un retrait à l'atelier ou une livraison ?"
-                ),
-                "data": {
-                    "session_id": session.id,
-                    "state": "collecting_delivery",
-                    "subtotal": float(Decimal(draft["subtotal"])),
-                    "items": draft["items"],
-                },
-                "suggestions": ["Retrait à l'atelier", "Livraison", "Annuler"],
-            }
+            return _advance_order_draft(db, session, draft, customer, channel)
 
         draft = json.loads(active_session.draft_json)
         if action == "set_cart":
@@ -1002,18 +1544,79 @@ def apply_structured_order_action(
             return _advance_order_draft(db, active_session, draft, customer, channel)
         return None
 
+    if action == "set_customization":
+        skip = bool(payload.get("skip_customization"))
+        if skip:
+            draft["customization_done"] = True
+            return _advance_order_draft(db, active_session, draft, customer, channel)
+        opt_names = payload.get("option_names") or []
+        customizable = _get_draft_customizable_options(db, draft)
+        if isinstance(opt_names, list) and opt_names:
+            norm_requested = [_normalize(str(n)) for n in opt_names if str(n).strip()]
+            for entry in customizable:
+                item_ref = next((it for it in draft["items"] if it["product_id"] == entry["product_id"]), None)
+                if item_ref is None:
+                    continue
+                selected_ids = list(item_ref.get("option_ids") or [])
+                for opt in entry["options"]:
+                    opt_norm = _normalize(opt.name)
+                    if any(req in opt_norm or opt_norm in req for req in norm_requested):
+                        if opt.id not in selected_ids:
+                            selected_ids.append(opt.id)
+                item_ref["option_ids"] = selected_ids
+        custom_msg = str(payload.get("custom_message") or "").strip()[:250]
+        if custom_msg:
+            draft["custom_message"] = custom_msg
+        draft["customization_done"] = True
+        _recompute_draft_cart(db, draft)
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
+    if action == "set_requested_date":
+        raw_date = str(payload.get("requested_date") or "").strip()
+        raw_slot = str(payload.get("requested_slot") or "").strip()
+        combined_date = f"{raw_date} {raw_slot}".strip()
+        if not combined_date:
+            return None
+        req_dt, req_slot, err_msg = parse_requested_date_text(db, combined_date, draft, channel=channel)
+        if err_msg or req_dt is None:
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_date",
+                "answer": err_msg or "Pour quelle date et quelle heure souhaitez-vous votre commande ?",
+                "data": {"session_id": active_session.id, "state": "collecting_date"},
+                "suggestions": ["Demain 14h", "Annuler"],
+            }
+        draft["requested_datetime"] = req_dt.isoformat()
+        draft["requested_slot"] = raw_slot or req_slot
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
     if action == "set_address":
         raw_addr = str(payload.get("address") or "").strip()
-        if len(raw_addr) < 3:
+        lat, lon, cleaned_addr = _parse_gps_tag(raw_addr)
+        if len(cleaned_addr) < 3:
             return None
+        if lat is None and _is_address_too_vague(cleaned_addr):
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_address",
+                "answer": (
+                    f"Merci pour '{cleaned_addr}'. Pouvez-vous préciser le quartier et un repère proche "
+                    "(ou partager votre localisation WhatsApp) ?"
+                ),
+                "data": {"session_id": active_session.id, "state": "collecting_address", "address_too_vague": True},
+                "suggestions": ["Annuler"],
+            }
         zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
-        norm_addr = _normalize(f"{payload.get('zone_name') or ''} {raw_addr}")
+        norm_addr = _normalize(f"{payload.get('zone_name') or ''} {cleaned_addr}")
         matched_zone = next((z for z in zones if _normalize(z.name) in norm_addr), None)
         if matched_zone is not None:
             draft["zone_id"] = matched_zone.id
             draft["zone_name"] = matched_zone.name
             draft["delivery_fee"] = str(matched_zone.fee)
-        draft["address"] = raw_addr
+        draft["address"] = cleaned_addr
+        if lat is not None and lon is not None:
+            draft["destination_latitude"] = lat
+            draft["destination_longitude"] = lon
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
     if action == "set_customer_name":

@@ -102,7 +102,8 @@ def test_whatsapp_extended_customer_operations_cart_promo_payment_pin_review_and
 
     # 2. Panier multi-produits + code promo + message personnalisé + confirmation
     assert _send_wa(client, phone, "Je veux commander deux Brownie", secret)["intent"] == "order_collecting_delivery"
-    assert _send_wa(client, phone, "Retrait à l'atelier", secret)["intent"] == "order_collecting_customer_name"
+    assert _send_wa(client, phone, "Retrait à l'atelier", secret)["intent"] == "order_collecting_date"
+    assert _send_wa(client, phone, "Demain 14h", secret)["intent"] == "order_collecting_customer_name"
     assert _send_wa(client, phone, "Amina Diallo", secret)["intent"] == "order_collecting_phone"
     recap = _send_wa(client, phone, "même", secret)
     assert recap["intent"] == "order_awaiting_confirmation"

@@ -49,6 +49,7 @@ class ShopSettingsOut(BaseModel):
     whatsapp_llm_primary_provider: str = "gemini"
     whatsapp_llm_fallback_order: str | None = "gemini,openai,anthropic,custom"
     whatsapp_llm_timeout_seconds: int = 8
+    whatsapp_enforce_min_delay: bool = False
     about_text: str | None
 
 
@@ -78,6 +79,7 @@ class ShopSettingsUpdate(BaseModel):
     whatsapp_llm_primary_provider: Literal["gemini", "openai", "anthropic", "custom"] | None = None
     whatsapp_llm_fallback_order: str | None = Field(default=None, max_length=120)
     whatsapp_llm_timeout_seconds: int | None = Field(default=None, ge=1, le=30)
+    whatsapp_enforce_min_delay: bool | None = None
     about_text: str | None = None
 
     @field_validator("whatsapp_llm_fallback_order")

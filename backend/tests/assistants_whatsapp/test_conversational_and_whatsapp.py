@@ -227,7 +227,10 @@ def test_whatsapp_webhook_verification_hmac_and_full_order(client, monkeypatch):
     assert r1["data"]["subtotal"] == 9000.0
 
     r2 = send_wa("Une livraison")
-    assert r2["intent"] == "order_collecting_address"
+    assert r2["intent"] == "order_collecting_date"
+
+    r2_date = send_wa("Demain 14h")
+    assert r2_date["intent"] == "order_collecting_address"
 
     r3 = send_wa("Cotonou Fidjrosse Rue 12")
     assert r3["intent"] == "order_collecting_customer_name"

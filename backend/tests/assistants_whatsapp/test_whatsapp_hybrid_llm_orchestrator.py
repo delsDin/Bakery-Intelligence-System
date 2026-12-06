@@ -291,6 +291,8 @@ def test_llm_conversation_memory_structured_actions_and_side_question(client, mo
             }, None
         if msg == "livraison":
             return True, {"action": "set_delivery", "reception_mode": "livraison"}, None
+        if "demain" in msg:
+            return True, {"action": "set_requested_date", "requested_date": user_message}, None
         if "cadjehoun" in msg:
             return True, {"action": "set_address", "address": user_message}, None
         if "suk lol" in msg:
@@ -317,8 +319,12 @@ def test_llm_conversation_memory_structured_actions_and_side_question(client, mo
     assert len(captured_calls[-1]["history"]) == 2
 
     r3 = _post_wa(client, phone, "livraison", secret)[0]
-    assert r3["intent"] == "order_collecting_address"
+    assert r3["intent"] == "order_collecting_date"
     assert "collecting_delivery" in captured_calls[-1]["system_prompt"]
+
+    r3_date = _post_wa(client, phone, "Demain 14h", secret)[0]
+    assert r3_date["intent"] == "order_collecting_address"
+    assert "collecting_date" in captured_calls[-1]["system_prompt"]
 
     r4 = _post_wa(client, phone, "Cotonou Cadjehoun rue 4", secret)[0]
     assert r4["intent"] == "order_collecting_customer_name"
@@ -384,9 +390,12 @@ def test_rule_based_multi_product_cart_correction_and_side_question(client, monk
     assert r2["intent"] == "order_collecting_delivery"
     assert r2["data"]["subtotal"] == 36000.0
 
-    # 3. Choix retrait -> collecte du nom -> nettoyage de 'Mon nom est ...'
+    # 3. Choix retrait -> date souhaitée -> collecte du nom -> nettoyage de 'Mon nom est ...'
     r3 = _post_wa(client, phone, "retrait", secret)[0]
-    assert r3["intent"] == "order_collecting_customer_name"
+    assert r3["intent"] == "order_collecting_date"
+
+    r3_date = _post_wa(client, phone, "demain 14h", secret)[0]
+    assert r3_date["intent"] == "order_collecting_customer_name"
 
     r4 = _post_wa(client, phone, "Mon nom est Suk Lol", secret)[0]
     assert r4["intent"] == "order_collecting_phone"
@@ -433,7 +442,10 @@ def test_whole_word_cancel_and_confirm_no_false_positives_menontin_dantokpa(clie
     assert r1["intent"] == "order_collecting_delivery"
 
     r2 = _post_wa(client, phone, "livraison", secret)[0]
-    assert r2["intent"] == "order_collecting_address"
+    assert r2["intent"] == "order_collecting_date"
+
+    r2_date = _post_wa(client, phone, "demain 14h", secret)[0]
+    assert r2_date["intent"] == "order_collecting_address"
 
     # 'Menontin' contient 'non' mais ne doit PAS annuler la commande
     r3 = _post_wa(client, phone, "Cotonou quartier Menontin près de la pharmacie", secret)[0]

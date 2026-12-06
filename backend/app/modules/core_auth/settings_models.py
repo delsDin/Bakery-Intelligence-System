@@ -79,5 +79,8 @@ class ShopSettings(Base, TimestampMixin):
     whatsapp_llm_timeout_seconds: Mapped[int] = mapped_column(
         Integer, default=8, server_default="8", nullable=False
     )
+    whatsapp_enforce_min_delay: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     about_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 

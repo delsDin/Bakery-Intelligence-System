@@ -156,14 +156,20 @@ def create_order(
     # Vérification du délai minimum de préparation si une date souhaitée est fournie
     if payload.requested_datetime is not None:
         shop_cfg = db.get(ShopSettings, 1)
-        shop_min_hours = shop_cfg.min_order_hours if shop_cfg else 0
-        required_hours = max(max_product_prep_hours, shop_min_hours)
-        earliest_allowed = datetime.now(timezone.utc) + timedelta(hours=required_hours)
-        if _ensure_aware(payload.requested_datetime) < earliest_allowed:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Délai minimum de préparation non respecté ({required_hours} heures requises)",
-            )
+        enforce_delay = (
+            bool(shop_cfg.whatsapp_enforce_min_delay)
+            if (payload.channel == OrderChannel.WHATSAPP and shop_cfg is not None)
+            else True
+        )
+        if enforce_delay:
+            shop_min_hours = shop_cfg.min_order_hours if shop_cfg else 0
+            required_hours = max(max_product_prep_hours, shop_min_hours)
+            earliest_allowed = datetime.now(timezone.utc) + timedelta(hours=required_hours)
+            if _ensure_aware(payload.requested_datetime) < earliest_allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Délai minimum de préparation non respecté ({required_hours} heures requises)",
+                )
 
     discount_amount = Decimal("0.00")
     promotion_id: int | None = None
@@ -275,6 +281,8 @@ def create_order(
             recipient_phone=payload.delivery.recipient_phone,
             address=payload.delivery.address,
             zone=resolved_zone_name,
+            destination_latitude=payload.delivery.destination_latitude,
+            destination_longitude=payload.delivery.destination_longitude,
             instructions=payload.delivery.instructions,
             fee=delivery_fee,
             scheduled_at=payload.delivery.scheduled_at,
