@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -208,6 +208,16 @@ class LLMCartItem(BaseModel):
     quantity: int = Field(default=1, ge=1)
     qty: int | None = None
 
+    @field_validator("product_name", mode="before")
+    @classmethod
+    def _coerce_none_name(cls, v: Any) -> Any:
+        return "" if v is None else v
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _coerce_none_qty(cls, v: Any) -> Any:
+        return 1 if v is None else v
+
     def resolved_name(self) -> str:
         """Retourne le nom produit renseigné (product_name ou alias product)."""
         return (self.product_name or self.product or "").strip()
@@ -247,6 +257,21 @@ class LLMStructuredOutput(BaseModel):
     reply: str | None = None
     normalized_command: str | None = None
     direct_reply: str | None = None
+
+    @field_validator("items", "option_names", mode="before")
+    @classmethod
+    def _coerce_none_lists(cls, v: Any) -> Any:
+        return [] if v is None else v
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _coerce_none_quantity(cls, v: Any) -> Any:
+        return 1 if v is None else v
+
+    @field_validator("use_same_phone", "skip_customization", mode="before")
+    @classmethod
+    def _coerce_none_bools(cls, v: Any) -> Any:
+        return False if v is None else v
 
 
 class LLMStaffStructuredOutput(BaseModel):

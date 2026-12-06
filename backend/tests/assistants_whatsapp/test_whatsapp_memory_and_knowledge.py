@@ -313,6 +313,21 @@ def test_custom_order_no_zero_fcfa_state_sync_guard_and_plain_text_llm_fallback(
         '<think>Analyse interne</think>{"action": "chat", "reply": "Voici votre adresse enregistrée." '
     )
     assert think_broken == {"action": "chat", "reply": "Voici votre adresse enregistrée."}
+    # Les champs optionnels renvoyés à null par le LLM ne doivent pas casser la validation Pydantic
+    validated_nulls = llm_orchestrator.LLMStructuredOutput.model_validate(
+        {
+            "action": "set_delivery",
+            "reception_mode": "livraison",
+            "items": None,
+            "quantity": None,
+            "option_names": None,
+            "use_same_phone": None,
+            "skip_customization": None,
+        }
+    )
+    assert validated_nulls.items == []
+    assert validated_nulls.quantity == 1
+    assert validated_nulls.use_same_phone is False
 
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
     client.patch(
