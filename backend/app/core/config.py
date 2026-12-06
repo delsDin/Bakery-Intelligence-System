@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     # Configuration du stockage local des médias compressés en WebP
     MEDIA_DIR: str = "media"
     MEDIA_URL_PREFIX: str = "/media"
+    PUBLIC_BASE_URL: str = ""
     MAX_UPLOAD_SIZE_MB: int = 5
     IMAGE_MAX_DIMENSION: int = 1600
     IMAGE_WEBP_QUALITY: int = 82

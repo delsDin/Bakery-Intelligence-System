@@ -45,7 +45,7 @@ class ShopSettingsOut(BaseModel):
     referral_reward_label: str
     referral_min_order_amount: Decimal
     whatsapp_llm_enabled: bool = False
-    whatsapp_rule_assistant_enabled: bool = True
+    whatsapp_rule_assistant_enabled: bool = False
     whatsapp_llm_primary_provider: str = "gemini"
     whatsapp_llm_fallback_order: str | None = "gemini,openai,anthropic,custom"
     whatsapp_llm_timeout_seconds: int = 8

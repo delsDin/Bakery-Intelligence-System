@@ -403,3 +403,127 @@ def test_rule_based_multi_product_cart_correction_and_side_question(client, monk
     assert r6["data"]["total_amount"] == 36000.0
 
 
+def test_whole_word_cancel_and_confirm_no_false_positives_menontin_dantokpa(client, monkeypatch):
+    """Vérifie que 'Menontin' n'annule pas et 'Dantokpa' ne confirme pas une commande."""
+    secret = "wa-hybrid-secret-6"
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
+
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    # 1. Vérifier que l'assistant métier est désactivé par défaut
+    default_status = client.get("/api/assistant/engine-status", headers=admin_headers).json()
+    assert default_status["whatsapp_rule_assistant_enabled"] is False
+    assert default_status["active_mode"] == "disabled"
+
+    cat_id = client.post(
+        "/api/categories", headers=admin_headers, json={"name": "Pat Mots", "slug": "pat-mots"}
+    ).json()["id"]
+    client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Tarte Citron", "slug": "tarte-mots", "base_price": "8000.00"},
+    )
+    client.patch(
+        "/api/settings",
+        headers=admin_headers,
+        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
+    )
+
+    phone = "22997223344"
+    r1 = _post_wa(client, phone, "Je veux commander 1 Tarte Citron", secret)[0]
+    assert r1["intent"] == "order_collecting_delivery"
+
+    r2 = _post_wa(client, phone, "livraison", secret)[0]
+    assert r2["intent"] == "order_collecting_address"
+
+    # 'Menontin' contient 'non' mais ne doit PAS annuler la commande
+    r3 = _post_wa(client, phone, "Cotonou quartier Menontin près de la pharmacie", secret)[0]
+    assert r3["intent"] == "order_collecting_customer_name"
+
+    r4 = _post_wa(client, phone, "Amina Diallo", secret)[0]
+    assert r4["intent"] == "order_collecting_phone"
+
+    r5 = _post_wa(client, phone, "même", secret)[0]
+    assert r5["intent"] == "order_awaiting_confirmation"
+
+    # 'Dantokpa' contient 'ok' mais ne doit PAS valider la commande
+    r6 = _post_wa(client, phone, "Dantokpa", secret)[0]
+    assert r6["intent"] == "order_awaiting_confirmation"
+
+
+def test_external_rules_markdown_product_photo_and_pydantic_validation(client, monkeypatch):
+    """Vérifie le chargement du fichier de règles Markdown, l'envoi de photo produit et la validation Pydantic."""
+    llm_orchestrator.llm_circuit_breaker.reset()
+    secret = "wa-hybrid-secret-7"
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://atelier.example.com")
+
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    cat_id = client.post(
+        "/api/categories", headers=admin_headers, json={"name": "Pat Photo", "slug": "pat-photo"}
+    ).json()["id"]
+    client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={
+            "category_id": cat_id,
+            "name": "Tarte Citron",
+            "slug": "tarte-photo",
+            "base_price": "8000.00",
+            "image_url": "/media/products/tarte-citron.webp",
+        },
+    )
+    client.patch(
+        "/api/settings",
+        headers=admin_headers,
+        json={
+            "whatsapp_llm_enabled": True,
+            "whatsapp_rule_assistant_enabled": False,
+            "whatsapp_llm_primary_provider": "gemini",
+            "whatsapp_llm_fallback_order": "gemini",
+        },
+    )
+
+    seen_prompts: list[str] = []
+
+    def _mock_photo_and_invalid(
+        provider: str,
+        *,
+        system_prompt: str,
+        user_message: str,
+        timeout_seconds: float = 8.0,
+        history: list[dict[str, str]] | None = None,
+    ):
+        seen_prompts.append(system_prompt)
+        if "invalide" in user_message.lower():
+            # Sortie volontairement non conforme au schéma Pydantic (items doit être une liste)
+            return True, {"action": "set_cart", "items": "pas-une-liste"}, None
+        return True, {"action": "send_product_photo", "product_name": "Tarte Citron"}, None
+
+    monkeypatch.setattr(llm_orchestrator, "call_llm_provider", _mock_photo_and_invalid)
+
+    phone = "22997334455"
+    r1 = _post_wa(client, phone, "Montre-moi une photo de la Tarte Citron", secret)[0]
+    assert r1["intent"] == "product_photo"
+    assert r1["data"]["llm_action"] == "send_product_photo"
+    media = r1["data"]["media_images"]
+    assert len(media) == 1
+    assert media[0]["url"] == "https://atelier.example.com/media/products/tarte-citron.webp"
+    assert "REGLES DE CADRAGE STRICTES" in seen_prompts[0]
+    assert "send_product_photo" in seen_prompts[0]
+
+    # Vérifier qu'une notification image WhatsApp a bien été journalisée
+    notifs = client.get("/api/notifications", headers=admin_headers).json()
+    items = notifs["items"] if isinstance(notifs, dict) else notifs
+    assert any(
+        n.get("title") == "Photo produit WhatsApp"
+        and "https://atelier.example.com/media/products/tarte-citron.webp" in n.get("message", "")
+        for n in items
+    )
+
+    # Sortie LLM mal typée -> rejetée proprement par Pydantic sans crash
+    r2 = _post_wa(client, phone, "Test sortie invalide", secret)[0]
+    assert r2["intent"] == "assistant_unavailable"
+
+
+

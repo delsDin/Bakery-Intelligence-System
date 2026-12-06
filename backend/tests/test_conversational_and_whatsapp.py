@@ -184,6 +184,7 @@ def test_whatsapp_webhook_verification_hmac_and_full_order(client, monkeypatch):
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", "meta-app-secret-key")
 
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    client.patch("/api/settings", headers=admin_headers, json={"whatsapp_rule_assistant_enabled": True})
     cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Cakes", "slug": "cakes-wa"}).json()["id"]
     client.post(
         "/api/products",

@@ -43,6 +43,9 @@ ORDER_REF_RE = re.compile(r"CMD-\d{8}-[A-Z0-9]+", re.IGNORECASE)
 NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)")
 PHONE_RE = re.compile(r"\+?\d[\d\s\-]{6,18}\d")
 PROMO_CODE_RE = re.compile(r"(?:code\s+promo|promo|code)\s+([A-Z0-9_-]{3,32})", re.IGNORECASE)
+CANCEL_STRONG_RE = re.compile(r"\b(?:annul(?:e|er|ez|ons|ation)?|stop|abandon(?:ne|ner)?)\b")
+CANCEL_NO_RE = re.compile(r"^(?:non(?:\s+merci)?|no|pas\s+maintenant)[.!?\s]*$")
+CONFIRM_EXPLICIT_RE = re.compile(r"\b(?:oui|confirme(?:r|z)?|valide(?:r|z)?|ok|d[' ]?accord|daccord)\b")
 
 FRENCH_NUMBER_WORDS: dict[str, int] = {
     "un": 1,
@@ -465,6 +468,16 @@ def _find_matching_product(db: Session, norm_text: str) -> Product | None:
     return None
 
 
+def _is_explicit_cancel(norm_text: str) -> bool:
+    """Détecte une demande d'annulation par mots entiers sans faux positifs (ex. 'Menontin')."""
+    return bool(CANCEL_STRONG_RE.search(norm_text) or CANCEL_NO_RE.match(norm_text))
+
+
+def _is_explicit_confirmation(norm_text: str) -> bool:
+    """Détecte une confirmation par mots entiers sans faux positifs (ex. 'Dantokpa')."""
+    return bool(CONFIRM_EXPLICIT_RE.search(norm_text))
+
+
 def try_handle_customer_order_flow(
     db: Session,
     question: str,
@@ -484,8 +497,8 @@ def try_handle_customer_order_flow(
         else None
     )
 
-    # Annulation explicite d'une session en cours
-    if active_session is not None and any(w in norm for w in ("annule", "stop", "abandon", "non")):
+    # Annulation explicite d'une session en cours (mots entiers uniquement)
+    if active_session is not None and _is_explicit_cancel(norm):
         active_session.state = "cancelled"
         db.commit()
         return {
@@ -499,7 +512,7 @@ def try_handle_customer_order_flow(
     # Étape finale : confirmation explicite, modification de quantité ou création réelle
     if active_session is not None and active_session.state == "awaiting_confirmation" and customer is not None:
         draft = json.loads(active_session.draft_json)
-        if any(w in norm for w in ("oui", "confirme", "valide", "ok", "d'accord", "daccord")):
+        if _is_explicit_confirmation(norm):
             recipient_name = draft.get("recipient_name") or f"{customer.first_name} {customer.last_name}".strip()
             contact_phone = draft.get("contact_phone") or customer.phone
             if draft.get("recipient_name") and customer.last_name in ("", "-", "WhatsApp"):

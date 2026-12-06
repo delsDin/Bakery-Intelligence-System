@@ -63,6 +63,7 @@ def test_whatsapp_extended_customer_operations_cart_promo_payment_pin_review_and
     secret = "wa-secret-customer-ext"
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    client.patch("/api/settings", headers=admin_headers, json={"whatsapp_rule_assistant_enabled": True})
 
     cat_id = client.post(
         "/api/categories", headers=admin_headers, json={"name": "Patisseries Ext", "slug": "pat-ext"}

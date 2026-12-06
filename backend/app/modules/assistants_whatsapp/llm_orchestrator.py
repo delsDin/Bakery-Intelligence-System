@@ -10,10 +10,12 @@ from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import logging
+from pathlib import Path
 import threading
 import time
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -163,6 +165,80 @@ def _build_candidate_providers(cfg: ShopSettings | None) -> list[str]:
 
 CONVERSATION_MEMORY_STATE = "conversation_memory"
 MAX_MEMORY_MESSAGES = 10
+RULES_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "regles_assistant.md"
+
+_rules_cache_lock = threading.Lock()
+_rules_cache_mtime: float = -1.0
+_rules_cache_text: str = ""
+
+DEFAULT_RULES_TEMPLATE = (
+    "Tu es le conseiller clientèle WhatsApp humain, chaleureux, naturel et efficace de '{shop_name}'.\n"
+    "Discute naturellement en français, reste strictement dans le contexte de la pâtisserie, "
+    "utilise des puces ('- ...') pour toute liste et n'invente jamais de prix ou de commande."
+)
+
+
+class LLMCartItem(BaseModel):
+    """Article de panier extrait de la sortie JSON du LLM."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    product_name: str = ""
+    product: str | None = None
+    quantity: int = Field(default=1, ge=1)
+    qty: int | None = None
+
+    def resolved_name(self) -> str:
+        """Retourne le nom produit renseigné (product_name ou alias product)."""
+        return (self.product_name or self.product or "").strip()
+
+    def resolved_quantity(self) -> int:
+        """Retourne la quantité entière positive."""
+        raw = self.qty if self.qty is not None and self.qty >= 1 else self.quantity
+        return max(1, int(raw))
+
+
+class LLMStructuredOutput(BaseModel):
+    """Schéma Pydantic validant la réponse JSON structurée émise par un fournisseur LLM."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    action: str | None = None
+    items: list[LLMCartItem] = Field(default_factory=list)
+    product_name: str | None = None
+    reception_mode: str | None = None
+    zone_name: str | None = None
+    address: str | None = None
+    customer_name: str | None = None
+    phone: str | None = None
+    use_same_phone: bool = False
+    promo_code: str | None = None
+    custom_message: str | None = None
+    reply: str | None = None
+    normalized_command: str | None = None
+    direct_reply: str | None = None
+
+
+def _load_assistant_rules_template(rules_path: Path | None = None) -> str:
+    """Charge le fichier Markdown de règles métier avec mise en cache sur sa date de modification."""
+    global _rules_cache_mtime, _rules_cache_text
+    target = rules_path or RULES_PROMPT_PATH
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return DEFAULT_RULES_TEMPLATE
+
+    if target == RULES_PROMPT_PATH:
+        with _rules_cache_lock:
+            if mtime == _rules_cache_mtime and _rules_cache_text:
+                return _rules_cache_text
+            text = target.read_text(encoding="utf-8").strip()
+            _rules_cache_mtime = mtime
+            _rules_cache_text = text or DEFAULT_RULES_TEMPLATE
+            return _rules_cache_text
+
+    text = target.read_text(encoding="utf-8").strip()
+    return text or DEFAULT_RULES_TEMPLATE
 
 STATE_LABELS_FR: dict[str, str] = {
     "collecting_delivery": "En attente du choix retrait à l'atelier ou livraison (et zone si livraison)",
@@ -350,18 +426,11 @@ def _build_grounded_system_prompt(
         customer_lines.append("COMMANDE EN COURS : aucune session de commande active.")
 
     context_block = "\n".join(customer_lines)
+    rules_template = _load_assistant_rules_template()
+    rules_block = rules_template.replace("{shop_name}", shop_name)
 
     return (
-        f"Tu es le conseiller clientèle WhatsApp humain, chaleureux, naturel et efficace de '{shop_name}'.\n"
-        "REGLES DE CADRAGE STRICTES :\n"
-        "1. Discute naturellement en français, avec des réponses courtes et fluides adaptées à WhatsApp. Lorsque tu listes plusieurs éléments (produits, promotions, zones ou articles), utilise toujours des puces ('- ...', un élément par ligne) au lieu de tout mettre sur une seule ligne.\n"
-        "2. Reste strictement dans le contexte de la pâtisserie (produits, conseils, commandes, livraison, retrait, promotions, fidélité, paiement, suivi). Si le client sort du sujet, recadre-le poliment en une phrase en proposant de l'aider sur nos créations.\n"
-        "3. Ne jamais inventer un produit, un prix, une promotion, un délai ou une référence de commande.\n"
-        "4. Tiens toujours compte de l'historique de conversation et de l'étape de la COMMANDE EN COURS ci-dessous.\n"
-        "   - Si l'étape attend un nom et que le client répond son nom (ex: 'Test AA' ou 'Mon nom est Suk Lol'), utilise action='set_customer_name'.\n"
-        "   - Si l'étape attend un numéro et que le client répond 'même' ou 'oui', utilise action='set_phone' avec use_same_phone=true.\n"
-        "   - Si le client corrige son panier à n'importe quelle étape (ex: 'J'ai dit deux Tartes Citron et 1 gâteau'), utilise action='set_cart' avec TOUS les produits souhaités.\n"
-        "   - Si le client pose une question annexe pendant une commande (ex: 'Je veux promo'), utilise l'action de requête adaptée ('query_promos', 'query_catalog', etc.) sans annuler sa commande.\n\n"
+        f"{rules_block}\n\n"
         f"DONNEES REELLES DE L'ATELIER :\n"
         f"- Catalogue disponible : {catalog_str}.\n"
         f"- Zones de livraison : {zones_str}.\n"
@@ -370,8 +439,9 @@ def _build_grounded_system_prompt(
         f"{context_block}\n\n"
         "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
         "{\n"
-        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_delivery | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
+        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_delivery | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
         '  "items": [{"product_name": "nom exact du catalogue", "quantity": 1}],\n'
+        '  "product_name": "nom du produit pour send_product_photo ou null",\n'
         '  "reception_mode": "retrait | livraison | null",\n'
         '  "zone_name": "nom de zone ou null",\n'
         '  "address": "adresse ou null",\n'
@@ -520,7 +590,7 @@ def get_engine_status(db: Session) -> dict[str, Any]:
     """Retourne l'état complet des moteurs d'assistant WhatsApp sans exposer de secrets."""
     cfg = db.get(ShopSettings, 1)
     llm_enabled = cfg.whatsapp_llm_enabled if cfg is not None else False
-    rule_enabled = cfg.whatsapp_rule_assistant_enabled if cfg is not None else True
+    rule_enabled = cfg.whatsapp_rule_assistant_enabled if cfg is not None else False
     primary = cfg.whatsapp_llm_primary_provider if cfg is not None else "gemini"
     fallback_order = (
         cfg.whatsapp_llm_fallback_order
@@ -602,12 +672,36 @@ def _execute_llm_structured_output(
     customer: Customer,
     provider: str,
 ) -> dict[str, Any] | None:
-    """Exécute la sortie structurée du LLM sur les services métier réels."""
-    action = str(parsed.get("action") or "").strip().lower()
-    llm_reply = parsed.get("reply") or parsed.get("direct_reply")
-    clean_llm_reply = llm_reply.strip() if isinstance(llm_reply, str) and llm_reply.strip() else None
+    """Valide par Pydantic puis exécute la sortie structurée du LLM sur les services métier réels."""
+    try:
+        structured = LLMStructuredOutput.model_validate(parsed)
+    except ValidationError:
+        return None
 
-    # 1. Actions structurées sur le panier et la commande
+    action = (structured.action or "").strip().lower()
+    raw_reply = structured.reply or structured.direct_reply
+    clean_llm_reply = raw_reply.strip() if isinstance(raw_reply, str) and raw_reply.strip() else None
+
+    # 1. Envoi de photo produit
+    if action == "send_product_photo":
+        target_name = (structured.product_name or "").strip()
+        if not target_name and structured.items:
+            target_name = structured.items[0].resolved_name()
+        photo_reply = assistant_service.build_product_photo_reply(
+            db=db,
+            product_query=target_name or question,
+            customer=customer,
+            channel="whatsapp",
+        )
+        photo_reply["data"] = {
+            **photo_reply.get("data", {}),
+            "engine_used": "llm",
+            "llm_provider": provider,
+            "llm_action": action,
+        }
+        return photo_reply
+
+    # 2. Actions structurées sur le panier et la commande
     order_actions = (
         "set_cart",
         "add_to_cart",
@@ -622,10 +716,25 @@ def _execute_llm_structured_output(
         "cancel_order",
     )
     if action in order_actions:
+        normalized_payload: dict[str, Any] = {
+            "items": [
+                {"product_name": it.resolved_name(), "quantity": it.resolved_quantity()}
+                for it in structured.items
+                if it.resolved_name()
+            ],
+            "reception_mode": structured.reception_mode,
+            "zone_name": structured.zone_name,
+            "address": structured.address,
+            "customer_name": structured.customer_name,
+            "phone": structured.phone,
+            "use_same_phone": structured.use_same_phone,
+            "promo_code": structured.promo_code,
+            "custom_message": structured.custom_message,
+        }
         order_reply = actions_service.apply_structured_order_action(
             db=db,
             action=action,
-            payload=parsed,
+            payload=normalized_payload,
             customer=customer,
             channel="whatsapp",
         )
@@ -638,10 +747,10 @@ def _execute_llm_structured_output(
             }
             return order_reply
 
-    # 2. Requêtes d'information (catalogue, promos, livraison, suivi, fidélité, paiement, escalade)
+    # 3. Requêtes d'information (catalogue, promos, livraison, suivi, fidélité, paiement, escalade)
     if action in SIDE_QUERY_MAP:
         query_text = question if action in ("pay_order", "escalate_human", "query_orders") else SIDE_QUERY_MAP[action]
-        info_reply = assistant_service._answer_customer_info_or_operation(
+        info_reply = assistant_service.answer_customer_info_or_operation(
             db=db,
             question=query_text,
             customer=customer,
@@ -661,12 +770,11 @@ def _execute_llm_structured_output(
             },
         }
 
-    # 3. Compatibilité avec l'ancien format normalized_command
-    normalized_cmd = parsed.get("normalized_command")
-    if isinstance(normalized_cmd, str) and normalized_cmd.strip():
+    # 4. Compatibilité avec l'ancien format normalized_command
+    if structured.normalized_command and structured.normalized_command.strip():
         reply = assistant_service.answer_customer_question(
             db=db,
-            question=normalized_cmd.strip(),
+            question=structured.normalized_command.strip(),
             customer=customer,
             channel="whatsapp",
         )
@@ -677,7 +785,7 @@ def _execute_llm_structured_output(
         }
         return reply
 
-    # 4. Discussion naturelle (action == "chat" ou direct_reply)
+    # 5. Discussion naturelle (action == "chat" ou direct_reply)
     if clean_llm_reply:
         return {
             "assistant": "customer",
@@ -702,7 +810,7 @@ def answer_whatsapp_customer_hybrid(
     """
     cfg = db.get(ShopSettings, 1)
     llm_enabled = cfg.whatsapp_llm_enabled if cfg is not None else False
-    rule_enabled = cfg.whatsapp_rule_assistant_enabled if cfg is not None else True
+    rule_enabled = cfg.whatsapp_rule_assistant_enabled if cfg is not None else False
     timeout_seconds = float(cfg.whatsapp_llm_timeout_seconds if cfg is not None else 8)
 
     if not llm_enabled and not rule_enabled:

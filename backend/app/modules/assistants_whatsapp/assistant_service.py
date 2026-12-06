@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models import (
     Customer,
     Delivery,
@@ -75,14 +76,78 @@ def answer_customer_question(
     if order_flow_reply is not None:
         return order_flow_reply
 
-    reply = _answer_customer_info_or_operation(db=db, question=question, customer=customer)
+    reply = answer_customer_info_or_operation(db=db, question=question, customer=customer)
     reminder = assistant_actions_service.get_pending_step_prompt(db=db, customer=customer, channel=channel)
     if reminder and reminder not in reply["answer"]:
         reply = {**reply, "answer": f"{reply['answer']}\n\n{reminder}"}
     return reply
 
 
-def _answer_customer_info_or_operation(
+def _resolve_public_product_image_url(image_url: str | None) -> str | None:
+    """Résout l'URL publique HTTP/HTTPS d'une image produit si disponible."""
+    raw = (image_url or "").strip()
+    if not raw:
+        return None
+    if raw.startswith(("http://", "https://")):
+        return raw
+    base = settings.PUBLIC_BASE_URL.strip().rstrip("/")
+    if not base:
+        return None
+    path = raw if raw.startswith("/") else f"/{raw}"
+    return f"{base}{path}"
+
+
+def build_product_photo_reply(
+    db: Session,
+    product_query: str,
+    customer: Customer | None = None,
+    channel: str = "whatsapp",
+) -> dict[str, Any]:
+    """Construit une réponse incluant la photo d'un produit du catalogue si disponible."""
+    norm_q = _normalize_text(product_query)
+    matched = assistant_actions_service._find_matching_product(db, norm_q)
+    if matched is None:
+        reply: dict[str, Any] = {
+            "assistant": "customer",
+            "intent": "product_photo_not_found",
+            "answer": "Je n'ai pas trouvé ce produit dans notre catalogue. Quel produit souhaitez-vous voir en photo ?",
+            "data": {"media_images": []},
+            "suggestions": ["Quels sont vos produits disponibles ?"],
+        }
+    else:
+        public_url = _resolve_public_product_image_url(matched.image_url)
+        caption = f"{matched.name} : à partir de {float(matched.base_price):.0f} FCFA"
+        if public_url is None:
+            reply = {
+                "assistant": "customer",
+                "intent": "product_photo_unavailable",
+                "answer": (
+                    f"Nous n'avons pas encore de photo disponible pour {matched.name} "
+                    f"(à partir de {float(matched.base_price):.0f} FCFA)."
+                ),
+                "data": {"product_id": matched.id, "product_name": matched.name, "media_images": []},
+                "suggestions": [f"Je veux commander 1 {matched.name}"],
+            }
+        else:
+            reply = {
+                "assistant": "customer",
+                "intent": "product_photo",
+                "answer": f"Voici la photo de notre {matched.name} (à partir de {float(matched.base_price):.0f} FCFA).",
+                "data": {
+                    "product_id": matched.id,
+                    "product_name": matched.name,
+                    "media_images": [{"url": public_url, "caption": caption}],
+                },
+                "suggestions": [f"Je veux commander 1 {matched.name}"],
+            }
+
+    reminder = assistant_actions_service.get_pending_step_prompt(db=db, customer=customer, channel=channel)
+    if reminder and reminder not in reply["answer"]:
+        reply = {**reply, "answer": f"{reply['answer']}\n\n{reminder}"}
+    return reply
+
+
+def answer_customer_info_or_operation(
     db: Session,
     question: str,
     customer: Customer | None = None,
@@ -95,6 +160,10 @@ def _answer_customer_info_or_operation(
     )
     if extended_reply is not None:
         return extended_reply
+
+    norm_photo = _normalize_text(question)
+    if _contains_any(norm_photo, ("photo", "image", "montre", "voir le ", "voir la ", "apercu")):
+        return build_product_photo_reply(db=db, product_query=question, customer=customer)
 
     norm = _normalize_text(question)
 

@@ -65,7 +65,7 @@ class ShopSettings(Base, TimestampMixin):
         Boolean, default=False, server_default="0", nullable=False
     )
     whatsapp_rule_assistant_enabled: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="1", nullable=False
+        Boolean, default=False, server_default="0", nullable=False
     )
     whatsapp_llm_primary_provider: Mapped[str] = mapped_column(
         String(30), default="gemini", server_default="gemini", nullable=False

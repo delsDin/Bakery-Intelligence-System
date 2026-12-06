@@ -266,6 +266,150 @@ def dispatch_whatsapp_and_update_status(
     return ok
 
 
+def resolve_public_media_url(image_url: str | None) -> str | None:
+    """Construit une URL publique absolue (HTTP/HTTPS) pour une image produit."""
+    raw = (image_url or "").strip()
+    if not raw:
+        return None
+    if raw.startswith(("http://", "https://")):
+        return raw
+    base = settings.PUBLIC_BASE_URL.strip().rstrip("/")
+    if not base:
+        return None
+    path = raw if raw.startswith("/") else f"/{raw}"
+    return f"{base}{path}"
+
+
+def build_whatsapp_image_payload(
+    phone: str,
+    image_url: str,
+    caption: str | None = None,
+) -> dict[str, Any]:
+    """Construit une charge utile Meta Graph API pour l'envoi d'une image par URL."""
+    image_obj: dict[str, Any] = {"link": image_url.strip()}
+    if caption and caption.strip():
+        image_obj["caption"] = caption.strip()[:1024]
+    return {
+        "messaging_product": "whatsapp",
+        "to": phone.lstrip("+"),
+        "type": "image",
+        "image": image_obj,
+    }
+
+
+def dispatch_whatsapp_image_http(
+    phone: str,
+    image_url: str,
+    caption: str | None = None,
+    max_retries: int = 2,
+) -> tuple[bool, str | None, str | None]:
+    """Envoie une image produit via WhatsApp Cloud API (type='image')."""
+    if not (settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
+        return False, None, "WhatsApp Cloud API non configuré"
+    url = (
+        f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
+        f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
+    )
+    payload = build_whatsapp_image_payload(phone=phone, image_url=image_url, caption=caption)
+    ok, _status_code, parsed, err = post_json(
+        url,
+        payload=payload,
+        headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
+        timeout_seconds=10.0,
+        max_retries=max_retries,
+    )
+    if ok:
+        return True, _extract_meta_wamid(parsed), None
+    return False, None, err or "Échec d'envoi image WhatsApp"
+
+
+def dispatch_whatsapp_image_and_update_status(
+    notification_id: int,
+    phone: str,
+    image_url: str,
+    caption: str | None = None,
+    session_factory: Any = SessionLocal,
+) -> bool:
+    """Exécute l'envoi HTTP d'une image en arrière-plan et met à jour la notification."""
+    ok, outbound_wamid, err_detail = dispatch_whatsapp_image_http(
+        phone=phone,
+        image_url=image_url,
+        caption=caption,
+    )
+    with session_factory() as db:
+        notif = db.get(Notification, notification_id)
+        if notif is not None:
+            notif.status = "envoye" if ok else "echec"
+            notif.error_detail = err_detail
+            if outbound_wamid and not notif.external_message_id:
+                existing = db.scalar(
+                    select(Notification).where(Notification.external_message_id == outbound_wamid)
+                )
+                if existing is None:
+                    notif.external_message_id = outbound_wamid
+            db.commit()
+    return ok
+
+
+def send_whatsapp_image_message(
+    db: Session,
+    customer: Customer,
+    image_url: str,
+    caption: str | None = None,
+    title: str = "Photo produit WhatsApp",
+    order_id: int | None = None,
+    background_tasks: Any = None,
+) -> Notification:
+    """Planifie l'envoi d'une image WhatsApp et journalise la notification."""
+    is_live = bool(
+        settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID
+    )
+    err_detail: str | None = None
+    outbound_wamid: str | None = None
+
+    if is_live:
+        if background_tasks is not None:
+            delivery_status = "en_cours"
+        else:
+            ok, outbound_wamid, err_detail = dispatch_whatsapp_image_http(
+                customer.phone,
+                image_url,
+                caption=caption,
+            )
+            delivery_status = "envoye" if ok else "echec"
+    else:
+        delivery_status = "simule"
+
+    msg_summary = f"[IMAGE] {image_url}" + (f" | {caption}" if caption else "")
+    notif = Notification(
+        customer_id=customer.id,
+        order_id=order_id,
+        channel=NotificationChannel.WHATSAPP,
+        title=title,
+        message=msg_summary[:1000],
+        status=delivery_status,
+        external_message_id=outbound_wamid,
+        error_detail=err_detail,
+    )
+    db.add(notif)
+    db.commit()
+    db.refresh(notif)
+
+    if is_live and background_tasks is not None:
+        bind = db.get_bind()
+        session_factory = sessionmaker(autocommit=False, autoflush=False, bind=bind)
+        background_tasks.add_task(
+            dispatch_whatsapp_image_and_update_status,
+            notif.id,
+            customer.phone,
+            image_url,
+            caption,
+            session_factory,
+        )
+
+    return notif
+
+
 def send_whatsapp_message(
     db: Session,
     customer: Customer,
@@ -579,6 +723,18 @@ def process_incoming_webhook(
                     background_tasks=background_tasks,
                     external_message_id=dedup_key,
                 )
+                media_images = reply.get("data", {}).get("media_images") or []
+                if isinstance(media_images, list):
+                    for img in media_images[:3]:
+                        if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].strip():
+                            send_whatsapp_image_message(
+                                db=db,
+                                customer=customer,
+                                image_url=img["url"].strip(),
+                                caption=str(img.get("caption") or "").strip() or None,
+                                order_id=int(order_id) if order_id is not None else None,
+                                background_tasks=background_tasks,
+                            )
                 replies.append(
                     {
                         "customer_id": customer.id,
