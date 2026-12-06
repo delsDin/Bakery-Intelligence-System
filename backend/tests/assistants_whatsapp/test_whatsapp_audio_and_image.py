@@ -114,8 +114,12 @@ def test_whatsapp_audio_transcription_success_and_failure_escalation(client, mon
     assert "transcrire" in r_fail[0]["answer"].lower()
     assert r_fail[0]["data"]["escalated"] is True
 
-    # Le bot reste silencieux après l'escalade audio
-    r_silent = _post_wa_msg(client, phone_fail, {"type": "text", "text": {"body": "Bonjour"}}, secret)
+    # 1er message après l'escalade audio -> un seul message doux, puis silence complet si le client persiste
+    r_wait = _post_wa_msg(client, phone_fail, {"type": "text", "text": {"body": "Bonjour"}}, secret)
+    assert len(r_wait) == 1
+    assert r_wait[0]["intent"] == "human_handoff_waiting"
+
+    r_silent = _post_wa_msg(client, phone_fail, {"type": "text", "text": {"body": "Allo ?"}}, secret)
     assert r_silent == []
 
 

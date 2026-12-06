@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any
@@ -29,6 +30,7 @@ from app.modules.assistants_whatsapp import (
     customer_memory_service,
     escalation_service,
     knowledge_service,
+    location_service,
 )
 
 logger = logging.getLogger("bakery_api")
@@ -224,6 +226,9 @@ class LLMStructuredOutput(BaseModel):
     action: str | None = None
     items: list[LLMCartItem] = Field(default_factory=list)
     product_name: str | None = None
+    custom_product_name: str | None = None
+    custom_specifications: str | None = None
+    quantity: int = Field(default=1, ge=1)
     reception_mode: str | None = None
     zone_name: str | None = None
     address: str | None = None
@@ -454,8 +459,11 @@ def _build_grounded_system_prompt(
         + f"{context_block}\n\n"
         "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
         "{\n"
-        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | set_customization | set_delivery | set_requested_date | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | consult_knowledge | remember_preference | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
+        '  "action": "chat | set_cart | add_to_cart | remove_from_cart | start_custom_order | set_customization | set_delivery | set_requested_date | set_address | set_customer_name | set_phone | apply_promo | set_custom_message | confirm_order | cancel_order | send_product_photo | consult_knowledge | remember_preference | query_catalog | query_promos | query_delivery | query_orders | query_loyalty | pay_order | escalate_human",\n'
         '  "items": [{"product_name": "nom exact du catalogue", "quantity": 1}],\n'
+        '  "custom_product_name": "nom de la création sur mesure hors catalogue (pour start_custom_order) ou null",\n'
+        '  "custom_specifications": "description, nombre de parts, parfums, modèle photo (pour start_custom_order) ou null",\n'
+        '  "quantity": 1,\n'
         '  "option_names": ["nom option si personnalisation"],\n'
         '  "skip_customization": false,\n'
         '  "product_name": "nom du produit pour send_product_photo ou null",\n'
@@ -477,9 +485,14 @@ def _build_grounded_system_prompt(
     )
 
 
+def _strip_think_blocks(raw_text: str) -> str:
+    """Supprime les blocs de raisonnement interne <think>...</think> émis par certains modèles."""
+    return re.sub(r"<think>.*?</think>", "", raw_text, flags=re.IGNORECASE | re.DOTALL).strip()
+
+
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     """Extrait un objet JSON structuré depuis la sortie texte d'un LLM."""
-    cleaned = raw_text.strip()
+    cleaned = _strip_think_blocks(raw_text)
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         cleaned = "\n".join(line for line in lines if not line.strip().startswith("```")).strip()
@@ -492,6 +505,29 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
         return parsed if isinstance(parsed, dict) else None
     except Exception:
         return None
+
+
+def _extract_json_or_chat_fallback(raw_text: str) -> dict[str, Any] | None:
+    """Extrait un objet JSON structuré, récupère 'reply' sur JSON légèrement cassé, ou convertit un texte propre."""
+    parsed = _extract_json_object(raw_text)
+    if parsed is not None:
+        return parsed
+    cleaned = _strip_think_blocks(raw_text)
+    if not cleaned:
+        return None
+    # Récupération tolérante d'un champ "reply" ou "direct_reply" dans un JSON légèrement mal fermé
+    reply_match = re.search(
+        r'"(?:reply|direct_reply)"\s*:\s*"((?:[^"\\]|\\.)*)"',
+        cleaned,
+        flags=re.DOTALL,
+    )
+    if reply_match:
+        recovered = reply_match.group(1).replace('\\"', '"').replace("\\n", "\n").strip()
+        if recovered:
+            return {"action": "chat", "reply": recovered[:1200]}
+    if cleaned.startswith(("{", "[", "<html", "<!DOCTYPE")):
+        return None
+    return {"action": "chat", "reply": cleaned[:1200]}
 
 
 def call_llm_provider(
@@ -539,7 +575,11 @@ def call_llm_provider(
             payload={
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": contents,
-                "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"},
+                "generationConfig": {
+                    "temperature": 0.25,
+                    "maxOutputTokens": 1024,
+                    "responseMimeType": "application/json",
+                },
             },
             timeout_seconds=timeout_seconds,
             max_retries=1,
@@ -551,7 +591,7 @@ def call_llm_provider(
             text = candidates[0]["content"]["parts"][0]["text"]
         except (IndexError, KeyError, TypeError):
             return False, None, "Réponse Gemini mal formée"
-        parsed = _extract_json_object(str(text))
+        parsed = _extract_json_or_chat_fallback(str(text))
         return (True, parsed, None) if parsed is not None else (False, None, "JSON Gemini invalide")
 
     if p in ("openai", "custom"):
@@ -579,6 +619,7 @@ def call_llm_provider(
             payload={
                 "model": model,
                 "temperature": 0.25,
+                "max_tokens": 1024,
                 "messages": messages,
             },
             headers={"Authorization": f"Bearer {api_key}"},
@@ -591,7 +632,7 @@ def call_llm_provider(
             text = body["choices"][0]["message"]["content"]
         except (IndexError, KeyError, TypeError):
             return False, None, f"Réponse {p} mal formée"
-        parsed = _extract_json_object(str(text))
+        parsed = _extract_json_or_chat_fallback(str(text))
         return (True, parsed, None) if parsed is not None else (False, None, f"JSON {p} invalide")
 
     if p == "anthropic":
@@ -619,7 +660,7 @@ def call_llm_provider(
             url,
             payload={
                 "model": settings.ANTHROPIC_MODEL,
-                "max_tokens": 450,
+                "max_tokens": 1024,
                 "temperature": 0.25,
                 "system": system_prompt,
                 "messages": anth_messages,
@@ -637,7 +678,7 @@ def call_llm_provider(
             text = body["content"][0]["text"]
         except (IndexError, KeyError, TypeError):
             return False, None, "Réponse Anthropic mal formée"
-        parsed = _extract_json_object(str(text))
+        parsed = _extract_json_or_chat_fallback(str(text))
         return (True, parsed, None) if parsed is not None else (False, None, "JSON Anthropic invalide")
 
     return False, None, f"Fournisseur LLM inconnu : {provider}"
@@ -760,16 +801,27 @@ def _execute_llm_structured_output(
         excerpt = knowledge_service.format_knowledge_excerpt(docs)
         slugs = [d.slug for d in docs]
         final_answer: str | None = None
-        if allow_knowledge_followup and system_prompt:
-            grounded_prompt = (
-                f"{system_prompt}\n\n"
-                f"EXTRAIT DE LA BASE DE CONNAISSANCES (réponds maintenant au client avec action='chat' en t'appuyant uniquement sur cet extrait) :\n"
-                f"{excerpt}"
+        if allow_knowledge_followup:
+            synthesis_prompt = (
+                "Tu es le conseiller clientèle humain et chaleureux de la pâtisserie sur WhatsApp.\n"
+                "Lis la fiche interne ci-dessous et réponds directement à la question du client en français, "
+                "de façon naturelle, courte et conversationnelle (en puces si tu listes plusieurs points).\n"
+                "REGLES STRICTES :\n"
+                "- NE COPIE-COLLE JAMAIS toute la fiche brute : sélectionne uniquement ce qui répond utilement au client.\n"
+                "- NE DIS JAMAIS 'Je consulte nos informations' ni 'Un instant'. Donne directement la réponse complète.\n"
+                "- N'invente aucun prix ni information absente de la fiche.\n"
+                "- Réponds UNIQUEMENT par un objet JSON valide : {\"reply\": \"<ta réponse finale au client>\"}.\n\n"
+                f"EXTRAIT DE LA BASE DE CONNAISSANCES :\n{excerpt}"
+            )
+            synth_question = (
+                f"Message du client : {question}\nSujet demandé : {topic}"
+                if len(question.strip()) <= 20
+                else question
             )
             ok2, parsed2, _err2 = _invoke_llm_with_optional_history(
                 provider,
-                system_prompt=grounded_prompt,
-                user_message=question,
+                system_prompt=synthesis_prompt,
+                user_message=synth_question,
                 timeout_seconds=timeout_seconds,
                 history=history or [],
             )
@@ -777,13 +829,18 @@ def _execute_llm_structured_output(
                 try:
                     st2 = LLMStructuredOutput.model_validate(parsed2)
                     cand = (st2.reply or st2.direct_reply or "").strip()
-                    if cand:
+                    lower_cand = cand.lower()
+                    is_stub = any(
+                        marker in lower_cand
+                        for marker in ("je consulte", "un instant", "voici ce qu'il faut savoir :")
+                    ) and len(cand) < 110
+                    if cand and not is_stub:
                         final_answer = cand
                 except ValidationError:
                     final_answer = None
 
         if not final_answer:
-            final_answer = excerpt
+            final_answer = knowledge_service.summarize_knowledge_fallback(docs)
 
         reminder = actions_service.get_pending_step_prompt(db=db, customer=customer, channel="whatsapp")
         if reminder and reminder not in final_answer:
@@ -854,6 +911,7 @@ def _execute_llm_structured_output(
         "set_cart",
         "add_to_cart",
         "remove_from_cart",
+        "start_custom_order",
         "set_customization",
         "set_delivery",
         "set_requested_date",
@@ -872,6 +930,9 @@ def _execute_llm_structured_output(
                 for it in structured.items
                 if it.resolved_name()
             ],
+            "custom_product_name": structured.custom_product_name,
+            "custom_specifications": structured.custom_specifications,
+            "quantity": structured.quantity,
             "option_names": structured.option_names,
             "skip_customization": structured.skip_customization,
             "reception_mode": structured.reception_mode,
@@ -900,6 +961,27 @@ def _execute_llm_structured_output(
                 "llm_action": action,
             }
             return order_reply
+        # Éviter d'afficher une phrase hallucinée du LLM prétendant avoir modifié une commande inexistante
+        if action in (
+            "set_delivery",
+            "set_requested_date",
+            "set_address",
+            "set_customer_name",
+            "set_phone",
+            "apply_promo",
+            "set_custom_message",
+            "confirm_order",
+        ):
+            return {
+                "assistant": "customer",
+                "intent": "no_active_order",
+                "answer": (
+                    "Vous n'avez pas encore de commande en cours. "
+                    "Indiquez-moi d'abord le(s) produit(s) que vous souhaitez commander (ou envoyez une photo pour du sur mesure)."
+                ),
+                "data": {"engine_used": "llm", "llm_provider": provider, "llm_action": action},
+                "suggestions": ["Quels sont vos produits disponibles ?"],
+            }
 
     # 3. Requêtes d'information (catalogue, promos, livraison, suivi, fidélité, paiement, escalade)
     if action in SIDE_QUERY_MAP:
@@ -940,7 +1022,81 @@ def _execute_llm_structured_output(
         return reply
 
     # 5. Discussion naturelle (action == "chat" ou direct_reply)
+    # Garde-fou anti-désynchronisation : si le client répond directement à l'étape en cours
+    # (ex. 'livraison' ou 'retrait') mais que le LLM a renvoyé 'chat', avancer l'étape en base.
+    active_ctx = actions_service.get_active_order_context(db, customer.id, channel="whatsapp")
+    if active_ctx is not None and (action in ("", "chat")):
+        state = str(active_ctx.get("state") or "")
+        draft_ctx = active_ctx.get("draft") or {}
+        norm_q = actions_service._normalize(question)
+        if state == "collecting_address" and (
+            location_service.extract_allowed_map_url(question) is not None
+            or (
+                bool(draft_ctx.get("pending_location"))
+                and (actions_service._is_explicit_confirmation(norm_q) or bool(actions_service.CANCEL_NO_RE.match(norm_q)))
+            )
+        ):
+            sync_addr = actions_service.apply_structured_order_action(
+                db=db,
+                action="set_address",
+                payload={"address": question},
+                customer=customer,
+                channel="whatsapp",
+            )
+            if sync_addr is not None:
+                sync_addr["data"] = {
+                    **sync_addr.get("data", {}),
+                    "engine_used": "llm",
+                    "llm_provider": provider,
+                    "llm_action": "set_address",
+                }
+                return sync_addr
+        if state == "collecting_delivery" and len(norm_q) <= 40:
+            if "livraison" in norm_q or "livrer" in norm_q:
+                sync_reply = actions_service.apply_structured_order_action(
+                    db=db,
+                    action="set_delivery",
+                    payload={"reception_mode": "livraison"},
+                    customer=customer,
+                    channel="whatsapp",
+                )
+                if sync_reply is not None:
+                    sync_reply["data"] = {
+                        **sync_reply.get("data", {}),
+                        "engine_used": "llm",
+                        "llm_provider": provider,
+                        "llm_action": "set_delivery",
+                    }
+                    return sync_reply
+            if "retrait" in norm_q or "atelier" in norm_q:
+                sync_reply = actions_service.apply_structured_order_action(
+                    db=db,
+                    action="set_delivery",
+                    payload={"reception_mode": "retrait"},
+                    customer=customer,
+                    channel="whatsapp",
+                )
+                if sync_reply is not None:
+                    sync_reply["data"] = {
+                        **sync_reply.get("data", {}),
+                        "engine_used": "llm",
+                        "llm_provider": provider,
+                        "llm_action": "set_delivery",
+                    }
+                    return sync_reply
+
     if clean_llm_reply:
+        # Garde-fou contre les réponses tronquées (ex. 'Pas', 'D') émises par certains modèles
+        if len(clean_llm_reply) < 8:
+            norm_q = actions_service._normalize(question)
+            if norm_q in ("nn", "non", "no", "non merci", "nan", "nope"):
+                clean_llm_reply = (
+                    "Pas de souci ! N'hésitez pas à me faire signe si vous avez une question "
+                )
+            else:
+                clean_llm_reply = (
+                    "Je reste à votre écoute."
+                )
         return {
             "assistant": "customer",
             "intent": "llm_direct_reply",
@@ -1270,7 +1426,8 @@ def answer_whatsapp_customer_image(
             f"{base_prompt}\n\n"
             "CONSIGNE SPECIFIQUE IMAGE :\n"
             "- Le client a transmis une image (gâteau modèle, capture ou réclamation).\n"
-            "- Décris brièvement ce qui est utile dans le contexte de l'atelier.\n"
+            "- Si l'image montre une pâtisserie ou un gâteau hors catalogue que l'atelier peut réaliser sur mesure : "
+            "décris-le brièvement et propose directement de lancer une commande sur mesure (ou utilise action='start_custom_order' si le client demande déjà de le commander, en précisant custom_product_name et custom_specifications ; ne jamais inventer de prix, le tarif est sur devis).\n"
             "- REGLE DE SECURITE ABSOLUE : ne valide JAMAIS un paiement à partir d'une capture d'écran. "
             "Si l'image ressemble à une preuve de paiement ou à une réclamation, utilise action='escalate_human'."
         )

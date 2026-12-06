@@ -9,7 +9,9 @@ from app.modules.orders.models import OrderChannel, OrderStatus, ReceptionMode
 from app.modules.payments.schemas import PaymentOut
 
 class OrderItemCreate(BaseModel):
-    product_id: int
+    product_id: int | None = None
+    custom_product_name: str | None = Field(default=None, max_length=160)
+    custom_specifications: str | None = Field(default=None, max_length=1000)
     quantity: int = Field(default=1, ge=1)
     option_ids: list[int] = []
     custom_message: str | None = None

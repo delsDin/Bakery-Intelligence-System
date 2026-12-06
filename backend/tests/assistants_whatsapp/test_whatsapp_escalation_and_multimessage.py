@@ -126,9 +126,13 @@ def test_escalation_recipients_silence_relay_manual_resume_and_10h_auto_resume(c
     assert len(handoffs) == 1
     customer_id = handoffs[0]["customer_id"]
 
-    # 2. Pendant la prise en charge humaine, le bot se tait et relaie le message
+    # 2. Pendant la prise en charge humaine : 1 seul message doux puis silence complet si le client persiste
     r2 = _post_wa_messages(client, customer_phone, ["Allo vous êtes là ?"], secret)
-    assert r2 == []
+    assert len(r2) == 1
+    assert r2[0]["intent"] == "human_handoff_waiting"
+
+    r2_persist = _post_wa_messages(client, customer_phone, ["Quelqu'un répond ?"], secret)
+    assert r2_persist == []
 
     # 3. Le personnel répond au client via /atelier repondre puis réactive via /atelier rendre
     r_reply = _post_wa_messages(

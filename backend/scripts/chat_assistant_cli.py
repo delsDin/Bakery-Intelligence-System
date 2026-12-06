@@ -273,7 +273,7 @@ def run_cli(phone: str, name: str, show_meta: bool = True, db_url: str | None = 
                 {"type": "location", "location": {"latitude": lat, "longitude": lon, "name": label}},
             )
             if not replies:
-                print("\nAssistant > (Silencieux : prise en charge humaine active ou moteurs désactivés.)")
+                continue
             else:
                 for rep in replies:
                     _display_reply(rep, show_meta)
@@ -342,7 +342,7 @@ def run_cli(phone: str, name: str, show_meta: bool = True, db_url: str | None = 
                 {"type": "text", "text": {"body": transcribed}},
             )
             if not replies:
-                print("\nAssistant > (Silencieux : prise en charge humaine active ou moteurs désactivés.)")
+                continue
             else:
                 for rep in replies:
                     _display_reply(rep, show_meta)
@@ -356,7 +356,6 @@ def run_cli(phone: str, name: str, show_meta: bool = True, db_url: str | None = 
             {"type": "text", "text": {"body": user_input}},
         )
         if not replies:
-            print("\nAssistant > (Silencieux : prise en charge humaine active ou moteurs désactivés.)")
             continue
         for rep in replies:
             _display_reply(rep, show_meta)

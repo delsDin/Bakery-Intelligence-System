@@ -126,13 +126,29 @@ def search_knowledge(
             scored.append((score, doc))
 
     scored.sort(key=lambda item: (-item[0], item[1].slug))
-    return [doc for _, doc in scored[: max(1, top_k)]]
+    top_score = scored[0][0]
+    filtered = [
+        doc
+        for idx, (sc, doc) in enumerate(scored[: max(1, top_k)])
+        if idx == 0 or (sc >= 4 and sc >= top_score * 0.6)
+    ]
+    return filtered
 
 
 def format_knowledge_excerpt(docs: list[KnowledgeDocument]) -> str:
-    """Formate les fiches trouvées en texte clair pour le client ou le LLM."""
+    """Formate les fiches trouvées en texte clair pour la synthèse LLM ou le moteur métier."""
     if not docs:
         return ""
     blocks = [f"{doc.title} :\n{doc.body}" for doc in docs]
     return "\n\n".join(blocks)
+
+
+def summarize_knowledge_fallback(docs: list[KnowledgeDocument]) -> str:
+    """Produit un résumé court (jamais un déversement brut de plusieurs fiches) si la synthèse LLM échoue."""
+    if not docs:
+        return ""
+    doc = docs[0]
+    lines = [line.strip() for line in doc.body.splitlines() if line.strip()]
+    short_lines = lines[:4]
+    return f"Concernant {doc.title.lower()} :\n" + "\n".join(short_lines)
 

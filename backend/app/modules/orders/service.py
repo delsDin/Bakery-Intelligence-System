@@ -107,6 +107,27 @@ def create_order(
     max_product_prep_hours = 0
 
     for item_in in payload.items:
+        if item_in.product_id is None:
+            custom_name = (item_in.custom_product_name or "").strip()
+            if not custom_name:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Un produit sur mesure doit préciser un nom ou une description (custom_product_name)",
+                )
+            order_items.append(
+                OrderItem(
+                    product_id=None,
+                    product_name=custom_name[:160],
+                    quantity=item_in.quantity,
+                    unit_price=Decimal("0.00"),
+                    unit_cost_snapshot=Decimal("0.00"),
+                    options_summary=(item_in.custom_specifications or "").strip() or "Commande sur mesure (prix sur devis)",
+                    custom_message=item_in.custom_message,
+                    line_total=Decimal("0.00"),
+                )
+            )
+            continue
+
         product = db.get(Product, item_in.product_id)
         if product is None or not product.is_active or not product.is_available:
             raise HTTPException(

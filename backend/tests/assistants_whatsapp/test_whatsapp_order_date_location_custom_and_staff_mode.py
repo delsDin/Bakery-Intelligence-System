@@ -316,3 +316,85 @@ def test_staff_commande_mode_for_any_active_staff_and_fin(client, monkeypatch):
     r7 = _send_text(client, staff_phone, "/fin", secret)
     assert r7["intent"] == "staff_ordering_ended"
 
+
+def test_map_link_extraction_ssrf_guard_and_confirmation_before_saving(client, monkeypatch):
+    """Vérifie l'allowlist SSRF, l'extraction d'adresse+GPS depuis un lien Maps et la confirmation client."""
+    from app.modules.assistants_whatsapp import location_service
+
+    # 1. Garde-fou SSRF strict
+    assert location_service.is_allowed_map_url("https://maps.app.goo.gl/1DZrNjm2pRTam7UPA") is True
+    assert location_service.is_allowed_map_url("https://www.google.com/maps/place/Cadjehoun/@6.37,2.39,17z") is True
+    assert location_service.is_allowed_map_url("http://127.0.0.1:8000/maps") is False
+    assert location_service.is_allowed_map_url("https://evil.example.com/maps") is False
+    assert location_service.is_allowed_map_url("https://www.google.com/search?q=test") is False
+
+    # 2. Extraction directe depuis une URL Google Maps complète
+    lat, lon, place = location_service.extract_coords_and_place_from_url(
+        "https://www.google.com/maps/place/Pharmacie+Menontin/@6.37451,2.39124,17z/data=!3d6.37451!4d2.39124"
+    )
+    assert lat == 6.37451
+    assert lon == 2.39124
+    assert place == "Pharmacie Menontin"
+
+    # 3. Flux complet WhatsApp : lien Maps -> proposition -> 'non' (sans annuler) -> nouveau lien -> 'oui' -> enregistré
+    secret = "wa-lot3-maps-secret"
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
+
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    client.patch(
+        "/api/settings",
+        headers=admin_headers,
+        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
+    )
+    cat_id = client.post(
+        "/api/categories", headers=admin_headers, json={"name": "Pat Maps", "slug": "pat-maps"}
+    ).json()["id"]
+    client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Tarte Citron", "slug": "tarte-maps", "base_price": "8000.00"},
+    )
+
+    monkeypatch.setattr(
+        location_service,
+        "resolve_map_link",
+        lambda raw_text: {
+            "resolved": True,
+            "url": "https://maps.app.goo.gl/1DZrNjm2pRTam7UPA",
+            "resolved_url": "https://www.google.com/maps/place/Pharmacie+Menontin/@6.37451,2.39124,17z",
+            "latitude": 6.37451,
+            "longitude": 2.39124,
+            "address": "Pharmacie Menontin, Cotonou",
+        },
+    )
+
+    phone = "22997123499"
+    assert _send_text(client, phone, "Je veux commander 1 Tarte Citron", secret)["intent"] == "order_collecting_delivery"
+    assert _send_text(client, phone, "livraison", secret)["intent"] == "order_collecting_date"
+    assert _send_text(client, phone, "demain 14h", secret)["intent"] == "order_collecting_address"
+
+    # Envoi du lien Maps -> demande confirmation avant d'enregistrer
+    r_extract = _send_text(client, phone, "https://maps.app.goo.gl/1DZrNjm2pRTam7UPA", secret)
+    assert r_extract["intent"] == "order_confirming_extracted_address"
+    assert "Pharmacie Menontin, Cotonou" in r_extract["answer"]
+    assert "6.37451" in r_extract["answer"]
+
+    # Refus ('non') -> ne doit PAS annuler la commande, redemande une adresse
+    r_reject = _send_text(client, phone, "non", secret)
+    assert r_reject["intent"] == "order_collecting_address"
+
+    # Nouvel envoi + confirmation ('oui') -> enregistre adresse + GPS et passe au nom
+    r_extract2 = _send_text(client, phone, "https://maps.app.goo.gl/1DZrNjm2pRTam7UPA", secret)
+    assert r_extract2["intent"] == "order_confirming_extracted_address"
+    r_confirm = _send_text(client, phone, "oui", secret)
+    assert r_confirm["intent"] == "order_collecting_customer_name"
+
+    assert _send_text(client, phone, "Amina Diallo", secret)["intent"] == "order_collecting_phone"
+    recap = _send_text(client, phone, "même", secret)
+    assert recap["intent"] == "order_awaiting_confirmation"
+    assert recap["data"]["address"] == "Pharmacie Menontin, Cotonou"
+    assert recap["data"]["destination_latitude"] == 6.37451
+    assert recap["data"]["destination_longitude"] == 2.39124
+
+

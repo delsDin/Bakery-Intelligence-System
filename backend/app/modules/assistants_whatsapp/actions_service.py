@@ -37,6 +37,7 @@ from app.models import (
     User,
 )
 from app.core.security import normalize_phone
+from app.modules.assistants_whatsapp import location_service
 from app.modules.production_inventory.schemas import StockMovementCreate
 from app.modules.orders.schemas import DeliveryInput, OrderCreate, OrderItemCreate
 from app.modules.orders import service as order_service
@@ -316,6 +317,8 @@ def _get_draft_customizable_options(db: Session, draft: dict[str, Any]) -> list[
     """Retourne les options de personnalisation actives disponibles pour les produits du panier."""
     result: list[dict[str, Any]] = []
     for item in draft.get("items", []):
+        if item.get("product_id") is None:
+            continue
         opts = list(
             db.scalars(
                 select(ProductOption)
@@ -488,10 +491,18 @@ def parse_requested_date_text(
 
 
 def _recompute_draft_cart(db: Session, draft: dict[str, Any]) -> None:
-    """Recalcule le libellé et le sous-total d'un brouillon multi-produits (options incluses)."""
+    """Recalcule le libellé et le sous-total d'un brouillon multi-produits (catalogue et sur mesure)."""
     total = Decimal("0.00")
     parts: list[str] = []
+    has_custom = False
     for item in draft["items"]:
+        if item.get("product_id") is None or item.get("is_custom"):
+            has_custom = True
+            specs = str(item.get("custom_specifications") or "").strip()
+            item["options_summary"] = specs or "Sur mesure (prix sur devis)"
+            label = f"{item['quantity']}x {item['product_name']} (sur mesure)"
+            parts.append(label)
+            continue
         prod = db.get(Product, item["product_id"])
         unit_price = prod.base_price if prod is not None else Decimal("0.00")
         opt_labels: list[str] = []
@@ -506,6 +517,7 @@ def _recompute_draft_cart(db: Session, draft: dict[str, Any]) -> None:
         if opt_labels:
             label += f" ({', '.join(opt_labels)})"
         parts.append(label)
+    draft["has_custom_quote_items"] = has_custom
     draft["subtotal"] = str(total.quantize(Decimal("0.01")))
     draft["summary"] = ", ".join(parts)
 
@@ -550,13 +562,18 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
         + (f" [{it['options_summary']}]" if it.get("options_summary") else "")
         for it in draft["items"]
     )
+    total_line = (
+        f"Total : sur devis à confirmer par l'atelier (montant catalogue/livraison actuel : {float(total):.0f} FCFA)."
+        if draft.get("has_custom_quote_items")
+        else f"Total estimé : {float(total):.0f} FCFA."
+    )
     return {
         "assistant": "customer",
         "intent": "order_awaiting_confirmation",
         "answer": (
             f"Récapitulatif de votre commande :\n{items_lines}\n"
             f"Mode : {mode_desc}{contact_suffix}.{date_line}\n"
-            f"Total estimé : {float(total):.0f} FCFA.\n"
+            f"{total_line}\n"
             "Confirmez-vous cette commande ? (oui / non, ou 'ajouter ...' / 'code promo ...' / nouvelle quantité)"
         ),
         "data": {
@@ -620,17 +637,23 @@ def _advance_order_draft(
         session.draft_json = json.dumps(draft)
         session.state = "collecting_delivery"
         db.commit()
+        price_summary = (
+            "prix sur devis à confirmer par l'atelier"
+            if draft.get("has_custom_quote_items")
+            else f"{float(Decimal(draft['subtotal'])):.0f} FCFA"
+        )
         return {
             "assistant": "customer",
             "intent": "order_collecting_delivery",
             "answer": (
-                f"Votre panier : {draft['summary']} ({float(Decimal(draft['subtotal'])):.0f} FCFA). "
+                f"Votre panier : {draft['summary']} ({price_summary}). "
                 "Souhaitez-vous un retrait à l'atelier ou une livraison ?"
             ),
             "data": {
                 "session_id": session.id,
                 "state": "collecting_delivery",
                 "subtotal": float(Decimal(draft["subtotal"])),
+                "has_custom_quote_items": bool(draft.get("has_custom_quote_items")),
                 "items": draft["items"],
             },
             "suggestions": ["Retrait à l'atelier", "Livraison", "Annuler"],
@@ -920,6 +943,151 @@ def _find_matching_product(db: Session, norm_text: str) -> Product | None:
     return None
 
 
+def _process_address_step(
+    *,
+    db: Session,
+    session: AssistantSession,
+    draft: dict[str, Any],
+    customer: Customer,
+    channel: str,
+    raw_input: str,
+    zone_hint: str = "",
+) -> dict[str, Any]:
+    """Traite la collecte d'adresse : confirmation d'un lien Maps extrait, résolution de lien, GPS ou texte."""
+    norm = _normalize(raw_input)
+    if not draft.get("reception_mode"):
+        draft["reception_mode"] = "livraison"
+
+    # 1. Confirmation ou refus d'une localisation précédemment extraite d'un lien Maps
+    pending_loc = draft.get("pending_location")
+    if isinstance(pending_loc, dict) and pending_loc.get("address"):
+        if _is_explicit_confirmation(norm):
+            confirmed_addr = str(pending_loc["address"])
+            draft["address"] = confirmed_addr
+            if pending_loc.get("latitude") is not None and pending_loc.get("longitude") is not None:
+                draft["destination_latitude"] = float(pending_loc["latitude"])
+                draft["destination_longitude"] = float(pending_loc["longitude"])
+            draft.pop("pending_location", None)
+            zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
+            norm_addr = _normalize(f"{zone_hint} {confirmed_addr}")
+            matched_zone = next((z for z in zones if _normalize(z.name) in norm_addr), None)
+            if matched_zone is not None:
+                draft["zone_id"] = matched_zone.id
+                draft["zone_name"] = matched_zone.name
+                draft["delivery_fee"] = str(matched_zone.fee)
+            return _advance_order_draft(db, session, draft, customer, channel)
+
+        if CANCEL_NO_RE.match(norm):
+            draft.pop("pending_location", None)
+            session.draft_json = json.dumps(draft)
+            session.state = "collecting_address"
+            db.commit()
+            return {
+                "assistant": "customer",
+                "intent": "order_collecting_address",
+                "answer": (
+                    "D'accord, je n'enregistre pas cette adresse. "
+                    "Envoyez un autre lien Maps, partagez votre position GPS ou indiquez votre quartier et un repère."
+                ),
+                "data": {"session_id": session.id, "state": "collecting_address"},
+                "suggestions": ["Annuler"],
+            }
+
+    # 2. Réutilisation de l'adresse enregistrée par défaut si le client confirme
+    saved_addr = _get_default_customer_address(db, customer.id)
+    if saved_addr is not None and (
+        _is_explicit_confirmation(norm) or any(w in norm for w in ("meme", "habituelle", "pareil"))
+    ):
+        draft.pop("pending_location", None)
+        draft["address"] = saved_addr.street
+        if saved_addr.district:
+            zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
+            matched_zone = next(
+                (z for z in zones if _normalize(z.name) in _normalize(saved_addr.district)), None
+            )
+            if matched_zone is not None:
+                draft["zone_id"] = matched_zone.id
+                draft["zone_name"] = matched_zone.name
+                draft["delivery_fee"] = str(matched_zone.fee)
+        return _advance_order_draft(db, session, draft, customer, channel)
+
+    # 3. Extraction automatique depuis un lien Google Maps / OpenStreetMap -> demande confirmation avant enregistrement
+    if location_service.extract_allowed_map_url(raw_input) is not None:
+        resolved = location_service.resolve_map_link(raw_input)
+        if resolved and resolved.get("resolved") and resolved.get("address"):
+            draft["pending_location"] = {
+                "address": resolved["address"],
+                "latitude": resolved.get("latitude"),
+                "longitude": resolved.get("longitude"),
+                "url": resolved.get("url"),
+            }
+            session.draft_json = json.dumps(draft)
+            session.state = "collecting_address"
+            db.commit()
+            gps_part = ""
+            if resolved.get("latitude") is not None and resolved.get("longitude") is not None:
+                gps_part = f" (GPS : {float(resolved['latitude']):.5f}, {float(resolved['longitude']):.5f})"
+            return {
+                "assistant": "customer",
+                "intent": "order_confirming_extracted_address",
+                "answer": (
+                    f"J'ai extrait cette localisation depuis votre lien : {resolved['address']}{gps_part}. "
+                    "Confirmez-vous cette adresse de livraison ? (oui / non)"
+                ),
+                "data": {
+                    "session_id": session.id,
+                    "state": "collecting_address",
+                    "pending_location": draft["pending_location"],
+                },
+                "suggestions": ["Oui", "Non"],
+            }
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_address",
+            "answer": (
+                "Je n'ai pas pu lire les coordonnées de ce lien. "
+                "Pouvez-vous préciser votre quartier et un repère proche, ou partager directement votre localisation WhatsApp ?"
+            ),
+            "data": {"session_id": session.id, "state": "collecting_address", "map_link_unresolved": True},
+            "suggestions": ["Annuler"],
+        }
+
+    # 4. Position GPS WhatsApp [GPS:lat,lon] ou adresse texte classique
+    lat, lon, cleaned_addr = _parse_gps_tag(raw_input)
+    if len(cleaned_addr) < 3:
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_address",
+            "answer": "Veuillez indiquer une adresse de livraison plus précise (quartier, rue ou repère, ou partagez votre localisation WhatsApp).",
+            "data": {"session_id": session.id, "state": "collecting_address"},
+            "suggestions": ["Annuler"],
+        }
+    if lat is None and _is_address_too_vague(cleaned_addr):
+        return {
+            "assistant": "customer",
+            "intent": "order_collecting_address",
+            "answer": (
+                f"Merci pour '{cleaned_addr}'. Pour faciliter la livraison, pouvez-vous préciser "
+                "le quartier et un repère proche (ou partager votre localisation WhatsApp) ?"
+            ),
+            "data": {"session_id": session.id, "state": "collecting_address", "address_too_vague": True},
+            "suggestions": ["Annuler"],
+        }
+    draft.pop("pending_location", None)
+    zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
+    norm_addr = _normalize(f"{zone_hint} {cleaned_addr}")
+    matched_zone = next((z for z in zones if _normalize(z.name) in norm_addr), None)
+    if matched_zone is not None:
+        draft["zone_id"] = matched_zone.id
+        draft["zone_name"] = matched_zone.name
+        draft["delivery_fee"] = str(matched_zone.fee)
+    draft["address"] = cleaned_addr
+    if lat is not None and lon is not None:
+        draft["destination_latitude"] = lat
+        draft["destination_longitude"] = lon
+    return _advance_order_draft(db, session, draft, customer, channel)
+
+
 def _is_explicit_cancel(norm_text: str) -> bool:
     """Détecte une demande d'annulation par mots entiers sans faux positifs (ex. 'Menontin')."""
     return bool(CANCEL_STRONG_RE.search(norm_text) or CANCEL_NO_RE.match(norm_text))
@@ -949,13 +1117,19 @@ def try_handle_customer_order_flow(
         else None
     )
 
-    # Annulation explicite d'une session en cours (sauf 'non' / 'non merci' à l'étape personnalisation qui signifie standard)
+    # Annulation explicite d'une session en cours (sauf 'non' à personnalisation ou refus d'une adresse extraite d'un lien)
     is_skip_custom_no = (
         active_session is not None
         and active_session.state == "collecting_customization"
         and bool(CANCEL_NO_RE.match(norm))
     )
-    if active_session is not None and _is_explicit_cancel(norm) and not is_skip_custom_no:
+    is_reject_pending_loc_no = False
+    if active_session is not None and active_session.state == "collecting_address" and bool(CANCEL_NO_RE.match(norm)):
+        try:
+            is_reject_pending_loc_no = bool(json.loads(active_session.draft_json).get("pending_location"))
+        except Exception:
+            is_reject_pending_loc_no = False
+    if active_session is not None and _is_explicit_cancel(norm) and not is_skip_custom_no and not is_reject_pending_loc_no:
         active_session.state = "cancelled"
         db.commit()
         return {
@@ -1013,7 +1187,9 @@ def try_handle_customer_order_flow(
                 promotion_code=draft.get("promotion_code"),
                 items=[
                     OrderItemCreate(
-                        product_id=item["product_id"],
+                        product_id=item.get("product_id"),
+                        custom_product_name=item["product_name"] if item.get("product_id") is None else None,
+                        custom_specifications=item.get("custom_specifications") if item.get("product_id") is None else None,
                         quantity=item["quantity"],
                         option_ids=list(item.get("option_ids") or []),
                         custom_message=draft.get("custom_message"),
@@ -1052,18 +1228,26 @@ def try_handle_customer_order_flow(
                 if order.delivery and order.delivery.delivery_pin
                 else ""
             )
+            if draft.get("has_custom_quote_items"):
+                created_answer = (
+                    f"Votre commande sur mesure {order.reference} est enregistrée ! "
+                    f"Un membre de l'atelier va confirmer le tarif définitif avec vous rapidement.{pin_part}"
+                )
+            else:
+                created_answer = (
+                    f"Votre commande {order.reference} est enregistrée pour un total de "
+                    f"{float(order.total_amount):.0f} FCFA.{pin_part}"
+                )
             return {
                 "assistant": "customer",
                 "intent": "order_created",
-                "answer": (
-                    f"Votre commande {order.reference} est enregistrée pour un total de "
-                    f"{float(order.total_amount):.0f} FCFA.{pin_part}"
-                ),
+                "answer": created_answer,
                 "data": {
                     "order_id": order.id,
                     "reference": order.reference,
                     "channel": order.channel.value,
                     "total_amount": float(order.total_amount),
+                    "has_custom_quote_items": bool(draft.get("has_custom_quote_items")),
                     "delivery_pin": order.delivery.delivery_pin if order.delivery else None,
                 },
                 "suggestions": ["Où en sont mes commandes ?", "Quels sont vos horaires ?"],
@@ -1204,59 +1388,19 @@ def try_handle_customer_order_flow(
         draft["requested_slot"] = req_slot
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
-    # Étape 2b : collecte de l'adresse de livraison (avec contrôle précision, GPS et adresse enregistrée)
+    # Étape 2b : collecte de l'adresse de livraison (avec lien Maps + confirmation, GPS, précision et adresse enregistrée)
     if active_session is not None and active_session.state == "collecting_address" and customer is not None:
         if _is_side_info_question(norm):
             return None
         draft = json.loads(active_session.draft_json)
-        saved_addr = _get_default_customer_address(db, customer.id)
-        if saved_addr is not None and (
-            _is_explicit_confirmation(norm) or any(w in norm for w in ("meme", "habituelle", "pareil"))
-        ):
-            draft["address"] = saved_addr.street
-            if saved_addr.district:
-                zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
-                matched_zone = next(
-                    (z for z in zones if _normalize(z.name) in _normalize(saved_addr.district)), None
-                )
-                if matched_zone is not None:
-                    draft["zone_id"] = matched_zone.id
-                    draft["zone_name"] = matched_zone.name
-                    draft["delivery_fee"] = str(matched_zone.fee)
-            return _advance_order_draft(db, active_session, draft, customer, channel)
-
-        lat, lon, cleaned_addr = _parse_gps_tag(question)
-        if len(cleaned_addr) < 3:
-            return {
-                "assistant": "customer",
-                "intent": "order_collecting_address",
-                "answer": "Veuillez indiquer une adresse de livraison plus précise (quartier, rue ou repère, ou partagez votre localisation WhatsApp).",
-                "data": {"session_id": active_session.id, "state": "collecting_address"},
-                "suggestions": ["Annuler"],
-            }
-        if lat is None and _is_address_too_vague(cleaned_addr):
-            return {
-                "assistant": "customer",
-                "intent": "order_collecting_address",
-                "answer": (
-                    f"Merci pour '{cleaned_addr}'. Pour faciliter la livraison, pouvez-vous préciser "
-                    "le quartier et un repère proche (ou partager votre localisation WhatsApp) ?"
-                ),
-                "data": {"session_id": active_session.id, "state": "collecting_address", "address_too_vague": True},
-                "suggestions": ["Annuler"],
-            }
-        zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
-        norm_addr = _normalize(cleaned_addr)
-        matched_zone = next((z for z in zones if _normalize(z.name) in norm_addr), None)
-        if matched_zone is not None:
-            draft["zone_id"] = matched_zone.id
-            draft["zone_name"] = matched_zone.name
-            draft["delivery_fee"] = str(matched_zone.fee)
-        draft["address"] = cleaned_addr
-        if lat is not None and lon is not None:
-            draft["destination_latitude"] = lat
-            draft["destination_longitude"] = lon
-        return _advance_order_draft(db, active_session, draft, customer, channel)
+        return _process_address_step(
+            db=db,
+            session=active_session,
+            draft=draft,
+            customer=customer,
+            channel=channel,
+            raw_input=question,
+        )
 
     # Étape 2c : collecte du nom et prénom du client
     if active_session is not None and active_session.state == "collecting_customer_name" and customer is not None:
@@ -1444,6 +1588,48 @@ def apply_structured_order_action(
             "suggestions": ["Quels sont vos produits disponibles ?", "Quelles sont les promotions actives ?"],
         }
 
+    if action == "start_custom_order":
+        custom_name = str(payload.get("custom_product_name") or "").strip()[:160]
+        custom_specs = str(payload.get("custom_specifications") or "").strip()[:800]
+        if not custom_name:
+            return None
+        try:
+            qty = max(1, int(payload.get("quantity") or 1))
+        except (TypeError, ValueError):
+            qty = 1
+        custom_item = {
+            "product_id": None,
+            "product_name": custom_name,
+            "quantity": qty,
+            "is_custom": True,
+            "custom_specifications": custom_specs or "Création sur mesure (prix sur devis)",
+        }
+        if active_session is None:
+            draft: dict[str, Any] = {
+                "items": [custom_item],
+                "customization_done": True,
+            }
+            _recompute_draft_cart(db, draft)
+            session = AssistantSession(
+                customer_id=customer.id,
+                channel=channel,
+                state="collecting_delivery",
+                draft_json=json.dumps(draft),
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+            )
+            db.add(session)
+            db.commit()
+            db.refresh(session)
+            return _advance_order_draft(db, session, draft, customer, channel)
+
+        draft = json.loads(active_session.draft_json)
+        draft["items"].append(custom_item)
+        draft["customization_done"] = True
+        _recompute_draft_cart(db, draft)
+        active_session.draft_json = json.dumps(draft)
+        db.commit()
+        return _advance_order_draft(db, active_session, draft, customer, channel)
+
     if action in ("set_cart", "add_to_cart", "remove_from_cart"):
         raw_items = payload.get("items") or []
         resolved_items: list[dict[str, Any]] = []
@@ -1599,32 +1785,17 @@ def apply_structured_order_action(
 
     if action == "set_address":
         raw_addr = str(payload.get("address") or "").strip()
-        lat, lon, cleaned_addr = _parse_gps_tag(raw_addr)
-        if len(cleaned_addr) < 3:
+        if not raw_addr:
             return None
-        if lat is None and _is_address_too_vague(cleaned_addr):
-            return {
-                "assistant": "customer",
-                "intent": "order_collecting_address",
-                "answer": (
-                    f"Merci pour '{cleaned_addr}'. Pouvez-vous préciser le quartier et un repère proche "
-                    "(ou partager votre localisation WhatsApp) ?"
-                ),
-                "data": {"session_id": active_session.id, "state": "collecting_address", "address_too_vague": True},
-                "suggestions": ["Annuler"],
-            }
-        zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
-        norm_addr = _normalize(f"{payload.get('zone_name') or ''} {cleaned_addr}")
-        matched_zone = next((z for z in zones if _normalize(z.name) in norm_addr), None)
-        if matched_zone is not None:
-            draft["zone_id"] = matched_zone.id
-            draft["zone_name"] = matched_zone.name
-            draft["delivery_fee"] = str(matched_zone.fee)
-        draft["address"] = cleaned_addr
-        if lat is not None and lon is not None:
-            draft["destination_latitude"] = lat
-            draft["destination_longitude"] = lon
-        return _advance_order_draft(db, active_session, draft, customer, channel)
+        return _process_address_step(
+            db=db,
+            session=active_session,
+            draft=draft,
+            customer=customer,
+            channel=channel,
+            raw_input=raw_addr,
+            zone_hint=str(payload.get("zone_name") or ""),
+        )
 
     if action == "set_customer_name":
         raw_name = _clean_customer_name(str(payload.get("customer_name") or ""))

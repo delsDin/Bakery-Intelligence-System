@@ -856,7 +856,7 @@ def flush_pending_customer_messages(
         if customer is None or not combined_text:
             return None
 
-        # Silence automatique si une prise en charge humaine est active (< 10 h)
+        # Prise en charge humaine active (< 10 h) : un seul message doux puis silence complet si le client persiste
         active_handoff = escalation_service.get_active_handoff(db, customer.id)
         if active_handoff is not None:
             escalation_service.relay_customer_message_during_handoff(
@@ -866,6 +866,41 @@ def flush_pending_customer_messages(
                 message=combined_text,
                 background_tasks=background_tasks,
             )
+            from app.models import ShopSettings
+
+            cfg = db.get(ShopSettings, 1)
+            any_engine_enabled = bool(
+                cfg is not None and (cfg.whatsapp_llm_enabled or cfg.whatsapp_rule_assistant_enabled)
+            )
+            if not any_engine_enabled:
+                return None
+            already_reminded = db.scalar(
+                select(Notification.id).where(
+                    Notification.customer_id == customer.id,
+                    Notification.title == "Prise en charge humaine en cours",
+                    Notification.created_at >= active_handoff.escalated_at,
+                )
+            )
+            if already_reminded is None:
+                soft_msg = (
+                    "Votre message a bien été transmis à notre équipe. "
+                    "Un membre de l'atelier va vous répondre très prochainement."
+                )
+                send_whatsapp_message(
+                    db=db,
+                    customer=customer,
+                    message=soft_msg,
+                    title="Prise en charge humaine en cours",
+                    background_tasks=background_tasks,
+                    external_message_id=first_dedup_key,
+                )
+                return {
+                    "customer_id": customer.id,
+                    "phone": customer.phone,
+                    "intent": "human_handoff_waiting",
+                    "answer": soft_msg,
+                    "data": {"handoff_id": active_handoff.id, "handoff_active": True},
+                }
             return None
 
         reply = llm_orchestrator.answer_whatsapp_customer_hybrid(
