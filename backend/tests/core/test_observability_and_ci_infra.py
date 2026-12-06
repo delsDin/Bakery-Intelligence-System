@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from app.core import observability
 from app.core.config import settings
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _login_staff(client, email: str, password: str) -> dict[str, str]:

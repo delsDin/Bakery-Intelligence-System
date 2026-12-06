@@ -222,7 +222,7 @@ def test_openapi_schema_and_module_documentation_completeness(client):
     tag_names = {t["name"] for t in spec.get("tags", [])}
     assert {"Modules et Capacités", "Suivi Comportemental", "Commandes", "Promotions"}.issubset(tag_names)
 
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[3]
     modules_dir = repo_root / "backend" / "app" / "modules"
     for manifest in module_registry.all_manifests():
         mod_path = modules_dir / manifest.name

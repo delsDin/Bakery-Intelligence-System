@@ -11,6 +11,8 @@ import hashlib
 import hmac
 import json
 import re
+import threading
+import time
 from typing import Any
 
 from fastapi import HTTPException
@@ -22,10 +24,18 @@ from app.core.database import SessionLocal
 from app.core.http_client import post_json
 from app.core.permissions import permission_registry
 from app.core.security import normalize_phone
-from app.models import AssistantSession, Customer, Notification, NotificationChannel, User
+from app.models import (
+    AssistantSession,
+    Customer,
+    Notification,
+    NotificationChannel,
+    User,
+    WhatsAppInboundMessage,
+)
 from app.modules.assistants_whatsapp import (
     actions_service,
     assistant_service,
+    escalation_service,
     llm_orchestrator,
     staff_commands_service,
 )
@@ -619,13 +629,159 @@ def _handle_whatsapp_staff_command(db: Session, wa_phone: str, command_text: str
     return reply
 
 
+_customer_locks_guard = threading.Lock()
+_customer_locks: dict[int, threading.Lock] = {}
+
+
+def _get_customer_lock(customer_id: int) -> threading.Lock:
+    """Retourne un verrou dédié par client pour sérialiser le traitement multi-messages."""
+    with _customer_locks_guard:
+        lock = _customer_locks.get(customer_id)
+        if lock is None:
+            lock = threading.Lock()
+            _customer_locks[customer_id] = lock
+        return lock
+
+
+def _ensure_aware(dt: datetime) -> datetime:
+    """Normalise un horodatage naïf en UTC."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def flush_pending_customer_messages(
+    db: Session,
+    *,
+    customer_id: int,
+    background_tasks: Any = None,
+    min_quiet_seconds: float = 0.0,
+) -> dict[str, Any] | None:
+    """Agrège et traite en une seule réponse tous les messages texte en attente d'un client."""
+    lock = _get_customer_lock(customer_id)
+    with lock:
+        pending = list(
+            db.scalars(
+                select(WhatsAppInboundMessage)
+                .where(
+                    WhatsAppInboundMessage.customer_id == customer_id,
+                    WhatsAppInboundMessage.status == "pending",
+                )
+                .order_by(WhatsAppInboundMessage.id.asc())
+            ).all()
+        )
+        if not pending:
+            return None
+
+        now = datetime.now(timezone.utc)
+        if min_quiet_seconds > 0.0:
+            latest_received = _ensure_aware(pending[-1].received_at)
+            elapsed = (now - latest_received).total_seconds()
+            if elapsed < min_quiet_seconds:
+                return None
+
+        combined_text = "\n".join(msg.body.strip() for msg in pending if msg.body.strip())
+        first_dedup_key = pending[0].external_message_id
+        for msg in pending:
+            msg.status = "processed"
+            msg.processed_at = now
+        db.commit()
+
+        customer = db.get(Customer, customer_id)
+        if customer is None or not combined_text:
+            return None
+
+        # Silence automatique si une prise en charge humaine est active (< 10 h)
+        active_handoff = escalation_service.get_active_handoff(db, customer.id)
+        if active_handoff is not None:
+            escalation_service.relay_customer_message_during_handoff(
+                db,
+                handoff=active_handoff,
+                customer=customer,
+                message=combined_text,
+                background_tasks=background_tasks,
+            )
+            return None
+
+        reply = llm_orchestrator.answer_whatsapp_customer_hybrid(
+            db=db,
+            question=combined_text,
+            customer=customer,
+        )
+        if reply is None:
+            db.add(
+                Notification(
+                    customer_id=customer.id,
+                    channel=NotificationChannel.IN_APP,
+                    title="Message WhatsApp entrant (prise en charge humaine)",
+                    message=combined_text[:1000],
+                    status="envoye",
+                    external_message_id=first_dedup_key,
+                )
+            )
+            db.commit()
+            return None
+
+        order_id = reply.get("data", {}).get("order_id")
+        send_whatsapp_message(
+            db=db,
+            customer=customer,
+            message=reply["answer"],
+            title="Réponse WhatsApp",
+            order_id=int(order_id) if order_id is not None else None,
+            background_tasks=background_tasks,
+            external_message_id=first_dedup_key,
+        )
+        media_images = reply.get("data", {}).get("media_images") or []
+        if isinstance(media_images, list):
+            for img in media_images[:3]:
+                if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].strip():
+                    send_whatsapp_image_message(
+                        db=db,
+                        customer=customer,
+                        image_url=img["url"].strip(),
+                        caption=str(img.get("caption") or "").strip() or None,
+                        order_id=int(order_id) if order_id is not None else None,
+                        background_tasks=background_tasks,
+                    )
+        return {
+            "customer_id": customer.id,
+            "phone": customer.phone,
+            "intent": reply["intent"],
+            "answer": reply["answer"],
+            "data": {**reply["data"], "aggregated_messages_count": len(pending)},
+        }
+
+
+def _debounced_flush_worker(
+    customer_id: int,
+    debounce_seconds: float,
+    session_factory: Any,
+) -> None:
+    """Attend la fenêtre de temporisation puis traite le lot agrégé de messages du client."""
+    if debounce_seconds > 0.0:
+        time.sleep(debounce_seconds)
+    with session_factory() as db:
+        flush_pending_customer_messages(
+            db,
+            customer_id=customer_id,
+            background_tasks=None,
+            min_quiet_seconds=max(0.0, debounce_seconds - 0.05),
+        )
+
+
 def process_incoming_webhook(
     db: Session,
     payload: dict[str, Any],
     background_tasks: Any = None,
 ) -> list[dict[str, Any]]:
-    """Traite un événement webhook Meta Cloud API (messages entrants et statuts de livraison)."""
+    """Traite un événement webhook Meta Cloud API (messages entrants et statuts de livraison).
+
+    Garantit une déduplication wamid immédiate avant tout appel LLM, agrège les
+    messages consécutifs d'un même client et respecte le silence en cas d'escalade
+    humaine active.
+    """
     replies: list[dict[str, Any]] = []
+    queued_customer_ids: list[int] = []
+    debounce_seconds = max(0.0, float(settings.WHATSAPP_DEBOUNCE_SECONDS))
 
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
@@ -648,10 +804,15 @@ def process_incoming_webhook(
                 incoming_wamid = str(msg.get("id", "")).strip()
                 dedup_key = f"in:{incoming_wamid}" if incoming_wamid else None
                 if dedup_key is not None:
-                    already_processed = db.scalar(
+                    already_queued = db.scalar(
+                        select(WhatsAppInboundMessage.id).where(
+                            WhatsAppInboundMessage.external_message_id == dedup_key
+                        )
+                    )
+                    already_notified = db.scalar(
                         select(Notification.id).where(Notification.external_message_id == dedup_key)
                     )
-                    if already_processed is not None:
+                    if already_queued is not None or already_notified is not None:
                         continue
 
                 customer = get_or_create_whatsapp_customer(
@@ -691,58 +852,58 @@ def process_incoming_webhook(
                         wa_phone=sender_phone,
                         command_text=staff_cmd_text,
                     )
-                    notif_title = "Assistant Personnel WhatsApp"
-                else:
-                    reply = llm_orchestrator.answer_whatsapp_customer_hybrid(
+                    send_whatsapp_message(
                         db=db,
-                        question=text_body,
                         customer=customer,
+                        message=reply["answer"],
+                        title="Assistant Personnel WhatsApp",
+                        background_tasks=background_tasks,
+                        external_message_id=dedup_key,
                     )
-                    if reply is None:
-                        db.add(
-                            Notification(
-                                customer_id=customer.id,
-                                channel=NotificationChannel.IN_APP,
-                                title="Message WhatsApp entrant (prise en charge humaine)",
-                                message=text_body[:1000],
-                                status="envoye",
-                                external_message_id=dedup_key,
-                            )
-                        )
-                        db.commit()
-                        continue
-                    notif_title = "Réponse WhatsApp"
+                    replies.append(
+                        {
+                            "customer_id": customer.id,
+                            "phone": customer.phone,
+                            "intent": reply["intent"],
+                            "answer": reply["answer"],
+                            "data": reply["data"],
+                        }
+                    )
+                    continue
 
-                order_id = reply.get("data", {}).get("order_id")
-                send_whatsapp_message(
-                    db=db,
-                    customer=customer,
-                    message=reply["answer"],
-                    title=notif_title,
-                    order_id=int(order_id) if order_id is not None else None,
-                    background_tasks=background_tasks,
-                    external_message_id=dedup_key,
+                # Enregistrement immédiat dans la file pour déduplication wamid et agrégation multi-messages
+                db.add(
+                    WhatsAppInboundMessage(
+                        customer_id=customer.id,
+                        external_message_id=dedup_key,
+                        message_type="text",
+                        body=text_body,
+                        status="pending",
+                        received_at=datetime.now(timezone.utc),
+                    )
                 )
-                media_images = reply.get("data", {}).get("media_images") or []
-                if isinstance(media_images, list):
-                    for img in media_images[:3]:
-                        if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].strip():
-                            send_whatsapp_image_message(
-                                db=db,
-                                customer=customer,
-                                image_url=img["url"].strip(),
-                                caption=str(img.get("caption") or "").strip() or None,
-                                order_id=int(order_id) if order_id is not None else None,
-                                background_tasks=background_tasks,
-                            )
-                replies.append(
-                    {
-                        "customer_id": customer.id,
-                        "phone": customer.phone,
-                        "intent": reply["intent"],
-                        "answer": reply["answer"],
-                        "data": reply["data"],
-                    }
-                )
+                db.commit()
+                if customer.id not in queued_customer_ids:
+                    queued_customer_ids.append(customer.id)
+
+    for customer_id in queued_customer_ids:
+        if debounce_seconds > 0.0 and background_tasks is not None:
+            bind = db.get_bind()
+            session_factory = sessionmaker(autocommit=False, autoflush=False, bind=bind)
+            background_tasks.add_task(
+                _debounced_flush_worker,
+                customer_id,
+                debounce_seconds,
+                session_factory,
+            )
+        else:
+            flushed = flush_pending_customer_messages(
+                db,
+                customer_id=customer_id,
+                background_tasks=background_tasks,
+                min_quiet_seconds=0.0,
+            )
+            if flushed is not None:
+                replies.append(flushed)
 
     return replies

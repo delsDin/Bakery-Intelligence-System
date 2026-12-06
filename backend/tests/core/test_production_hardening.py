@@ -80,7 +80,7 @@ def test_seed_idempotence_and_prod_compose():
         assert roles_count == len(DEFAULT_ROLES)
         assert admins_count == 1
 
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[3]
     compose_prod = (repo_root / "deployment" / "docker-compose.prod.yml").read_text(encoding="utf-8")
     assert "python -m app.seed" in compose_prod
 
@@ -253,7 +253,7 @@ def test_reject_unsafe_image_urls_and_accept_safe_ones(client):
 
 def test_container_runs_as_non_root_user():
     """Vérifie que l'image conteneur backend bascule vers un utilisateur non privilégié."""
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2]
     dockerfile_text = (backend_root / "Dockerfile").read_text(encoding="utf-8")
     assert "useradd" in dockerfile_text
     assert "USER appuser" in dockerfile_text

@@ -96,7 +96,7 @@ def test_courier_endpoints_do_not_expose_delivery_pin(client):
 
 def test_production_compose_uses_single_worker_for_ws_consistency():
     """F02 : Vérifie que la configuration production utilise un worker unique cohérent pour WebSocket."""
-    compose_path = Path(__file__).resolve().parents[2] / "deployment" / "docker-compose.prod.yml"
+    compose_path = Path(__file__).resolve().parents[3] / "deployment" / "docker-compose.prod.yml"
     content = compose_path.read_text(encoding="utf-8")
     assert "--workers 1" in content
     assert "--workers 2" not in content

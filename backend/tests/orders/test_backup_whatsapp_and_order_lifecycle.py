@@ -40,7 +40,7 @@ def _sign_meta(body_bytes: bytes, secret: str) -> str:
 
 def test_backup_restore_scripts_integrity_and_media_support():
     """Vérifie que les scripts de sauvegarde et restauration incluent --clean, médias et vérification."""
-    scripts_dir = Path(__file__).resolve().parents[2] / "deployment" / "scripts"
+    scripts_dir = Path(__file__).resolve().parents[3] / "deployment" / "scripts"
     backup_txt = (scripts_dir / "backup_postgres.sh").read_text(encoding="utf-8")
     restore_txt = (scripts_dir / "restore_postgres.sh").read_text(encoding="utf-8")
     verify_path = scripts_dir / "verify_backup_restore.sh"

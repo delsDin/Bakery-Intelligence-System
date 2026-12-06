@@ -26,6 +26,7 @@ from app.models import (
     ProductReview,
     ShopSettings,
 )
+from app.modules.assistants_whatsapp import escalation_service
 from app.modules.orders import service as order_service
 from app.modules.payments import provider_service
 from app.modules.referrals import service as referral_service
@@ -71,25 +72,23 @@ def try_handle_extended_customer_operation(
         cfg = db.get(ShopSettings, 1)
         phone_info = f" au {cfg.phone}" if (cfg and cfg.phone) else ""
         hours_info = f" ({cfg.opening_hours})" if (cfg and cfg.opening_hours) else ""
+        esc_data: dict[str, Any] = {"escalated": True, "shop_phone": cfg.phone if cfg else None}
         if customer is not None:
-            db.add(
-                Notification(
-                    customer_id=customer.id,
-                    channel=NotificationChannel.IN_APP,
-                    title="Demande d'assistance humaine",
-                    message=f"Escalade demandée par {customer.first_name} {customer.last_name} ({customer.phone}) : {question[:300]}",
-                    status="envoye",
-                )
+            esc = escalation_service.escalate_to_human(
+                db=db,
+                customer=customer,
+                reason="demande_conseiller_ou_reclamation",
+                message=question,
             )
-            db.commit()
+            esc_data = {**esc_data, **esc}
         return {
             "assistant": "customer",
             "intent": "human_escalation",
             "answer": (
-                f"Votre demande a été transmise à notre équipe commerciale. "
-                f"Un conseiller vous répondra rapidement{phone_info}{hours_info}."
+                f"Votre demande a été transmise à notre équipe. "
+                f"Un membre de l'atelier va prendre le relais rapidement{phone_info}{hours_info}."
             ),
-            "data": {"escalated": True, "shop_phone": cfg.phone if cfg else None},
+            "data": esc_data,
             "suggestions": ["Où en sont mes commandes ?", "Quels sont vos horaires ?"],
         }
 

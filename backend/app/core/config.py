@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     WHATSAPP_API_VERSION: str = "v21.0"
     WHATSAPP_DEFAULT_LANGUAGE: str = "fr"
     WHATSAPP_TEMPLATE_ORDER_UPDATE: str = ""
+    WHATSAPP_DEBOUNCE_SECONDS: float = 0.0
+    WHATSAPP_HANDOFF_AUTO_RESUME_HOURS: int = 10
 
     # Configuration Email (SMTP ou API HTTP JSON)
     EMAIL_ENABLED: bool = False

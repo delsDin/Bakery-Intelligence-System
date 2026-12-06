@@ -678,6 +678,70 @@ def try_handle_grade_staff_command(
             "data": res.model_dump(mode="json"),
         }
 
+    if norm.startswith("rendre "):
+        from app.modules.assistants_whatsapp import escalation_service
+
+        raw_target = command_text.strip().split(maxsplit=1)[1].strip()
+        target_phone = normalize_phone(raw_target if raw_target.startswith("+") else f"+{raw_target}")
+        cust = db.scalar(select(Customer).where(Customer.phone == target_phone))
+        if cust is None:
+            return {
+                "assistant": "staff",
+                "intent": "handoff_customer_not_found",
+                "answer": f"Aucun client trouvé pour le numéro {target_phone}.",
+                "data": {"phone": target_phone},
+            }
+        resumed = escalation_service.resume_bot_for_customer(
+            db,
+            customer_id=cust.id,
+            resolved_by_user_id=staff.id,
+        )
+        return {
+            "assistant": "staff",
+            "intent": "handoff_resumed",
+            "answer": (
+                f"Assistant réactivé pour {cust.first_name} {cust.last_name} ({cust.phone})."
+                if resumed > 0
+                else f"Aucune prise en charge humaine active pour {cust.phone}."
+            ),
+            "data": {"customer_id": cust.id, "resumed_handoffs": resumed},
+        }
+
+    if norm.startswith("repondre "):
+        from app.modules.assistants_whatsapp import whatsapp_service
+
+        parts = command_text.strip().split(maxsplit=2)
+        if len(parts) < 3 or not parts[2].strip():
+            return {
+                "assistant": "staff",
+                "intent": "handoff_reply_usage",
+                "answer": "Format attendu : /atelier repondre <numero> <votre message>",
+                "data": {},
+            }
+        raw_phone = parts[1].strip()
+        msg_text = parts[2].strip()
+        target_phone = normalize_phone(raw_phone if raw_phone.startswith("+") else f"+{raw_phone}")
+        cust = db.scalar(select(Customer).where(Customer.phone == target_phone))
+        if cust is None:
+            return {
+                "assistant": "staff",
+                "intent": "handoff_customer_not_found",
+                "answer": f"Aucun client trouvé pour le numéro {target_phone}.",
+                "data": {"phone": target_phone},
+            }
+        whatsapp_service.send_whatsapp_message(
+            db=db,
+            customer=cust,
+            message=msg_text,
+            title=f"Réponse humaine ({staff.full_name})",
+        )
+        return {
+            "assistant": "staff",
+            "intent": "handoff_human_reply_sent",
+            "answer": f"Message transmis au client {cust.first_name} {cust.last_name} ({cust.phone}).",
+            "data": {"customer_id": cust.id, "phone": cust.phone},
+        }
+
     if "actions en attente" in norm:
         pending = list(
             db.scalars(

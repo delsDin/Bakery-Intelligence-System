@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.http_client import post_json
 from app.models import AssistantSession, Customer, DeliveryZone, Product, Promotion, ShopSettings
-from app.modules.assistants_whatsapp import actions_service, assistant_service
+from app.modules.assistants_whatsapp import actions_service, assistant_service, escalation_service
 
 logger = logging.getLogger("bakery_api")
 
@@ -893,14 +893,24 @@ def answer_whatsapp_customer_hybrid(
             )
             return reply
 
+        esc_info = escalation_service.escalate_to_human(
+            db=db,
+            customer=customer,
+            reason=f"llm_indisponible ({fallback_reason[:60]})",
+            message=question,
+        )
         return {
             "assistant": "customer",
             "intent": "assistant_unavailable",
             "answer": (
                 "Notre assistant intelligent est momentanément indisponible. "
-                "Un membre de l'atelier prendra le relais rapidement."
+                "Un membre de l'atelier a été notifié et prendra le relais rapidement."
             ),
-            "data": {"engine_used": "unavailable", "fallback_reason": fallback_reason},
+            "data": {
+                "engine_used": "unavailable",
+                "fallback_reason": fallback_reason,
+                **esc_info,
+            },
             "suggestions": [],
         }
 

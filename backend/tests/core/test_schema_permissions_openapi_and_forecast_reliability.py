@@ -51,7 +51,7 @@ def test_all_foreign_keys_are_indexed():
 
 def test_zero_require_roles_remaining_and_guest_tracking_rate_limited(client, monkeypatch):
     """Vérifie la bascule intégrale vers require_permission et le rate limiting du suivi invité."""
-    modules_dir = Path(__file__).resolve().parents[1] / "app" / "modules"
+    modules_dir = Path(__file__).resolve().parents[2] / "app" / "modules"
     offenders: list[str] = []
     for router_file in modules_dir.rglob("*router*.py"):
         content = router_file.read_text(encoding="utf-8")
@@ -266,7 +266,7 @@ def test_openapi_tags_aligned_binary_exports_assistant_perm_rgpd_and_healthcheck
 
     # Vérification du healthcheck backend dans docker-compose.prod.yml
     compose_prod = (
-        Path(__file__).resolve().parents[2] / "deployment" / "docker-compose.prod.yml"
+        Path(__file__).resolve().parents[3] / "deployment" / "docker-compose.prod.yml"
     ).read_text(encoding="utf-8")
     backend_block = compose_prod.split("backend:", 1)[1].split("caddy:", 1)[0]
     assert "healthcheck:" in backend_block

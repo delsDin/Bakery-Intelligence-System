@@ -140,15 +140,15 @@ def test_whatsapp_extended_customer_operations_cart_promo_payment_pin_review_and
     assert rev["intent"] == "review_submitted"
     assert rev["data"]["rating"] == 5
 
-    # 6. Escalade humaine
-    esc = _send_wa(client, phone, "Je veux parler à un conseiller humain", secret)
-    assert esc["intent"] == "human_escalation"
-    assert esc["data"]["escalated"] is True
-
-    # 7. Annulation commande par le client
+    # 6. Annulation commande par le client
     cancel = _send_wa(client, phone, f"Annuler ma commande {order_ref}", secret)
     assert cancel["intent"] == "order_cancelled_by_customer"
     assert cancel["data"]["status"] == "annulee"
+
+    # 7. Escalade humaine (active ensuite le silence du bot)
+    esc = _send_wa(client, phone, "Je veux parler à un conseiller humain", secret)
+    assert esc["intent"] == "human_escalation"
+    assert esc["data"]["escalated"] is True
 
 
 def test_whatsapp_staff_commands_all_five_grades_and_rbac(client, monkeypatch):

@@ -24,6 +24,7 @@ from app.models import AssistantPendingAction, AuditLog, Customer, PendingAction
 from app.modules.assistants_whatsapp import (
     actions_service as assistant_actions_service,
     assistant_service,
+    escalation_service,
     llm_orchestrator,
 )
 from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
@@ -227,4 +228,150 @@ def reset_assistant_engine_circuits(
     )
     db.commit()
     return llm_orchestrator.get_engine_status(db)
+
+
+class EscalationRecipientUpsert(BaseModel):
+    """Ajout ou mise à jour d'un membre autorisé à recevoir les escalades humaines."""
+
+    user_id: int
+    notify_whatsapp: bool = True
+    notify_in_app: bool = True
+    is_active: bool = True
+
+
+class EscalationRecipientOut(BaseModel):
+    """Destinataire d'escalade humaine enregistré en base."""
+
+    id: int
+    user_id: int
+    full_name: str
+    email: str
+    phone: str | None = None
+    roles: list[str]
+    notify_whatsapp: bool
+    notify_in_app: bool
+    is_active: bool
+
+
+class EscalationRecipientDeleteOut(BaseModel):
+    """Confirmation de suppression d'un destinataire d'escalade."""
+
+    deleted: bool
+    user_id: int
+
+
+class HumanHandoffOut(BaseModel):
+    """Prise en charge humaine active d'un client WhatsApp."""
+
+    id: int
+    customer_id: int
+    customer_name: str
+    customer_phone: str
+    reason: str
+    last_customer_message: str | None = None
+    status: str
+    escalated_at: str
+    auto_resume_at: str
+
+
+class HumanHandoffResumeOut(BaseModel):
+    """Résultat de la réactivation manuelle du bot pour un client."""
+
+    customer_id: int
+    resumed_handoffs: int
+
+
+@router.get("/escalation-recipients", response_model=list[EscalationRecipientOut])
+def list_escalation_recipients(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Liste les membres du personnel explicitement autorisés à recevoir les escalades."""
+    rows = escalation_service.list_escalation_recipients(db)
+    return rows[skip : skip + limit]
+
+
+@router.post("/escalation-recipients", response_model=EscalationRecipientOut)
+def upsert_escalation_recipient(
+    payload: EscalationRecipientUpsert,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Inscrit ou met à jour un membre du personnel comme destinataire d'escalade."""
+    res = escalation_service.upsert_escalation_recipient(
+        db,
+        user_id=payload.user_id,
+        notify_whatsapp=payload.notify_whatsapp,
+        notify_in_app=payload.notify_in_app,
+        is_active=payload.is_active,
+    )
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="upsert_escalation_recipient",
+            entity_type="assistant_escalation_recipient",
+            entity_id=str(payload.user_id),
+        )
+    )
+    db.commit()
+    return res
+
+
+@router.delete("/escalation-recipients/{user_id}", response_model=EscalationRecipientDeleteOut)
+def delete_escalation_recipient(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Retire un membre du personnel de la liste des destinataires d'escalade."""
+    deleted = escalation_service.remove_escalation_recipient(db, user_id=user_id)
+    if deleted:
+        db.add(
+            AuditLog(
+                user_id=admin.id,
+                action="delete_escalation_recipient",
+                entity_type="assistant_escalation_recipient",
+                entity_id=str(user_id),
+            )
+        )
+        db.commit()
+    return {"deleted": deleted, "user_id": user_id}
+
+
+@router.get("/handoffs", response_model=list[HumanHandoffOut])
+def list_active_human_handoffs(
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+):
+    """Liste les prises en charge humaines actives (silence du bot en cours)."""
+    rows = escalation_service.list_active_handoffs(db)
+    return rows[skip : skip + limit]
+
+
+@router.post("/handoffs/{customer_id}/resume", response_model=HumanHandoffResumeOut)
+def resume_assistant_for_customer(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+):
+    """Réactive manuellement l'assistant WhatsApp pour un client après prise en charge humaine."""
+    count = escalation_service.resume_bot_for_customer(
+        db,
+        customer_id=customer_id,
+        resolved_by_user_id=staff.id,
+    )
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="resume_assistant_handoff",
+            entity_type="customer",
+            entity_id=str(customer_id),
+        )
+    )
+    db.commit()
+    return {"customer_id": customer_id, "resumed_handoffs": count}
 
