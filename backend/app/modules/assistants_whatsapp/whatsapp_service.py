@@ -37,6 +37,7 @@ from app.modules.assistants_whatsapp import (
     assistant_service,
     escalation_service,
     llm_orchestrator,
+    media_service,
     staff_commands_service,
 )
 from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
@@ -998,6 +999,129 @@ def process_incoming_webhook(
                         part for part in (str(loc.get("name") or "").strip(), str(loc.get("address") or "").strip()) if part
                     )
                     text_body = f"[GPS:{lat},{lon}] {loc_label}".strip()
+                elif msg_type == "audio":
+                    audio_obj = msg.get("audio") or {}
+                    media_id = str(audio_obj.get("id") or "").strip()
+                    dl_ok, audio_bytes, audio_mime, dl_err = media_service.download_whatsapp_media(
+                        media_id,
+                        expected_kind="audio",
+                    )
+                    tr_ok = False
+                    transcribed: str | None = None
+                    tr_err: str | None = dl_err
+                    if dl_ok and audio_bytes:
+                        tr_ok, transcribed, tr_err = media_service.transcribe_audio_groq(
+                            audio_bytes,
+                            mime_type=audio_mime or "audio/ogg",
+                        )
+                    if not tr_ok or not transcribed:
+                        esc_info = escalation_service.escalate_to_human(
+                            db=db,
+                            customer=customer,
+                            reason=f"echec_transcription_audio ({(tr_err or 'erreur')[:60]})",
+                            message=f"[AUDIO non transcrit, media_id={media_id or 'inconnu'}]",
+                            background_tasks=background_tasks,
+                        )
+                        audio_fail_msg = (
+                            "Nous n'arrivons pas à transcrire votre message audio. "
+                            "Un membre de l'atelier a été notifié et va prendre le relais rapidement."
+                        )
+                        send_whatsapp_message(
+                            db=db,
+                            customer=customer,
+                            message=audio_fail_msg,
+                            title="Audio non transcrit (escalade humaine)",
+                            background_tasks=background_tasks,
+                            external_message_id=dedup_key,
+                        )
+                        replies.append(
+                            {
+                                "customer_id": customer.id,
+                                "phone": customer.phone,
+                                "intent": "audio_transcription_failed",
+                                "answer": audio_fail_msg,
+                                "data": {"message_type": "audio", "error": tr_err, **esc_info},
+                            }
+                        )
+                        continue
+                    text_body = transcribed
+                elif msg_type == "image":
+                    img_obj = msg.get("image") or {}
+                    media_id = str(img_obj.get("id") or "").strip()
+                    caption = str(img_obj.get("caption") or "").strip()
+
+                    # Respecter le silence si une prise en charge humaine est déjà active
+                    active_handoff = escalation_service.get_active_handoff(db, customer.id)
+                    if active_handoff is not None:
+                        escalation_service.relay_customer_message_during_handoff(
+                            db,
+                            handoff=active_handoff,
+                            customer=customer,
+                            message=f"[IMAGE] {caption}" if caption else "[IMAGE reçue]",
+                            background_tasks=background_tasks,
+                        )
+                        continue
+
+                    dl_ok, img_bytes, img_mime, dl_err = media_service.download_whatsapp_media(
+                        media_id,
+                        expected_kind="image",
+                    )
+                    if not dl_ok or not img_bytes:
+                        esc_info = escalation_service.escalate_to_human(
+                            db=db,
+                            customer=customer,
+                            reason=f"echec_telechargement_image ({(dl_err or 'erreur')[:60]})",
+                            message=f"[IMAGE non lisible] {caption}".strip(),
+                            background_tasks=background_tasks,
+                        )
+                        img_fail_msg = (
+                            "Nous avons bien reçu votre image mais nous n'avons pas pu la lire automatiquement. "
+                            "Un membre de l'atelier va prendre le relais rapidement."
+                        )
+                        send_whatsapp_message(
+                            db=db,
+                            customer=customer,
+                            message=img_fail_msg,
+                            title="Image transmise au personnel",
+                            background_tasks=background_tasks,
+                            external_message_id=dedup_key,
+                        )
+                        replies.append(
+                            {
+                                "customer_id": customer.id,
+                                "phone": customer.phone,
+                                "intent": "image_escalated_to_human",
+                                "answer": img_fail_msg,
+                                "data": {"message_type": "image", "error": dl_err, **esc_info},
+                            }
+                        )
+                        continue
+
+                    img_reply = llm_orchestrator.answer_whatsapp_customer_image(
+                        db=db,
+                        customer=customer,
+                        image_bytes=img_bytes,
+                        mime_type=img_mime or "image/jpeg",
+                        caption=caption,
+                    )
+                    send_whatsapp_message(
+                        db=db,
+                        customer=customer,
+                        message=img_reply["answer"],
+                        title="Réponse WhatsApp (Image)",
+                        background_tasks=background_tasks,
+                        external_message_id=dedup_key,
+                    )
+                    replies.append(
+                        {
+                            "customer_id": customer.id,
+                            "phone": customer.phone,
+                            "intent": img_reply["intent"],
+                            "answer": img_reply["answer"],
+                            "data": img_reply["data"],
+                        }
+                    )
+                    continue
                 elif msg_type == "text":
                     text_body = str(msg.get("text", {}).get("body", "")).strip()
                     if not text_body:

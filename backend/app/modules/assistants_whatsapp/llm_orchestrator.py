@@ -6,6 +6,7 @@ bascule automatique en cascade entre fournisseurs via coupe-circuit par
 fournisseur, et repli transparent vers l'assistant métier intégré au backend.
 """
 
+import base64
 from datetime import datetime, timedelta, timezone
 import inspect
 import json
@@ -117,6 +118,16 @@ class ProviderCircuitBreaker:
 
 
 llm_circuit_breaker = ProviderCircuitBreaker()
+
+
+def provider_supports_vision(provider: str) -> bool:
+    """Indique si un fournisseur LLM prend en charge la lecture d'images (vision multimodale)."""
+    p = provider.lower()
+    if p in ("gemini", "openai", "anthropic"):
+        return True
+    if p == "custom":
+        return bool(settings.CUSTOM_LLM_SUPPORTS_VISION)
+    return False
 
 
 def is_provider_configured(provider: str) -> bool:
@@ -490,10 +501,17 @@ def call_llm_provider(
     user_message: str,
     timeout_seconds: float = 8.0,
     history: list[dict[str, str]] | None = None,
+    image_data: tuple[bytes, str] | None = None,
 ) -> tuple[bool, dict[str, Any] | None, str | None]:
-    """Appelle un fournisseur LLM spécifique avec historique glissant et retourne (succes, json_extrait, erreur)."""
+    """Appelle un fournisseur LLM spécifique (texte ou multimodal image) et retourne (succes, json_extrait, erreur)."""
     p = provider.lower()
     turns = history or []
+    img_b64: str | None = None
+    img_mime: str | None = None
+    if image_data is not None:
+        raw_bytes, raw_mime = image_data
+        img_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        img_mime = raw_mime or "image/jpeg"
 
     if p == "gemini":
         clean_model = settings.GEMINI_MODEL.strip()
@@ -512,7 +530,10 @@ def call_llm_provider(
             }
             for msg in turns
         ]
-        contents.append({"role": "user", "parts": [{"text": user_message}]})
+        user_parts: list[dict[str, Any]] = [{"text": user_message}]
+        if img_b64 is not None and img_mime is not None:
+            user_parts.append({"inline_data": {"mime_type": img_mime, "data": img_b64}})
+        contents.append({"role": "user", "parts": user_parts})
         ok, _code, body, err = post_json(
             url,
             payload={
@@ -538,10 +559,21 @@ def call_llm_provider(
         api_key = settings.OPENAI_API_KEY if p == "openai" else settings.CUSTOM_LLM_API_KEY
         model = settings.OPENAI_MODEL if p == "openai" else settings.CUSTOM_LLM_MODEL
         url = f"{base_url.rstrip('/')}/chat/completions"
-        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         for msg in turns:
             messages.append({"role": msg["role"], "content": msg["content"]})
-        messages.append({"role": "user", "content": user_message})
+        if img_b64 is not None and img_mime is not None:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_message},
+                        {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{img_b64}"}},
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": user_message})
         ok, _code, body, err = post_json(
             url,
             payload={
@@ -564,11 +596,25 @@ def call_llm_provider(
 
     if p == "anthropic":
         url = f"{settings.ANTHROPIC_API_BASE_URL.rstrip('/')}/messages"
-        anth_messages: list[dict[str, str]] = [
+        anth_messages: list[dict[str, Any]] = [
             {"role": msg["role"], "content": msg["content"]}
             for msg in turns
         ]
-        anth_messages.append({"role": "user", "content": user_message})
+        if img_b64 is not None and img_mime is not None:
+            anth_messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": img_mime, "data": img_b64},
+                        },
+                        {"type": "text", "text": user_message},
+                    ],
+                }
+            )
+        else:
+            anth_messages.append({"role": "user", "content": user_message})
         ok, _code, body, err = post_json(
             url,
             payload={
@@ -624,6 +670,7 @@ def get_engine_status(db: Session) -> dict[str, Any]:
         p: {
             "configured": is_provider_configured(p),
             "model": _get_provider_model(p),
+            "supports_vision": provider_supports_vision(p),
             **cb_state["circuits"][p],
         }
         for p in SUPPORTED_LLM_PROVIDERS
@@ -654,25 +701,21 @@ def _invoke_llm_with_optional_history(
     user_message: str,
     timeout_seconds: float,
     history: list[dict[str, str]],
+    image_data: tuple[bytes, str] | None = None,
 ) -> tuple[bool, dict[str, Any] | None, str | None]:
-    """Appelle call_llm_provider en passant l'historique si la signature l'accepte."""
+    """Appelle call_llm_provider en passant l'historique et l'image si la signature les accepte."""
     sig = inspect.signature(call_llm_provider)
-    if "history" in sig.parameters or any(
-        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
-    ):
-        return call_llm_provider(
-            provider,
-            system_prompt=system_prompt,
-            user_message=user_message,
-            timeout_seconds=timeout_seconds,
-            history=history,
-        )
-    return call_llm_provider(
-        provider,
-        system_prompt=system_prompt,
-        user_message=user_message,
-        timeout_seconds=timeout_seconds,
-    )
+    has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values())
+    kwargs: dict[str, Any] = {
+        "system_prompt": system_prompt,
+        "user_message": user_message,
+        "timeout_seconds": timeout_seconds,
+    }
+    if "history" in sig.parameters or has_var_kw:
+        kwargs["history"] = history
+    if image_data is not None and ("image_data" in sig.parameters or has_var_kw):
+        kwargs["image_data"] = image_data
+    return call_llm_provider(provider, **kwargs)
 
 
 def _execute_llm_structured_output(
@@ -1188,5 +1231,110 @@ def answer_whatsapp_staff_hybrid(
         channel="whatsapp_staff",
     )
     return fallback_reply
+
+
+def answer_whatsapp_customer_image(
+    db: Session,
+    *,
+    customer: Customer,
+    image_bytes: bytes,
+    mime_type: str,
+    caption: str = "",
+) -> dict[str, Any]:
+    """Analyse une image envoyée par un client avec les fournisseurs LLM compatibles vision.
+
+    En l'absence de fournisseur vision disponible ou en cas d'échec, déclenche
+    automatiquement une escalade humaine. Ne valide jamais un paiement à partir
+    d'une capture d'écran.
+    """
+    cfg = db.get(ShopSettings, 1)
+    llm_enabled = cfg.whatsapp_llm_enabled if cfg is not None else False
+    timeout_seconds = float(cfg.whatsapp_llm_timeout_seconds if cfg is not None else 8)
+    user_prompt = (
+        caption.strip()
+        if caption.strip()
+        else "Le client a envoyé cette image sans texte. Analyse-la dans le contexte de la pâtisserie."
+    )
+
+    if llm_enabled:
+        vision_candidates = [p for p in _build_candidate_providers(cfg) if provider_supports_vision(p)]
+        history = get_conversation_history(db, customer.id, channel="whatsapp")
+        active_order_ctx = actions_service.get_active_order_context(db, customer.id, channel="whatsapp")
+        base_prompt = _build_grounded_system_prompt(
+            db,
+            cfg,
+            customer=customer,
+            active_order_ctx=active_order_ctx,
+        )
+        vision_prompt = (
+            f"{base_prompt}\n\n"
+            "CONSIGNE SPECIFIQUE IMAGE :\n"
+            "- Le client a transmis une image (gâteau modèle, capture ou réclamation).\n"
+            "- Décris brièvement ce qui est utile dans le contexte de l'atelier.\n"
+            "- REGLE DE SECURITE ABSOLUE : ne valide JAMAIS un paiement à partir d'une capture d'écran. "
+            "Si l'image ressemble à une preuve de paiement ou à une réclamation, utilise action='escalate_human'."
+        )
+        primary = (cfg.whatsapp_llm_primary_provider if cfg else "gemini").strip().lower()
+
+        for provider in vision_candidates:
+            if llm_circuit_breaker.is_open(provider):
+                continue
+
+            llm_circuit_breaker.record_call()
+            ok, parsed, err = _invoke_llm_with_optional_history(
+                provider,
+                system_prompt=vision_prompt,
+                user_message=user_prompt,
+                timeout_seconds=timeout_seconds,
+                history=history,
+                image_data=(image_bytes, mime_type),
+            )
+            if ok and parsed is not None:
+                llm_circuit_breaker.record_success(provider, switched=(provider != primary))
+                structured_reply = _execute_llm_structured_output(
+                    db,
+                    parsed=parsed,
+                    question=user_prompt,
+                    customer=customer,
+                    provider=provider,
+                    system_prompt=vision_prompt,
+                    history=history,
+                    timeout_seconds=timeout_seconds,
+                    allow_knowledge_followup=True,
+                )
+                if structured_reply is not None:
+                    structured_reply["data"] = {
+                        **structured_reply.get("data", {}),
+                        "input_media": "image",
+                    }
+                    append_conversation_turn(
+                        db,
+                        customer.id,
+                        user_message=f"[IMAGE] {caption.strip()}" if caption.strip() else "[IMAGE]",
+                        assistant_reply=structured_reply["answer"],
+                        channel="whatsapp",
+                    )
+                    return structured_reply
+                llm_circuit_breaker.record_failure(provider, "empty_vision_output")
+            else:
+                llm_circuit_breaker.record_failure(provider, err or "vision_provider_error")
+
+    esc_info = escalation_service.escalate_to_human(
+        db=db,
+        customer=customer,
+        reason="image_non_lisible_par_ia",
+        message=f"[IMAGE] {caption.strip()}" if caption.strip() else "[IMAGE reçue sans texte]",
+    )
+    return {
+        "assistant": "customer",
+        "intent": "image_escalated_to_human",
+        "answer": (
+            "Nous avons bien reçu votre image. Pour vous répondre au mieux, "
+            "un membre de l'atelier a été notifié et va prendre le relais rapidement."
+        ),
+        "data": {"input_media": "image", **esc_info},
+        "suggestions": [],
+    }
+
 
 

@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     WHATSAPP_TEMPLATE_ORDER_UPDATE: str = ""
     WHATSAPP_DEBOUNCE_SECONDS: float = 0.0
     WHATSAPP_HANDOFF_AUTO_RESUME_HOURS: int = 10
+    WHATSAPP_MAX_MEDIA_SIZE_MB: int = 10
 
     # Configuration Email (SMTP ou API HTTP JSON)
     EMAIL_ENABLED: bool = False
@@ -114,6 +115,12 @@ class Settings(BaseSettings):
     CUSTOM_LLM_API_KEY: str = ""
     CUSTOM_LLM_MODEL: str = ""
     CUSTOM_LLM_API_BASE_URL: str = ""
+    CUSTOM_LLM_SUPPORTS_VISION: bool = False
+
+    # Transcription audio WhatsApp (Groq Whisper gratuit compatible OpenAI)
+    GROQ_API_KEY: str = ""
+    GROQ_API_BASE_URL: str = "https://api.groq.com/openai/v1"
+    TRANSCRIPTION_MODEL: str = "whisper-large-v3"
 
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD

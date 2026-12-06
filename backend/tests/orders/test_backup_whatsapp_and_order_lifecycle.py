@@ -111,9 +111,9 @@ def test_whatsapp_wamid_dedup_statuses_and_unsupported_media(client, monkeypatch
                             "contacts": [{"wa_id": "22997550011", "profile": {"name": "Amina Test"}}],
                             "messages": [
                                 {
-                                    "id": "wamid.AUDIO001",
+                                    "id": "wamid.VIDEO001",
                                     "from": "22997550011",
-                                    "type": "audio",
+                                    "type": "video",
                                 }
                             ],
                         }
