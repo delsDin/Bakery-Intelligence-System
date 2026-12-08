@@ -228,3 +228,69 @@ def test_p1_interactive_buttons_read_receipt_and_formatting(client, monkeypatch)
     assert len(replies) == 1
     assert replies[0]["intent"] == "delivery_and_info"
 
+
+def test_p3_dashboard_inbox_files_and_staff_hardening(client, monkeypatch):
+    """Vérifie la boîte de réception humaine dashboard, le CRUD fichiers Markdown et les garde-fous staff."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # 1. Création d'un client
+    reg = client.post(
+        "/api/customers",
+        headers=admin_headers,
+        json={"first_name": "Koffi", "last_name": "Mensah", "phone": "+22997005544"},
+    )
+    assert reg.status_code == 201
+    cust_id = reg.json()["id"]
+
+    # 2. Pause manuelle + réponse directe depuis le dashboard -> historisée dans /conversations
+    p_resp = client.post(
+        f"/api/assistant/handoffs/{cust_id}/pause",
+        headers=admin_headers,
+        json={"reason": "suivi_devis_vip"},
+    )
+    assert p_resp.status_code == 200
+    assert p_resp.json()["escalated"] is True
+
+    r_resp = client.post(
+        f"/api/assistant/handoffs/{cust_id}/reply",
+        headers=admin_headers,
+        json={"message": "Bonjour Koffi, votre devis est de 25000 FCFA."},
+    )
+    assert r_resp.status_code == 200
+    assert r_resp.json()["status"] == "sent"
+
+    threads = client.get("/api/assistant/conversations", headers=admin_headers).json()
+    match = next((t for t in threads if t["customer_id"] == cust_id), None)
+    assert match is not None
+    assert match["handoff_active"] is True
+    assert "25000 FCFA" in match["last_message"]
+
+    # 3. Commande staff web '/staff escalades' et date invalide sans crash 500
+    esc_web = client.post("/api/assistant/staff", headers=admin_headers, json={"question": "escalades"})
+    assert esc_web.status_code == 200
+    assert esc_web.json()["intent"] == "handoffs_list"
+    assert "Koffi Mensah" in esc_web.json()["answer"]
+
+    bad_date = client.post(
+        "/api/assistant/staff",
+        headers=admin_headers,
+        json={"question": "planning du jour 2026-02-31"},
+    )
+    assert bad_date.status_code == 200
+    assert bad_date.json()["intent"] == "invalid_date"
+
+    # 4. Liste des fichiers Markdown prompts/knowledge et refus path traversal
+    files_resp = client.get("/api/assistant/files", headers=admin_headers)
+    assert files_resp.status_code == 200
+    filenames = {(f["kind"], f["filename"]) for f in files_resp.json()}
+    assert ("prompts", "regles_assistant.md") in filenames
+    assert ("prompts", "glossaire_whisper.md") in filenames
+
+    bad_file = client.put(
+        "/api/assistant/files/prompts/..evil.md",
+        headers=admin_headers,
+        json={"content": "hack"},
+    )
+    assert bad_file.status_code == 400
+
+

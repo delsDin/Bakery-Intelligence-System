@@ -340,11 +340,15 @@ def dispatch_whatsapp_and_update_status(
     mark_read_wamid: str | None = None,
 ) -> bool:
     """Exécute l'envoi HTTP en arrière-plan et met à jour le statut final en base."""
+    kwargs: dict[str, Any] = {}
+    if buttons is not None:
+        kwargs["buttons"] = buttons
+    if mark_read_wamid is not None:
+        kwargs["mark_read_wamid"] = mark_read_wamid
     ok, outbound_wamid, err_detail = dispatch_whatsapp_http(
         phone=phone,
         message=message,
-        buttons=buttons,
-        mark_read_wamid=mark_read_wamid,
+        **kwargs,
     )
     with session_factory() as db:
         notif = db.get(Notification, notification_id)

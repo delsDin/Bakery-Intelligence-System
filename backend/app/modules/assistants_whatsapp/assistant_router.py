@@ -7,12 +7,15 @@ Fournit deux points d'entrée distincts :
    avec filtrage automatique des données selon les rôles RBAC du compte.
 """
 
+from pathlib import Path
+import re
 from typing import Any
 
 import jwt
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, require_permission
@@ -20,16 +23,29 @@ from app.core.database import get_db
 from app.core.modules import require_module
 from app.core.rate_limit import assistant_rate_limiter
 from app.core.security import decode_access_token
-from app.models import AssistantPendingAction, AuditLog, Customer, PendingActionStatus, User
+from app.models import (
+    AssistantConversationMessage,
+    AssistantHumanHandoff,
+    AssistantPendingAction,
+    AuditLog,
+    Customer,
+    PendingActionStatus,
+    User,
+)
 from app.modules.assistants_whatsapp import (
     actions_service as assistant_actions_service,
     assistant_service,
     customer_memory_service,
     escalation_service,
     llm_orchestrator,
+    staff_commands_service,
+    whatsapp_service,
 )
 from app.modules.assistants_whatsapp.permissions import ASSISTANT_STAFF_USE
 from app.modules.core_auth.permissions import CORE_SETTINGS_MANAGE
+
+ASSISTANT_MODULE_DIR = Path(__file__).resolve().parent
+SAFE_MD_FILENAME_RE = re.compile(r"^[a-z0-9_]+\.md$")
 
 router = APIRouter(prefix="/api/assistant", tags=["Assistants Intelligents"], dependencies=[Depends(require_module("assistants_whatsapp"))])
 
@@ -37,7 +53,7 @@ router = APIRouter(prefix="/api/assistant", tags=["Assistants Intelligents"], de
 class AssistantQuestionRequest(BaseModel):
     """Question envoyée à l'un des assistants intelligents."""
 
-    question: str = Field(min_length=2, max_length=500)
+    question: str = Field(min_length=1, max_length=500)
 
 
 class AssistantAnswerOut(BaseModel):
@@ -98,11 +114,17 @@ def ask_staff_assistant(
     staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Interroge l'assistant interne destiné au personnel de l'atelier."""
-    result = assistant_service.answer_staff_question(
+    result = staff_commands_service.try_handle_grade_staff_command(
         db=db,
-        question=payload.question,
+        command_text=payload.question,
         staff=staff,
     )
+    if result is None:
+        result = assistant_service.answer_staff_question(
+            db=db,
+            question=payload.question,
+            staff=staff,
+        )
     db.add(
         AuditLog(
             user_id=staff.id,
@@ -433,4 +455,229 @@ def erase_customer_conversation_memory(
     )
     db.commit()
     return res
+
+
+class ConversationThreadOut(BaseModel):
+    """Résumé d'un fil conversationnel client pour la boîte de réception humaine."""
+
+    customer_id: int
+    customer_name: str
+    customer_phone: str
+    last_message: str
+    last_role: str
+    last_message_at: str
+    handoff_active: bool
+
+
+class HandoffReplyIn(BaseModel):
+    """Message envoyé directement par un humain au client depuis le dashboard."""
+
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class HandoffPauseIn(BaseModel):
+    """Raison optionnelle de mise en pause manuelle du bot pour un client."""
+
+    reason: str = Field(default="prise_en_charge_manuelle_dashboard", max_length=120)
+
+
+class AssistantMarkdownFileOut(BaseModel):
+    """Fichier Markdown (prompt ou fiche de connaissances) éditable par l'administrateur."""
+
+    kind: str
+    filename: str
+    content: str
+
+
+class AssistantMarkdownFileUpdateIn(BaseModel):
+    """Contenu mis à jour d'un fichier prompt ou fiche de connaissances."""
+
+    content: str = Field(min_length=1, max_length=20000)
+
+
+@router.get("/conversations", response_model=list[ConversationThreadOut])
+def list_recent_conversations(
+    skip: int = 0,
+    limit: int = Query(default=30, le=100),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+):
+    """Liste les fils conversationnels récents (paginés SQL) avec statut de prise en charge humaine."""
+    latest_subq = (
+        select(
+            AssistantConversationMessage.customer_id.label("customer_id"),
+            func.max(AssistantConversationMessage.id).label("max_id"),
+        )
+        .group_by(AssistantConversationMessage.customer_id)
+        .subquery()
+    )
+    rows = list(
+        db.scalars(
+            select(AssistantConversationMessage)
+            .join(latest_subq, AssistantConversationMessage.id == latest_subq.c.max_id)
+            .order_by(desc(AssistantConversationMessage.id))
+            .offset(skip)
+            .limit(limit)
+        ).all()
+    )
+    customer_ids = [r.customer_id for r in rows]
+    customers_map: dict[int, Customer] = {}
+    active_handoff_cids: set[int] = set()
+    if customer_ids:
+        for c in db.scalars(select(Customer).where(Customer.id.in_(customer_ids))).all():
+            customers_map[c.id] = c
+        for cid in db.scalars(
+            select(AssistantHumanHandoff.customer_id).where(
+                AssistantHumanHandoff.customer_id.in_(customer_ids),
+                AssistantHumanHandoff.status == "active",
+            )
+        ).all():
+            active_handoff_cids.add(int(cid))
+
+    output: list[dict[str, Any]] = []
+    for r in rows:
+        cust = customers_map.get(r.customer_id)
+        output.append(
+            {
+                "customer_id": r.customer_id,
+                "customer_name": f"{cust.first_name} {cust.last_name}".strip() if cust else "Inconnu",
+                "customer_phone": cust.phone if cust else "",
+                "last_message": r.content[:250],
+                "last_role": r.role,
+                "last_message_at": r.created_at.isoformat(),
+                "handoff_active": r.customer_id in active_handoff_cids,
+            }
+        )
+    return output
+
+
+@router.post("/handoffs/{customer_id}/reply")
+def reply_to_customer_from_dashboard(
+    customer_id: int,
+    payload: HandoffReplyIn,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+):
+    """Envoie une réponse humaine WhatsApp depuis le dashboard et l'enregistre dans le fil client."""
+    if not ({"admin", "commercial"} & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul le personnel commercial ou administrateur peut répondre directement à un client.",
+        )
+    cust = db.get(Customer, customer_id)
+    if cust is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable.")
+
+    msg_text = payload.message.strip()
+    whatsapp_service.send_whatsapp_message(
+        db=db,
+        customer=cust,
+        message=msg_text,
+        title=f"Réponse humaine ({staff.full_name})",
+    )
+    db.add(
+        AssistantConversationMessage(
+            customer_id=cust.id,
+            channel="whatsapp",
+            role="assistant",
+            content=f"[Réponse atelier - {staff.full_name}] {msg_text}"[:2000],
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="dashboard_whatsapp_human_reply",
+            entity_type="customer",
+            entity_id=str(cust.id),
+            details=msg_text[:200],
+        )
+    )
+    db.commit()
+    return {"status": "sent", "customer_id": cust.id, "phone": cust.phone}
+
+
+@router.post("/handoffs/{customer_id}/pause")
+def pause_bot_for_customer_from_dashboard(
+    customer_id: int,
+    payload: HandoffPauseIn,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+):
+    """Met manuellement l'assistant en pause pour un client afin qu'un humain prenne le relais."""
+    if not ({"admin", "commercial"} & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul le personnel commercial ou administrateur peut mettre le bot en pause.",
+        )
+    cust = db.get(Customer, customer_id)
+    if cust is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable.")
+
+    esc_info = escalation_service.escalate_to_human(
+        db=db,
+        customer=cust,
+        reason=payload.reason.strip() or "prise_en_charge_manuelle_dashboard",
+        message=f"[Mise en pause manuelle par {staff.full_name}]",
+    )
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="pause_assistant_handoff",
+            entity_type="customer",
+            entity_id=str(cust.id),
+            details=payload.reason[:120],
+        )
+    )
+    db.commit()
+    return {"customer_id": cust.id, **esc_info}
+
+
+@router.get("/files", response_model=list[AssistantMarkdownFileOut])
+def list_assistant_markdown_files(
+    _: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Liste les fichiers prompts et fiches de connaissances Markdown de l'assistant."""
+    items: list[dict[str, str]] = []
+    for kind in ("prompts", "knowledge"):
+        folder = ASSISTANT_MODULE_DIR / kind
+        if not folder.is_dir():
+            continue
+        for md_path in sorted(folder.glob("*.md")):
+            items.append(
+                {
+                    "kind": kind,
+                    "filename": md_path.name,
+                    "content": md_path.read_text(encoding="utf-8"),
+                }
+            )
+    return items
+
+
+@router.put("/files/{kind}/{filename}", response_model=AssistantMarkdownFileOut)
+def update_assistant_markdown_file(
+    kind: str,
+    filename: str,
+    payload: AssistantMarkdownFileUpdateIn,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
+):
+    """Met à jour un fichier prompt ou fiche de connaissances Markdown sans redéploiement."""
+    if kind not in ("prompts", "knowledge") or not SAFE_MD_FILENAME_RE.match(filename):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Type ou nom de fichier invalide.")
+    target_path = (ASSISTANT_MODULE_DIR / kind / filename).resolve()
+    expected_dir = (ASSISTANT_MODULE_DIR / kind).resolve()
+    if target_path.parent != expected_dir:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Chemin de fichier non autorisé.")
+
+    target_path.write_text(payload.content, encoding="utf-8")
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="update_assistant_markdown_file",
+            entity_type="assistant_file",
+            entity_id=f"{kind}/{filename}",
+        )
+    )
+    db.commit()
+    return {"kind": kind, "filename": filename, "content": payload.content}
 

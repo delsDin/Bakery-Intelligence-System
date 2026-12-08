@@ -272,7 +272,15 @@ def try_handle_grade_staff_command(
                 "data": {"authorized": False},
             }
         date_match = ISO_DATE_RE.search(command_text)
-        target_day = date.fromisoformat(date_match.group(1)) if date_match else today
+        try:
+            target_day = date.fromisoformat(date_match.group(1)) if date_match else today
+        except ValueError:
+            return {
+                "assistant": "staff",
+                "intent": "invalid_date",
+                "answer": "Date invalide. Utilisez le format AAAA-MM-JJ (ex. 2026-12-15).",
+                "data": {},
+            }
         summary = planning_service.compute_daily_summary(db, target_day)
         cap_part = (
             f" (capacité utilisée : {summary.utilization_percent:.0f}%)"
@@ -440,12 +448,16 @@ def try_handle_grade_staff_command(
         if any(ch.isdigit() for ch in query_str):
             norm_phone = normalize_phone(query_str)
             target_customer = db.scalar(select(Customer).where(Customer.phone == norm_phone))
-        if target_customer is None:
-            q_norm = _normalize(query_str)
-            customers = list(db.scalars(select(Customer).limit(200)).all())
-            target_customer = next(
-                (c for c in customers if q_norm in _normalize(f"{c.first_name} {c.last_name}")),
-                None,
+        if target_customer is None and query_str:
+            like_pattern = f"%{query_str.lower()}%"
+            target_customer = db.scalar(
+                select(Customer)
+                .where(
+                    func.lower(Customer.first_name).like(like_pattern)
+                    | func.lower(Customer.last_name).like(like_pattern)
+                    | func.lower(Customer.first_name + " " + Customer.last_name).like(like_pattern)
+                )
+                .limit(1)
             )
         if target_customer is None:
             return {
@@ -653,7 +665,15 @@ def try_handle_grade_staff_command(
                 "data": {"authorized": False},
             }
         date_match = ISO_DATE_RE.search(command_text)
-        target_day = date.fromisoformat(date_match.group(1)) if date_match else today
+        try:
+            target_day = date.fromisoformat(date_match.group(1)) if date_match else today
+        except ValueError:
+            return {
+                "assistant": "staff",
+                "intent": "invalid_date",
+                "answer": "Date invalide. Utilisez le format AAAA-MM-JJ (ex. 2026-12-15).",
+                "data": {},
+            }
         res = planning_service.generate_batches_from_orders(
             db,
             GenerateBatchesFromOrdersRequest(production_date=target_day),
@@ -667,6 +687,35 @@ def try_handle_grade_staff_command(
                 f"{res.created_count} fournée(s) créée(s), {res.skipped_products_count} déjà couverte(s)."
             ),
             "data": res.model_dump(mode="json"),
+        }
+
+    if any(kw in norm for kw in ("escalades", "prises en charge", "handoffs")):
+        if not _has_role(staff, "commercial"):
+            return {
+                "assistant": "staff",
+                "intent": "forbidden",
+                "answer": "Seul le personnel commercial ou administrateur peut consulter les escalades actives.",
+                "data": {"authorized": False},
+            }
+        from app.modules.assistants_whatsapp import escalation_service
+
+        active_list = escalation_service.list_active_handoffs(db)
+        if not active_list:
+            return {
+                "assistant": "staff",
+                "intent": "handoffs_list",
+                "answer": "Aucune prise en charge humaine active en ce moment.",
+                "data": {"count": 0, "handoffs": []},
+            }
+        lines = [
+            f"- {h['customer_name']} ({h['customer_phone']}) : {h['reason']}"
+            for h in active_list[:10]
+        ]
+        return {
+            "assistant": "staff",
+            "intent": "handoffs_list",
+            "answer": f"Prises en charge humaines actives ({len(active_list)}) :\n" + "\n".join(lines),
+            "data": {"count": len(active_list), "handoffs": active_list[:10]},
         }
 
     if norm.startswith("rendre "):

@@ -65,8 +65,10 @@ def test_whatsapp_wamid_dedup_statuses_and_unsupported_media(client, monkeypatch
     secret = "test-meta-secret-webhook"
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     monkeypatch.setattr(settings, "WHATSAPP_ENABLED", False)
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _admin_headers(client)
-    client.patch("/api/settings", headers=admin_headers, json={"whatsapp_rule_assistant_enabled": True})
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     # 1. Message texte avec wamid : traité une seule fois malgré relivraison identique
     text_payload = {
