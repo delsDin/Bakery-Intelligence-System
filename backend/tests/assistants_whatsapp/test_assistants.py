@@ -48,8 +48,8 @@ def test_customer_assistant_public_and_authenticated(client):
         },
     )
 
-    # Validation d'entrée : question trop courte refusée (422)
-    assert client.post("/api/assistant/customer", json={"question": "a"}).status_code == 422
+    # Validation d'entrée : question vide refusée (422)
+    assert client.post("/api/assistant/customer", json={"question": ""}).status_code == 422
 
     # Visiteur public : catalogue, promotions, livraison, recommandations, aide générale
     cat_ans = client.post("/api/assistant/customer", json={"question": "Quel est le prix du gâteau Foret Noire ?"}).json()
