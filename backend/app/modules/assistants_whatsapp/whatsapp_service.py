@@ -918,16 +918,18 @@ def flush_pending_customer_messages(
     """Agrège et traite en une seule réponse tous les messages texte en attente d'un client."""
     lock = _get_customer_lock(customer_id)
     with lock:
-        pending = list(
-            db.scalars(
-                select(WhatsAppInboundMessage)
-                .where(
-                    WhatsAppInboundMessage.customer_id == customer_id,
-                    WhatsAppInboundMessage.status == "pending",
-                )
-                .order_by(WhatsAppInboundMessage.id.asc())
-            ).all()
+        stmt = (
+            select(WhatsAppInboundMessage)
+            .where(
+                WhatsAppInboundMessage.customer_id == customer_id,
+                WhatsAppInboundMessage.status == "pending",
+            )
+            .order_by(WhatsAppInboundMessage.id.asc())
         )
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+        pending = list(db.scalars(stmt).all())
         if not pending:
             return None
 

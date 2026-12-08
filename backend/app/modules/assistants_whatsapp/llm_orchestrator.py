@@ -16,6 +16,10 @@ import re
 import threading
 import time
 from typing import Any
+from zoneinfo import ZoneInfo
+
+LOCAL_TZ = ZoneInfo("Africa/Porto-Novo")
+FRENCH_WEEKDAY_NAMES = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
@@ -183,7 +187,7 @@ def _build_candidate_providers(cfg: ShopSettings | None) -> list[str]:
 
 
 CONVERSATION_MEMORY_STATE = "conversation_memory"
-MAX_MEMORY_MESSAGES = 10
+MAX_MEMORY_MESSAGES = 18
 RULES_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "regles_assistant.md"
 STAFF_RULES_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "regles_assistant_personnel.md"
 
@@ -391,21 +395,44 @@ def _build_grounded_system_prompt(
             .limit(25)
         ).all()
     )
-    catalog_parts: list[str] = []
-    for p in products:
-        opts = list(
+    # Chargement groupé des options en une seule requête (suppression du N+1 SQL)
+    product_ids = [p.id for p in products]
+    options_by_product: dict[int, list[ProductOption]] = {}
+    if product_ids:
+        all_opts = list(
             db.scalars(
                 select(ProductOption)
-                .where(ProductOption.product_id == p.id, ProductOption.is_active.is_(True))
-                .order_by(ProductOption.id.asc())
+                .where(ProductOption.product_id.in_(product_ids), ProductOption.is_active.is_(True))
+                .order_by(ProductOption.product_id.asc(), ProductOption.id.asc())
             ).all()
         )
+        for opt in all_opts:
+            options_by_product.setdefault(opt.product_id, []).append(opt)
+
+    catalog_parts: list[str] = []
+    for p in products:
+        opts = options_by_product.get(p.id, [])
+        prep_txt = f", délai {int(p.min_prep_hours)}h" if (p.min_prep_hours and int(p.min_prep_hours) > 0) else ""
         if opts:
             opts_desc = ", ".join(f"{o.name} (+{float(o.price_delta):.0f} FCFA)" for o in opts[:6])
-            catalog_parts.append(f"{p.name} ({float(p.base_price):.0f} FCFA, personnalisable : {opts_desc})")
+            catalog_parts.append(f"{p.name} ({float(p.base_price):.0f} FCFA{prep_txt}, personnalisable : {opts_desc})")
         else:
-            catalog_parts.append(f"{p.name} ({float(p.base_price):.0f} FCFA)")
+            catalog_parts.append(f"{p.name} ({float(p.base_price):.0f} FCFA{prep_txt})")
     catalog_str = ", ".join(catalog_parts) if catalog_parts else "Catalogue vide"
+
+    unavailable_products = list(
+        db.scalars(
+            select(Product.name)
+            .where(Product.is_active.is_(True), Product.is_available.is_(False))
+            .order_by(Product.id.asc())
+            .limit(10)
+        ).all()
+    )
+    unavailable_line = (
+        f"- Produits momentanément indisponibles (en rupture) : {', '.join(unavailable_products)}.\n"
+        if unavailable_products
+        else ""
+    )
 
     zones = list(
         db.scalars(
@@ -413,12 +440,17 @@ def _build_grounded_system_prompt(
         ).all()
     )
     zones_str = (
-        ", ".join(f"{z.name} ({float(z.fee):.0f} FCFA)" for z in zones[:10])
+        ", ".join(f"{z.name} ({float(z.fee):.0f} FCFA)" for z in zones[:15])
         if zones
         else "Tarification selon adresse"
     )
 
     now = datetime.now(timezone.utc)
+    now_local = now.astimezone(LOCAL_TZ)
+    current_time_str = (
+        f"{FRENCH_WEEKDAY_NAMES[now_local.weekday()]} {now_local.strftime('%d/%m/%Y à %Hh%M')} (heure locale Bénin)"
+    )
+
     promos = list(
         db.scalars(
             select(Promotion)
@@ -431,14 +463,41 @@ def _build_grounded_system_prompt(
             .limit(5)
         ).all()
     )
-    promos_str = (
-        ", ".join(
-            f"{p.name}" + (f" (code {p.code})" if p.code else "")
-            for p in promos
+    promo_entries: list[str] = []
+    for pr in promos:
+        val_txt = (
+            f"-{float(pr.discount_value):.0f}%"
+            if str(getattr(pr.discount_type, "value", pr.discount_type)).lower() == "percentage"
+            else f"-{float(pr.discount_value):.0f} FCFA"
         )
-        if promos
-        else "Aucune promotion active actuellement"
-    )
+        code_txt = f", code {pr.code}" if pr.code else ""
+        promo_entries.append(f"{pr.name} ({val_txt}{code_txt}, jusqu'au {pr.end_date.strftime('%d/%m/%Y')})")
+    promos_str = ", ".join(promo_entries) if promo_entries else "Aucune promotion active actuellement"
+
+    shop_extra_parts: list[str] = []
+    if cfg is not None:
+        if getattr(cfg, "address", None):
+            shop_extra_parts.append(f"Adresse atelier : {cfg.address}")
+        if getattr(cfg, "phone", None):
+            shop_extra_parts.append(f"Téléphone : {cfg.phone}")
+        if getattr(cfg, "available_slots", None):
+            shop_extra_parts.append(f"Créneaux : {cfg.available_slots}")
+        if getattr(cfg, "closed_weekdays", None):
+            closed_names = [
+                FRENCH_WEEKDAY_NAMES[int(tok.strip())]
+                for tok in str(cfg.closed_weekdays).split(",")
+                if tok.strip().isdigit() and 0 <= int(tok.strip()) <= 6
+            ]
+            if closed_names:
+                shop_extra_parts.append(f"Jours fermés : {', '.join(closed_names)}")
+        pay_modes: list[str] = []
+        if getattr(cfg, "accept_mobile_money", True):
+            pay_modes.append("Mobile Money")
+        if getattr(cfg, "accept_cash", True):
+            pay_modes.append("Espèces")
+        if pay_modes:
+            shop_extra_parts.append(f"Paiements acceptés : {', '.join(pay_modes)}")
+    shop_extra_line = f"- Infos pratiques atelier : {' | '.join(shop_extra_parts)}.\n" if shop_extra_parts else ""
 
     customer_lines: list[str] = []
     if customer is not None:
@@ -480,10 +539,13 @@ def _build_grounded_system_prompt(
     return (
         f"{rules_block}\n\n"
         f"DONNEES REELLES DE L'ATELIER :\n"
+        f"- Date et heure actuelles : {current_time_str}.\n"
         f"- Catalogue disponible : {catalog_str}.\n"
-        f"- Zones de livraison : {zones_str}.\n"
+        + unavailable_line
+        + f"- Zones de livraison : {zones_str}.\n"
         f"- Promotions actives : {promos_str}.\n"
         f"- Horaires : {opening_hours}. Délai minimum : {min_order_hours}h.\n"
+        + shop_extra_line
         + (f"{kb_line}\n" if kb_line else "")
         + f"{context_block}\n\n"
         "FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide sans texte autour :\n"
@@ -570,7 +632,21 @@ def call_llm_provider(
 ) -> tuple[bool, dict[str, Any] | None, str | None]:
     """Appelle un fournisseur LLM spécifique (texte ou multimodal image) et retourne (succes, json_extrait, erreur)."""
     p = provider.lower()
-    turns = history or []
+    raw_turns = history or []
+    # Fusionne les tours consécutifs de même rôle (exigé par Anthropic et plus propre pour Gemini/OpenAI)
+    turns: list[dict[str, str]] = []
+    for msg in raw_turns:
+        role = "assistant" if msg.get("role") == "assistant" else "user"
+        content = str(msg.get("content") or "").strip()
+        if not content:
+            continue
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] = f"{turns[-1]['content']}\n{content}"
+        else:
+            turns.append({"role": role, "content": content})
+    # Si le dernier tour de l'historique est déjà 'user', l'historique est cohérent avant d'ajouter user_message
+    if turns and turns[0]["role"] == "assistant":
+        turns = turns[1:]
     img_b64: str | None = None
     img_mime: str | None = None
     if image_data is not None:
@@ -643,18 +719,30 @@ def call_llm_provider(
             )
         else:
             messages.append({"role": "user", "content": user_message})
-        ok, _code, body, err = post_json(
+        req_payload: dict[str, Any] = {
+            "model": model,
+            "temperature": 0.25,
+            "max_tokens": 1024,
+            "messages": messages,
+        }
+        if img_b64 is None:
+            req_payload["response_format"] = {"type": "json_object"}
+        ok, status_code, body, err = post_json(
             url,
-            payload={
-                "model": model,
-                "temperature": 0.25,
-                "max_tokens": 1024,
-                "messages": messages,
-            },
+            payload=req_payload,
             headers={"Authorization": f"Bearer {api_key}"},
             timeout_seconds=timeout_seconds,
             max_retries=1,
         )
+        if not ok and status_code == 400 and "response_format" in req_payload:
+            req_payload.pop("response_format", None)
+            ok, _status_code, body, err = post_json(
+                url,
+                payload=req_payload,
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout_seconds=timeout_seconds,
+                max_retries=1,
+            )
         if not ok or not body:
             return False, None, err or f"Échec {p}"
         try:

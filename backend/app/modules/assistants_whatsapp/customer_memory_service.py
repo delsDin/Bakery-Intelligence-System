@@ -223,13 +223,23 @@ def list_conversation_messages(
 
 
 def erase_customer_assistant_memory(db: Session, *, customer_id: int) -> dict[str, Any]:
-    """Efface l'historique de conversation et les préférences mémorisées d'un client (RGPD)."""
+    """Efface l'historique de conversation, sessions brouillons, adresses et préférences d'un client (RGPD)."""
+    from app.models import AssistantSession
+
     res = db.execute(
         delete(AssistantConversationMessage).where(
             AssistantConversationMessage.customer_id == customer_id
         )
     )
     deleted_messages = int(getattr(res, "rowcount", 0) or 0)
+    sess_res = db.execute(
+        delete(AssistantSession).where(AssistantSession.customer_id == customer_id)
+    )
+    deleted_sessions = int(getattr(sess_res, "rowcount", 0) or 0)
+    addr_res = db.execute(
+        delete(CustomerAddress).where(CustomerAddress.customer_id == customer_id)
+    )
+    deleted_addresses = int(getattr(addr_res, "rowcount", 0) or 0)
     customer = db.get(Customer, customer_id)
     preferences_cleared = False
     if customer is not None and customer.preferences is not None:
@@ -239,6 +249,22 @@ def erase_customer_assistant_memory(db: Session, *, customer_id: int) -> dict[st
     return {
         "customer_id": customer_id,
         "deleted_messages": deleted_messages,
+        "deleted_sessions": deleted_sessions,
+        "deleted_addresses": deleted_addresses,
         "preferences_cleared": preferences_cleared,
     }
+
+
+def purge_old_conversation_messages(db: Session, *, retention_days: int = 90) -> int:
+    """Supprime les messages de conversation plus anciens que retention_days (politique RGPD)."""
+    from datetime import datetime, timedelta, timezone
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, retention_days))
+    res = db.execute(
+        delete(AssistantConversationMessage).where(
+            AssistantConversationMessage.created_at < cutoff
+        )
+    )
+    db.commit()
+    return int(getattr(res, "rowcount", 0) or 0)
 

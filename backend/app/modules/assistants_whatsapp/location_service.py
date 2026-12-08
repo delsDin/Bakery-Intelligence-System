@@ -6,11 +6,21 @@ liens courts (ex. https://maps.app.goo.gl/...), extrait latitude/longitude et
 nom de lieu, puis enrichit l'adresse lisible via géocodage inverse Nominatim.
 """
 
+import logging
 import re
+import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import httpx
+
+logger = logging.getLogger("bakery_api")
+
+_NOMINATIM_LOCK = threading.Lock()
+_LAST_NOMINATIM_TS: float = 0.0
+_NOMINATIM_CACHE: dict[tuple[float, float], str] = {}
+_NOMINATIM_CACHE_MAX = 512
 
 URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 AT_COORDS_RE = re.compile(r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)")
@@ -110,8 +120,20 @@ def reverse_geocode_nominatim(
     *,
     timeout_seconds: float = 4.0,
 ) -> str | None:
-    """Effectue un géocodage inverse gratuit (OpenStreetMap Nominatim) en français."""
+    """Effectue un géocodage inverse gratuit (OpenStreetMap Nominatim) avec cache et throttling 1 req/s."""
+    global _LAST_NOMINATIM_TS
+    cache_key = (round(lat, 4), round(lon, 4))
+    cached = _NOMINATIM_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     try:
+        with _NOMINATIM_LOCK:
+            elapsed = time.monotonic() - _LAST_NOMINATIM_TS
+            if elapsed < 1.05:
+                time.sleep(1.05 - elapsed)
+            _LAST_NOMINATIM_TS = time.monotonic()
+
         with httpx.Client(timeout=timeout_seconds) as client:
             resp = client.get(
                 "https://nominatim.openstreetmap.org/reverse",
@@ -122,12 +144,14 @@ def reverse_geocode_nominatim(
                     "accept-language": "fr",
                     "zoom": "17",
                 },
-                headers={"User-Agent": "BakeryIntelligenceSystem/1.0 (WhatsAppDelivery)"},
+                headers={"User-Agent": "BakeryIntelligenceSystem/1.0 (+mailto:contact@atelier-patisserie.local)"},
             )
             if resp.status_code != 200:
+                logger.warning("nominatim_reverse_http_error", extra={"status_code": resp.status_code})
                 return None
             data = resp.json()
             addr_obj = data.get("address") if isinstance(data, dict) else None
+            resolved: str | None = None
             if isinstance(addr_obj, dict):
                 parts: list[str] = []
                 for key in ("amenity", "building", "road", "neighbourhood", "suburb", "city_district", "city", "town", "village"):
@@ -135,10 +159,17 @@ def reverse_geocode_nominatim(
                     if val and val not in parts:
                         parts.append(val)
                 if parts:
-                    return ", ".join(parts[:4])[:220]
-            display = str(data.get("display_name") or "").strip() if isinstance(data, dict) else ""
-            return display[:220] if display else None
-    except Exception:
+                    resolved = ", ".join(parts[:4])[:220]
+            if not resolved:
+                display = str(data.get("display_name") or "").strip() if isinstance(data, dict) else ""
+                resolved = display[:220] if display else None
+            if resolved:
+                if len(_NOMINATIM_CACHE) >= _NOMINATIM_CACHE_MAX:
+                    _NOMINATIM_CACHE.pop(next(iter(_NOMINATIM_CACHE)))
+                _NOMINATIM_CACHE[cache_key] = resolved
+            return resolved
+    except Exception as exc:
+        logger.warning("nominatim_reverse_failed", extra={"error": type(exc).__name__})
         return None
 
 
