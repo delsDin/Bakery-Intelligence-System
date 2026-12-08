@@ -1210,6 +1210,7 @@ def try_handle_customer_order_flow(
                         quantity=item["quantity"],
                         option_ids=list(item.get("option_ids") or []),
                         custom_message=draft.get("custom_message"),
+                        reference_image_url=item.get("reference_image_url"),
                     )
                     for item in draft["items"]
                 ],
@@ -1257,6 +1258,12 @@ def try_handle_customer_order_flow(
             if draft.get("has_custom_quote_items"):
                 from app.modules.assistants_whatsapp import escalation_service
 
+                ref_urls = [
+                    str(it["reference_image_url"])
+                    for it in draft.get("items", [])
+                    if it.get("reference_image_url")
+                ]
+                photo_part = f" Photo modèle : {ref_urls[0]}" if ref_urls else ""
                 escalation_service._notify_escalation_recipients(
                     db,
                     customer=customer,
@@ -1264,7 +1271,7 @@ def try_handle_customer_order_flow(
                     alert_text=(
                         f"Nouvelle commande sur mesure {order.reference} à chiffrer. "
                         f"Client : {recipient_name} ({contact_phone}). "
-                        f"Articles : {draft.get('summary') or 'Sur mesure'}."
+                        f"Articles : {draft.get('summary') or 'Sur mesure'}.{photo_part}"
                     ),
                 )
                 created_answer = (
@@ -1702,6 +1709,60 @@ def _apply_extra_draft_fields(
             _recompute_draft_cart(db, draft)
 
 
+def record_customer_reference_image(db: Session, customer_id: int, image_url: str) -> None:
+    """Mémorise temporairement (2 h) l'URL d'une photo modèle envoyée par un client sur WhatsApp."""
+    now = datetime.now(timezone.utc)
+    sess = db.scalar(
+        select(AssistantSession)
+        .where(
+            AssistantSession.customer_id == customer_id,
+            AssistantSession.channel == "whatsapp_media_ref",
+            AssistantSession.state == "reference_image",
+        )
+        .order_by(AssistantSession.id.desc())
+    )
+    if sess is None:
+        sess = AssistantSession(
+            customer_id=customer_id,
+            channel="whatsapp_media_ref",
+            state="reference_image",
+            draft_json=json.dumps({"reference_image_url": image_url[:500]}),
+            expires_at=now + timedelta(hours=2),
+        )
+        db.add(sess)
+    else:
+        sess.draft_json = json.dumps({"reference_image_url": image_url[:500]})
+        sess.expires_at = now + timedelta(hours=2)
+    db.commit()
+
+
+def consume_customer_reference_image(db: Session, customer_id: int) -> str | None:
+    """Récupère et consomme l'URL de la dernière photo modèle envoyée par le client (si non expirée)."""
+    now = datetime.now(timezone.utc)
+    sess = db.scalar(
+        select(AssistantSession)
+        .where(
+            AssistantSession.customer_id == customer_id,
+            AssistantSession.channel == "whatsapp_media_ref",
+            AssistantSession.state == "reference_image",
+        )
+        .order_by(AssistantSession.id.desc())
+    )
+    if sess is None:
+        return None
+    if _ensure_aware(sess.expires_at) < now:
+        sess.state = "expired"
+        db.commit()
+        return None
+    try:
+        url = str(json.loads(sess.draft_json).get("reference_image_url") or "").strip() or None
+    except Exception:
+        url = None
+    sess.state = "consumed"
+    db.commit()
+    return url
+
+
 def apply_structured_order_action(
     db: Session,
     *,
@@ -1741,12 +1802,16 @@ def apply_structured_order_action(
             qty = max(1, int(payload.get("quantity") or 1))
         except (TypeError, ValueError):
             qty = 1
+        ref_img_url = str(payload.get("reference_image_url") or "").strip()[:500] or consume_customer_reference_image(
+            db, customer.id
+        )
         custom_item = {
             "product_id": None,
             "product_name": custom_name,
             "quantity": qty,
             "is_custom": True,
             "custom_specifications": custom_specs or "Création sur mesure (prix sur devis)",
+            "reference_image_url": ref_img_url,
         }
         if active_session is None:
             draft: dict[str, Any] = {

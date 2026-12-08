@@ -15,6 +15,7 @@ class OrderItemCreate(BaseModel):
     quantity: int = Field(default=1, ge=1)
     option_ids: list[int] = []
     custom_message: str | None = None
+    reference_image_url: str | None = Field(default=None, max_length=500)
 
 
 class DeliveryInput(BaseModel):
@@ -79,6 +80,7 @@ class OrderItemOut(BaseModel):
     unit_cost_snapshot: Decimal
     options_summary: str | None
     custom_message: str | None
+    reference_image_url: str | None = None
     line_total: Decimal
 
 

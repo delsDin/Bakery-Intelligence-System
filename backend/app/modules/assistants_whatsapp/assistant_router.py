@@ -693,6 +693,15 @@ def update_assistant_markdown_file(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Chemin de fichier non autorisé.")
 
     target_path.write_text(payload.content, encoding="utf-8")
+    from app.core import storage_service
+
+    if storage_service.is_r2_configured():
+        storage_service.upload_bytes(
+            payload.content.encode("utf-8"),
+            key=f"assistant_files/{kind}/{filename}",
+            content_type="text/markdown; charset=utf-8",
+            cache_control="no-cache",
+        )
     db.add(
         AuditLog(
             user_id=admin.id,
@@ -703,4 +712,31 @@ def update_assistant_markdown_file(
     )
     db.commit()
     return {"kind": kind, "filename": filename, "content": payload.content}
+
+
+def sync_assistant_files_from_r2() -> int:
+    """Synchronise les fichiers prompts et fiches de connaissances depuis Cloudflare R2 vers le disque local."""
+    from app.core import storage_service
+
+    if not storage_service.is_r2_configured():
+        return 0
+    synced = 0
+    for key in storage_service.list_keys("assistant_files"):
+        parts = key.split("/")
+        if len(parts) != 3 or parts[0] != "assistant_files":
+            continue
+        kind, filename = parts[1], parts[2]
+        if kind not in ("prompts", "knowledge") or not SAFE_MD_FILENAME_RE.match(filename):
+            continue
+        raw = storage_service.get_bytes(key)
+        if raw is None:
+            continue
+        target_dir = (ASSISTANT_MODULE_DIR / kind).resolve()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_path = (target_dir / filename).resolve()
+        if target_path.parent != target_dir:
+            continue
+        target_path.write_bytes(raw)
+        synced += 1
+    return synced
 

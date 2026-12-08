@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import threading
 import time
+import uuid
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -1498,6 +1499,22 @@ def answer_whatsapp_customer_image(
     cfg = db.get(ShopSettings, 1)
     llm_enabled = cfg.whatsapp_llm_enabled if cfg is not None else False
     timeout_seconds = float(cfg.whatsapp_llm_timeout_seconds if cfg is not None else 8)
+
+    # Archivage immédiat de la photo modèle sur Cloudflare R2 (ou disque local en dev)
+    stored_ref_image_url: str | None = None
+    try:
+        from app.core import storage_service
+
+        ext_map = {"image/png": "png", "image/webp": "webp", "image/jpeg": "jpg", "image/jpg": "jpg"}
+        ext = ext_map.get((mime_type or "image/jpeg").split(";", 1)[0].strip().lower(), "jpg")
+        stored_ref_image_url = storage_service.upload_bytes(
+            image_bytes,
+            key=f"custom_orders/{customer.id}/{uuid.uuid4().hex}.{ext}",
+            content_type=(mime_type or "image/jpeg").split(";", 1)[0].strip().lower(),
+        )
+        actions_service.record_customer_reference_image(db, customer.id, stored_ref_image_url)
+    except Exception as exc:
+        logger.warning("custom_order_image_store_failed", extra={"error": type(exc).__name__})
     user_prompt = (
         caption.strip()
         if caption.strip()
@@ -1555,6 +1572,7 @@ def answer_whatsapp_customer_image(
                     structured_reply["data"] = {
                         **structured_reply.get("data", {}),
                         "input_media": "image",
+                        "reference_image_url": stored_ref_image_url,
                     }
                     append_conversation_turn(
                         db,

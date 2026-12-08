@@ -14,6 +14,7 @@ from typing import TypedDict
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from app.core import storage_service
 from app.core.config import settings
 
 ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -116,18 +117,25 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
             detail="Le contenu du fichier ne correspond pas à une image valide.",
         ) from exc
 
-    target_dir = get_media_root() / safe_folder
-    target_dir.mkdir(parents=True, exist_ok=True)
-
     filename = f"{secrets.token_hex(12)}.webp"
-    destination = target_dir / filename
-    destination.write_bytes(webp_bytes)
+    if storage_service.is_r2_configured():
+        public_url = storage_service.upload_bytes(
+            webp_bytes,
+            key=f"{safe_folder}/{filename}",
+            content_type="image/webp",
+        )
+    else:
+        target_dir = get_media_root() / safe_folder
+        target_dir.mkdir(parents=True, exist_ok=True)
+        destination = target_dir / filename
+        destination.write_bytes(webp_bytes)
+        prefix = settings.MEDIA_URL_PREFIX.rstrip("/")
+        public_url = f"{prefix}/{safe_folder}/{filename}"
 
-    prefix = settings.MEDIA_URL_PREFIX.rstrip("/")
     return {
         "filename": filename,
         "folder": safe_folder,
-        "url": f"{prefix}/{safe_folder}/{filename}",
+        "url": public_url,
         "content_type": "image/webp",
         "width": width,
         "height": height,
@@ -138,6 +146,22 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
 def list_folder_images(folder: str) -> list[GalleryImageItem]:
     """Liste les images WebP présentes dans un dossier média autorisé."""
     safe_folder = validate_folder(folder)
+    if storage_service.is_r2_configured():
+        keys = storage_service.list_keys(safe_folder)
+        items: list[GalleryImageItem] = []
+        for k in keys:
+            name = k.rsplit("/", 1)[-1]
+            if SAFE_FILENAME_PATTERN.match(name):
+                items.append(
+                    {
+                        "filename": name,
+                        "folder": safe_folder,
+                        "url": storage_service._build_public_url(k),
+                        "size_bytes": 0,
+                    }
+                )
+        return items
+
     target_dir = get_media_root() / safe_folder
     if not target_dir.exists():
         return []
@@ -167,6 +191,10 @@ def delete_image(folder: str, filename: str) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nom de fichier invalide.",
         )
+
+    if storage_service.is_r2_configured():
+        storage_service.delete_object(f"{safe_folder}/{filename}")
+        return
 
     target_path = (get_media_root() / safe_folder / filename).resolve()
     if not target_path.exists() or not target_path.is_file():

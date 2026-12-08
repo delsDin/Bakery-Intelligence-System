@@ -37,8 +37,14 @@ manifests = register_all_modules()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Initialise les ressources applicatives au démarrage (tables dev et dossier média)."""
+    """Initialise les ressources applicatives au démarrage (tables dev, dossier média et synchro R2)."""
     get_media_root()
+    try:
+        from app.modules.assistants_whatsapp.assistant_router import sync_assistant_files_from_r2
+
+        sync_assistant_files_from_r2()
+    except Exception as exc:
+        logger.warning("r2_assistant_files_sync_failed", extra={"error": type(exc).__name__})
     if settings.ENVIRONMENT == "development":
         Base.metadata.create_all(bind=engine)
         with SessionLocal() as db:

@@ -123,6 +123,7 @@ def create_order(
                     unit_cost_snapshot=Decimal("0.00"),
                     options_summary=(item_in.custom_specifications or "").strip() or "Commande sur mesure (prix sur devis)",
                     custom_message=item_in.custom_message,
+                    reference_image_url=(item_in.reference_image_url or "").strip()[:500] or None,
                     line_total=Decimal("0.00"),
                 )
             )
@@ -170,6 +171,7 @@ def create_order(
                 unit_cost_snapshot=unit_cost,
                 options_summary=", ".join(options_labels) if options_labels else None,
                 custom_message=item_in.custom_message,
+                reference_image_url=(item_in.reference_image_url or "").strip()[:500] or None,
                 line_total=line_total,
             )
         )

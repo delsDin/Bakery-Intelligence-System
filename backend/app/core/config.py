@@ -122,6 +122,14 @@ class Settings(BaseSettings):
     GROQ_API_BASE_URL: str = "https://api.groq.com/openai/v1"
     TRANSCRIPTION_MODEL: str = "whisper-large-v3"
 
+    # Stockage objet Cloudflare R2 (compatible S3, repli automatique sur disque local si désactivé)
+    R2_ENABLED: bool = False
+    R2_ACCOUNT_ID: str = ""
+    R2_ACCESS_KEY_ID: str = ""
+    R2_SECRET_ACCESS_KEY: str = ""
+    R2_BUCKET_NAME: str = ""
+    R2_PUBLIC_BASE_URL: str = ""
+
     DEFAULT_ADMIN_EMAIL: str = "admin@bakery.com"
     DEFAULT_ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD
     DEFAULT_ADMIN_NAME: str = "Administrateur Atelier"

@@ -144,6 +144,7 @@ class OrderItem(Base):
     unit_cost_snapshot: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     options_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     custom_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reference_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     line_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
 
     order: Mapped[Order] = relationship("Order", back_populates="items")

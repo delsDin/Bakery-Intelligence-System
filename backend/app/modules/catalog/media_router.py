@@ -112,10 +112,10 @@ async def upload_product_image(
     )
     db.commit()
 
-    # Supprime l'ancienne image locale afin d'éviter l'accumulation de fichiers orphelins
-    if old_url and old_url.startswith("/media/products/"):
+    # Supprime l'ancienne image afin d'éviter l'accumulation de fichiers orphelins (local ou R2)
+    if old_url:
         old_filename = old_url.rsplit("/", 1)[-1]
-        if old_filename != result["filename"]:
+        if old_filename != result["filename"] and media_service.SAFE_FILENAME_PATTERN.match(old_filename):
             try:
                 media_service.delete_image(folder="products", filename=old_filename)
             except HTTPException:
