@@ -475,7 +475,7 @@ def parse_requested_date_text(
         if enforce_delay:
             max_prep = 0
             for item in draft.get("items", []):
-                prod = db.get(Product, item["product_id"])
+                prod = db.get(Product, item["product_id"]) if item.get("product_id") is not None else None
                 if prod is not None:
                     max_prep = max(max_prep, int(prod.min_prep_hours or 0))
             required_hours = max(max_prep, int(cfg.min_order_hours or 0))
@@ -1117,19 +1117,13 @@ def try_handle_customer_order_flow(
         else None
     )
 
-    # Annulation explicite d'une session en cours (sauf 'non' à personnalisation ou refus d'une adresse extraite d'un lien)
-    is_skip_custom_no = (
+    # Annulation explicite d'une session en cours (sauf 'non' sur personnalisation, adresse proposée ou téléphone)
+    is_contextual_no = (
         active_session is not None
-        and active_session.state == "collecting_customization"
+        and active_session.state in ("collecting_customization", "collecting_address", "collecting_phone")
         and bool(CANCEL_NO_RE.match(norm))
     )
-    is_reject_pending_loc_no = False
-    if active_session is not None and active_session.state == "collecting_address" and bool(CANCEL_NO_RE.match(norm)):
-        try:
-            is_reject_pending_loc_no = bool(json.loads(active_session.draft_json).get("pending_location"))
-        except Exception:
-            is_reject_pending_loc_no = False
-    if active_session is not None and _is_explicit_cancel(norm) and not is_skip_custom_no and not is_reject_pending_loc_no:
+    if active_session is not None and _is_explicit_cancel(norm) and not is_contextual_no:
         active_session.state = "cancelled"
         db.commit()
         return {
@@ -1198,12 +1192,21 @@ def try_handle_customer_order_flow(
                 ],
                 delivery=delivery_input,
             )
-            order = order_service.create_order(
-                db=db,
-                payload=payload,
-                customer_id=customer.id,
-                created_by_user_id=int(created_by_uid) if created_by_uid is not None else None,
-            )
+            try:
+                order = order_service.create_order(
+                    db=db,
+                    payload=payload,
+                    customer_id=customer.id,
+                    created_by_user_id=int(created_by_uid) if created_by_uid is not None else None,
+                )
+            except HTTPException as exc:
+                return {
+                    "assistant": "customer",
+                    "intent": "order_creation_error",
+                    "answer": f"Impossible de valider la commande pour le moment : {exc.detail}.",
+                    "data": {"session_id": active_session.id, "state": "awaiting_confirmation", "error": str(exc.detail)},
+                    "suggestions": ["Annuler"],
+                }
             from app.modules.assistants_whatsapp import customer_memory_service
 
             customer_memory_service.record_ordered_products_in_memory(
@@ -1302,7 +1305,9 @@ def try_handle_customer_order_flow(
         new_product = _find_matching_product(db, norm)
         if new_qty is not None or new_product is not None:
             current_item = draft["items"][0]
-            target_product = new_product or db.get(Product, current_item["product_id"])
+            target_product = new_product or (
+                db.get(Product, current_item["product_id"]) if current_item.get("product_id") is not None else None
+            )
             if target_product is not None:
                 updated_qty = new_qty if new_qty is not None else current_item["quantity"]
                 existing = next((it for it in draft["items"] if it["product_id"] == target_product.id), None)
@@ -1332,14 +1337,10 @@ def try_handle_customer_order_flow(
         if _is_side_info_question(norm):
             return None
         draft = json.loads(active_session.draft_json)
-        if any(w in norm for w in ("non", "aucun", "standard", "sans", "rien", "pas besoin")):
-            draft["customization_done"] = True
-            return _advance_order_draft(db, active_session, draft, customer, channel)
-
         customizable = _get_draft_customizable_options(db, draft)
         matched_any = False
         for entry in customizable:
-            item_ref = next((it for it in draft["items"] if it["product_id"] == entry["product_id"]), None)
+            item_ref = next((it for it in draft["items"] if it.get("product_id") == entry["product_id"]), None)
             if item_ref is None:
                 continue
             selected_ids: list[int] = list(item_ref.get("option_ids") or [])
@@ -1356,6 +1357,10 @@ def try_handle_customer_order_flow(
             if custom_msg:
                 draft["custom_message"] = custom_msg
                 matched_any = True
+
+        if not matched_any and any(w in norm for w in ("non", "aucun", "standard", "rien", "pas besoin")):
+            draft["customization_done"] = True
+            return _advance_order_draft(db, active_session, draft, customer, channel)
 
         if not matched_any:
             return {
@@ -1558,6 +1563,107 @@ def try_handle_customer_order_flow(
     return _advance_order_draft(db, session, draft, customer, channel)
 
 
+def _apply_extra_draft_fields(
+    db: Session,
+    draft: dict[str, Any],
+    payload: dict[str, Any],
+    customer: Customer,
+) -> None:
+    """Applique tous les champs complémentaires fournis dans un même message client (one-shot)."""
+    mode = _normalize(str(payload.get("reception_mode") or ""))
+    raw_addr = str(payload.get("address") or "").strip()
+    zone_hint_raw = str(payload.get("zone_name") or "").strip()
+
+    if "retrait" in mode or "atelier" in mode:
+        draft["reception_mode"] = "retrait"
+        draft["delivery_fee"] = "0.00"
+        draft.pop("address", None)
+        draft.pop("zone_id", None)
+        draft.pop("zone_name", None)
+        draft.pop("destination_latitude", None)
+        draft.pop("destination_longitude", None)
+    elif "livraison" in mode or "livrer" in mode or (len(raw_addr) >= 3 and not draft.get("reception_mode")):
+        draft["reception_mode"] = "livraison"
+
+    if draft.get("reception_mode") == "livraison":
+        if len(raw_addr) >= 3 and not _is_address_too_vague(raw_addr):
+            map_url = location_service.extract_allowed_map_url(raw_addr)
+            if map_url is not None:
+                resolved = location_service.resolve_map_link(raw_addr)
+                if resolved and resolved.get("resolved") and resolved.get("address"):
+                    draft["address"] = str(resolved["address"])[:250]
+                    if resolved.get("latitude") is not None and resolved.get("longitude") is not None:
+                        draft["destination_latitude"] = float(resolved["latitude"])
+                        draft["destination_longitude"] = float(resolved["longitude"])
+            else:
+                draft["address"] = raw_addr[:250]
+
+        zone_search = _normalize(f"{zone_hint_raw} {draft.get('address') or raw_addr}")
+        if zone_search:
+            zones = list(db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True))).all())
+            matched_zone = next((z for z in zones if _normalize(z.name) in zone_search), None)
+            if matched_zone is not None:
+                draft["zone_id"] = matched_zone.id
+                draft["zone_name"] = matched_zone.name
+                draft["delivery_fee"] = str(matched_zone.fee)
+            elif "delivery_fee" not in draft:
+                draft["delivery_fee"] = "0.00"
+
+    raw_date = str(payload.get("requested_date") or "").strip()
+    raw_slot = str(payload.get("requested_slot") or "").strip()
+    date_input = f"{raw_date} {raw_slot}".strip()
+    if date_input:
+        parsed_dt, display_dt, err_msg = parse_requested_date_text(db, date_input, draft)
+        if parsed_dt is not None and not err_msg:
+            draft["requested_datetime"] = parsed_dt.isoformat()
+            draft["requested_date_display"] = display_dt
+            if raw_slot:
+                draft["requested_slot"] = raw_slot[:80]
+
+    raw_name = str(payload.get("customer_name") or "").strip()
+    if len(raw_name.split()) >= 2:
+        draft["recipient_name"] = raw_name[:120]
+
+    if bool(payload.get("use_same_phone")):
+        draft["contact_phone"] = customer.phone
+    else:
+        raw_phone = str(payload.get("phone") or "").strip()
+        if raw_phone:
+            m_phone = PHONE_RE.search(raw_phone)
+            if m_phone:
+                draft["contact_phone"] = normalize_phone(m_phone.group(0))
+
+    raw_promo = str(payload.get("promo_code") or "").strip().upper()
+    if raw_promo and len(raw_promo) >= 3:
+        draft["promotion_code"] = raw_promo[:50]
+
+    raw_custom_msg = str(payload.get("custom_message") or "").strip()
+    if raw_custom_msg:
+        draft["custom_message"] = raw_custom_msg[:250]
+
+    if bool(payload.get("skip_customization")):
+        draft["customization_done"] = True
+    else:
+        opt_names = payload.get("option_names") or []
+        if isinstance(opt_names, list) and opt_names:
+            customizable = _get_draft_customizable_options(db, draft)
+            norm_requested = [_normalize(str(n)) for n in opt_names if str(n).strip()]
+            for entry in customizable:
+                item_ref = next((it for it in draft["items"] if it.get("product_id") == entry["product_id"]), None)
+                if item_ref is None:
+                    continue
+                selected_ids = list(item_ref.get("option_ids") or [])
+                for opt in entry["options"]:
+                    opt_norm = _normalize(opt.name)
+                    if any(req in opt_norm or opt_norm in req for req in norm_requested):
+                        if opt.id not in selected_ids:
+                            selected_ids.append(opt.id)
+                item_ref["option_ids"] = selected_ids
+            if any(it.get("option_ids") for it in draft["items"]):
+                draft["customization_done"] = True
+            _recompute_draft_cart(db, draft)
+
+
 def apply_structured_order_action(
     db: Session,
     *,
@@ -1610,6 +1716,7 @@ def apply_structured_order_action(
                 "customization_done": True,
             }
             _recompute_draft_cart(db, draft)
+            _apply_extra_draft_fields(db, draft, payload, customer)
             session = AssistantSession(
                 customer_id=customer.id,
                 channel=channel,
@@ -1626,11 +1733,12 @@ def apply_structured_order_action(
         draft["items"].append(custom_item)
         draft["customization_done"] = True
         _recompute_draft_cart(db, draft)
+        _apply_extra_draft_fields(db, draft, payload, customer)
         active_session.draft_json = json.dumps(draft)
         db.commit()
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
-    if action in ("set_cart", "add_to_cart", "remove_from_cart"):
+    if action in ("set_cart", "add_to_cart", "remove_from_cart", "upsert_order"):
         raw_items = payload.get("items") or []
         resolved_items: list[dict[str, Any]] = []
         if isinstance(raw_items, list):
@@ -1656,11 +1764,18 @@ def apply_structured_order_action(
                     )
 
         if not resolved_items:
+            if action == "upsert_order" and active_session is not None:
+                draft = json.loads(active_session.draft_json)
+                _apply_extra_draft_fields(db, draft, payload, customer)
+                active_session.draft_json = json.dumps(draft)
+                db.commit()
+                return _advance_order_draft(db, active_session, draft, customer, channel)
             return None
 
         if active_session is None:
             draft: dict[str, Any] = {"items": resolved_items}
             _recompute_draft_cart(db, draft)
+            _apply_extra_draft_fields(db, draft, payload, customer)
             session = AssistantSession(
                 customer_id=customer.id,
                 channel=channel,
@@ -1674,41 +1789,25 @@ def apply_structured_order_action(
             return _advance_order_draft(db, session, draft, customer, channel)
 
         draft = json.loads(active_session.draft_json)
-        if action == "set_cart":
+        if action in ("set_cart", "upsert_order"):
             draft["items"] = resolved_items
         elif action == "add_to_cart":
             for item in resolved_items:
-                existing = next((it for it in draft["items"] if it["product_id"] == item["product_id"]), None)
+                existing = next((it for it in draft["items"] if it.get("product_id") == item["product_id"]), None)
                 if existing is not None:
                     existing["quantity"] += item["quantity"]
                 else:
                     draft["items"].append(item)
         elif action == "remove_from_cart":
             remove_ids = {it["product_id"] for it in resolved_items}
-            remaining = [it for it in draft["items"] if it["product_id"] not in remove_ids]
+            remaining = [it for it in draft["items"] if it.get("product_id") not in remove_ids]
             if remaining:
                 draft["items"] = remaining
 
         _recompute_draft_cart(db, draft)
+        _apply_extra_draft_fields(db, draft, payload, customer)
         active_session.draft_json = json.dumps(draft)
         db.commit()
-
-        if active_session.state == "collecting_delivery" or not draft.get("reception_mode"):
-            return {
-                "assistant": "customer",
-                "intent": "order_collecting_delivery",
-                "answer": (
-                    f"Panier mis à jour : {draft['summary']} ({float(Decimal(draft['subtotal'])):.0f} FCFA). "
-                    "Souhaitez-vous un retrait à l'atelier ou une livraison ?"
-                ),
-                "data": {
-                    "session_id": active_session.id,
-                    "state": "collecting_delivery",
-                    "subtotal": float(Decimal(draft["subtotal"])),
-                    "items": draft["items"],
-                },
-                "suggestions": ["Retrait à l'atelier", "Livraison", "Annuler"],
-            }
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
     if active_session is None:

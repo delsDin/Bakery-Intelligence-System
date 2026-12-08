@@ -214,6 +214,7 @@ def try_handle_courier_command(
                 "data": {"authorized": False},
             }
         if not delivery.delivery_pin or not hmac.compare_digest(delivery.delivery_pin, provided_pin):
+            login_rate_limiter.record_failure(rate_key)
             return {
                 "assistant": "staff",
                 "intent": "courier_pin_invalid",
@@ -557,8 +558,6 @@ def try_handle_grade_staff_command(
             "activer ia",
             "desactiver ia",
             "utiliser llm",
-            "activer assistant metier",
-            "desactiver assistant metier",
         )
     ):
         if not _has_role(staff):
@@ -580,12 +579,6 @@ def try_handle_grade_staff_command(
         elif "desactiver ia" in norm:
             cfg.whatsapp_llm_enabled = False
             action_label = "whatsapp_llm_enabled=false"
-        elif "activer assistant metier" in norm:
-            cfg.whatsapp_rule_assistant_enabled = True
-            action_label = "whatsapp_rule_assistant_enabled=true"
-        elif "desactiver assistant metier" in norm:
-            cfg.whatsapp_rule_assistant_enabled = False
-            action_label = "whatsapp_rule_assistant_enabled=false"
         elif "utiliser llm" in norm:
             chosen = next((p for p in llm_orchestrator.SUPPORTED_LLM_PROVIDERS if p in norm), None)
             if chosen is None:
@@ -620,9 +613,7 @@ def try_handle_grade_staff_command(
             "answer": (
                 f"Assistant WhatsApp : mode '{eng['active_mode']}', "
                 f"IA={'ON' if eng['whatsapp_llm_enabled'] else 'OFF'} "
-                f"(principal: {eng['primary_provider']}), "
-                f"métier={'ON' if eng['whatsapp_rule_assistant_enabled'] else 'OFF'}, "
-                f"bascules auto={eng['metrics']['rule_fallbacks_total']}."
+                f"(principal: {eng['primary_provider']})."
             ),
             "data": eng,
         }
@@ -679,6 +670,13 @@ def try_handle_grade_staff_command(
         }
 
     if norm.startswith("rendre "):
+        if not _has_role(staff, "commercial"):
+            return {
+                "assistant": "staff",
+                "intent": "forbidden",
+                "answer": "Seul le personnel commercial ou administrateur peut réactiver l'assistant pour un client.",
+                "data": {"authorized": False},
+            }
         from app.modules.assistants_whatsapp import escalation_service
 
         raw_target = command_text.strip().split(maxsplit=1)[1].strip()
@@ -696,6 +694,17 @@ def try_handle_grade_staff_command(
             customer_id=cust.id,
             resolved_by_user_id=staff.id,
         )
+        if resumed > 0:
+            db.add(
+                AuditLog(
+                    user_id=staff.id,
+                    action="resume_whatsapp_handoff",
+                    entity_type="customer",
+                    entity_id=str(cust.id),
+                    details=f"resumed_handoffs={resumed}",
+                )
+            )
+            db.commit()
         return {
             "assistant": "staff",
             "intent": "handoff_resumed",
@@ -708,6 +717,14 @@ def try_handle_grade_staff_command(
         }
 
     if norm.startswith("repondre "):
+        if not _has_role(staff, "commercial"):
+            return {
+                "assistant": "staff",
+                "intent": "forbidden",
+                "answer": "Seul le personnel commercial ou administrateur peut répondre directement à un client.",
+                "data": {"authorized": False},
+            }
+        from app.models import AssistantConversationMessage
         from app.modules.assistants_whatsapp import whatsapp_service
 
         parts = command_text.strip().split(maxsplit=2)
@@ -735,6 +752,24 @@ def try_handle_grade_staff_command(
             message=msg_text,
             title=f"Réponse humaine ({staff.full_name})",
         )
+        db.add(
+            AssistantConversationMessage(
+                customer_id=cust.id,
+                channel="whatsapp",
+                role="assistant",
+                content=f"[Réponse atelier - {staff.full_name}] {msg_text}"[:2000],
+            )
+        )
+        db.add(
+            AuditLog(
+                user_id=staff.id,
+                action="whatsapp_human_reply",
+                entity_type="customer",
+                entity_id=str(cust.id),
+                details=msg_text[:200],
+            )
+        )
+        db.commit()
         return {
             "assistant": "staff",
             "intent": "handoff_human_reply_sent",

@@ -51,8 +51,9 @@ META_STATUS_MAP: dict[str, str] = {
 }
 
 UNSUPPORTED_MEDIA_REPLY = (
-    "Merci pour votre message. Pour le moment, notre assistant WhatsApp traite uniquement "
-    "les messages texte. Écrivez-nous votre demande ou votre commande en texte."
+    "Merci pour votre message. Notre assistant WhatsApp traite les messages texte, "
+    "les notes vocales, les photos et les localisations GPS. "
+    "Écrivez-nous votre demande ou votre commande en texte."
 )
 
 
@@ -631,12 +632,12 @@ def _handle_staff_ordering_mode(
         customer=target_customer,
     )
     if reply is None:
-        reply = assistant_service.answer_customer_question(
-            db=db,
-            question=text_body,
-            customer=target_customer,
-            channel="whatsapp",
-        )
+        reply = {
+            "assistant": "customer",
+            "intent": "assistant_unavailable",
+            "answer": "L'assistant IA est actuellement désactivé. Activez-le via '/atelier activer ia' pour saisir une commande.",
+            "data": {"engine_used": "disabled"},
+        }
 
     # Injecter created_by_user_id, canal atelier et coordonnées client final dans le brouillon actif
     active_order_sess = actions_service._get_active_customer_session(db, target_customer.id, "whatsapp")
@@ -869,9 +870,7 @@ def flush_pending_customer_messages(
             from app.models import ShopSettings
 
             cfg = db.get(ShopSettings, 1)
-            any_engine_enabled = bool(
-                cfg is not None and (cfg.whatsapp_llm_enabled or cfg.whatsapp_rule_assistant_enabled)
-            )
+            any_engine_enabled = bool(cfg is not None and cfg.whatsapp_llm_enabled)
             if not any_engine_enabled:
                 return None
             already_reminded = db.scalar(
@@ -1035,6 +1034,16 @@ def process_incoming_webhook(
                     )
                     text_body = f"[GPS:{lat},{lon}] {loc_label}".strip()
                 elif msg_type == "audio":
+                    active_handoff = escalation_service.get_active_handoff(db, customer.id)
+                    if active_handoff is not None:
+                        escalation_service.relay_customer_message_during_handoff(
+                            db,
+                            handoff=active_handoff,
+                            customer=customer,
+                            message="[AUDIO reçu pendant prise en charge humaine]",
+                            background_tasks=background_tasks,
+                        )
+                        continue
                     audio_obj = msg.get("audio") or {}
                     media_id = str(audio_obj.get("id") or "").strip()
                     dl_ok, audio_bytes, audio_mime, dl_err = media_service.download_whatsapp_media(
@@ -1161,7 +1170,19 @@ def process_incoming_webhook(
                     text_body = str(msg.get("text", {}).get("body", "")).strip()
                     if not text_body:
                         continue
+                elif msg_type in ("reaction", "sticker"):
+                    continue
                 else:
+                    active_handoff = escalation_service.get_active_handoff(db, customer.id)
+                    if active_handoff is not None:
+                        escalation_service.relay_customer_message_during_handoff(
+                            db,
+                            handoff=active_handoff,
+                            customer=customer,
+                            message=f"[{msg_type.upper() or 'MEDIA'} reçu pendant prise en charge humaine]",
+                            background_tasks=background_tasks,
+                        )
+                        continue
                     send_whatsapp_message(
                         db=db,
                         customer=customer,

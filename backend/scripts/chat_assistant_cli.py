@@ -60,8 +60,7 @@ def _print_banner(
     print(
         f"Mode actif : {status_info['active_mode']} | "
         f"LLM principal : {status_info['primary_provider']} | "
-        f"LLM : {status_info['whatsapp_llm_enabled']} | "
-        f"Métier : {status_info['whatsapp_rule_assistant_enabled']}"
+        f"LLM : {status_info['whatsapp_llm_enabled']}"
     )
     print("Commandes CLI :")
     print("- /status : état des moteurs, fournisseurs vision et profil")
@@ -234,7 +233,6 @@ def run_cli(phone: str, name: str, show_meta: bool = True, db_url: str | None = 
             print("\nAssistant [STATUT] >")
             print(f"- Mode actif : {st['active_mode']}")
             print(f"- LLM activé : {st['whatsapp_llm_enabled']}")
-            print(f"- Assistant métier activé : {st['whatsapp_rule_assistant_enabled']}")
             print(f"- Fournisseur principal : {st['primary_provider']}")
             print(f"- Ordre de bascule : {', '.join(st['fallback_order'])}")
             for prov, info in st["providers"].items():

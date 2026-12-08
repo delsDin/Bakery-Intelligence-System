@@ -125,6 +125,8 @@ def search_knowledge(
         if score > 0:
             scored.append((score, doc))
 
+    if not scored:
+        return []
     scored.sort(key=lambda item: (-item[0], item[1].slug))
     top_score = scored[0][0]
     filtered = [

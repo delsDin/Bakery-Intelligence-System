@@ -252,7 +252,7 @@ def try_handle_extended_customer_operation(
         }
 
     # 6. Rappel sécurisé du code PIN de livraison (client propriétaire uniquement)
-    if "pin" in norm or "code de livraison" in norm or "code livraison" in norm:
+    if re.search(r"\bpin\b", norm) or "code de livraison" in norm or "code livraison" in norm:
         if customer is None:
             return {
                 "assistant": "customer",

@@ -51,7 +51,7 @@ def load_customer_preferences(customer: Customer) -> dict[str, list[str]]:
                 if k in ALLOWED_PREFERENCE_CATEGORIES and isinstance(v, list):
                     vals = [str(item).strip() for item in v if str(item).strip()]
                     if vals:
-                        cleaned[k] = vals[:8]
+                        cleaned[k] = vals if k == "allergy" else vals[:8]
             return cleaned
     except Exception:
         pass
@@ -77,7 +77,7 @@ def remember_customer_preference(
     existing = prefs.get(cat, [])
     if not any(item.lower() == cleaned_val.lower() for item in existing):
         existing.append(cleaned_val)
-    prefs[cat] = existing[-8:]
+    prefs[cat] = existing if cat == "allergy" else existing[-8:]
     customer.preferences = json.dumps(prefs, ensure_ascii=False)
     db.commit()
     return prefs
@@ -133,7 +133,8 @@ def build_customer_memory_summary(db: Session, customer: Customer) -> str:
         vals = prefs.get(cat)
         if vals:
             label = CATEGORY_LABELS_FR.get(cat, cat)
-            parts.append(f"{label} : {', '.join(vals[:4])}")
+            shown = vals if cat == "allergy" else vals[:4]
+            parts.append(f"{label} : {', '.join(shown)}")
 
     return " | ".join(parts)
 
