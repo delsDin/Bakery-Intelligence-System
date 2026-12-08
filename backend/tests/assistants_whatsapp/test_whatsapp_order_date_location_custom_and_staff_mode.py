@@ -463,4 +463,29 @@ def test_pre_llm_map_link_resolution_in_long_message_without_active_order(client
     assert "Pharmacie Menontin" in rep["answer"]
 
 
+def test_extract_coords_from_google_maps_search_and_query_variants():
+    """Vérifie l'extraction GPS sur les URLs /maps/search/<lat>,+<lon> et ?q=<lat>,+<lon>."""
+    from app.modules.assistants_whatsapp.location_service import extract_coords_and_place_from_url
+
+    lat, lon, label = extract_coords_and_place_from_url(
+        "https://www.google.com/maps/search/6.363138,+2.407909?entry=tts&g_ep=abc"
+    )
+    assert lat == 6.363138
+    assert lon == 2.407909
+    assert label is None
+
+    lat2, lon2, _ = extract_coords_and_place_from_url(
+        "https://www.google.com/maps/place/6.363138,%202.407909"
+    )
+    assert lat2 == 6.363138
+    assert lon2 == 2.407909
+
+    lat3, lon3, _ = extract_coords_and_place_from_url(
+        "https://maps.google.com/?q=6.363138,+2.407909"
+    )
+    assert lat3 == 6.363138
+    assert lon3 == 2.407909
+
+
+
 

@@ -15,7 +15,14 @@ import httpx
 URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 AT_COORDS_RE = re.compile(r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)")
 BANG_COORDS_RE = re.compile(r"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)")
-QUERY_COORDS_RE = re.compile(r"[?&](?:q|ll|query)=(-?\d+(?:\.\d+)?)(?:%2C|,)(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+QUERY_COORDS_RE = re.compile(
+    r"[?&](?:q|ll|query)=(-?\d+(?:\.\d+)?)(?:%2C|,)(?:\+|%20|\s)*(-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+PATH_COORDS_RE = re.compile(
+    r"/maps/(?:search|place)/(-?\d+(?:\.\d+)?)(?:%2C|,)(?:\+|%20|\s)*(-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
 OSM_HASH_COORDS_RE = re.compile(r"#map=\d+/(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)")
 PLACE_SEGMENT_RE = re.compile(r"/maps/place/([^/@?]+)", re.IGNORECASE)
 
@@ -65,7 +72,7 @@ def extract_coords_and_place_from_url(url: str) -> tuple[float | None, float | N
     lat: float | None = None
     lon: float | None = None
 
-    for pattern in (BANG_COORDS_RE, AT_COORDS_RE, QUERY_COORDS_RE, OSM_HASH_COORDS_RE):
+    for pattern in (BANG_COORDS_RE, AT_COORDS_RE, PATH_COORDS_RE, QUERY_COORDS_RE, OSM_HASH_COORDS_RE):
         m = pattern.search(url)
         if m:
             try:
