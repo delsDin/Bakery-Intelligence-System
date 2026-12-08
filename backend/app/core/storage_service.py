@@ -27,17 +27,33 @@ def is_r2_configured() -> bool:
 
 
 def _get_r2_client() -> Any:
-    """Construit un client boto3 S3 pointant vers l'endpoint Cloudflare R2."""
+    """Construit un client boto3 S3 compatible Cloudflare R2 (boto3 >= 1.36)."""
     import boto3
+    from botocore.config import Config
 
     endpoint = f"https://{settings.R2_ACCOUNT_ID.strip()}.r2.cloudflarestorage.com"
-    return boto3.client(
+    client = boto3.client(
         "s3",
         endpoint_url=endpoint,
         aws_access_key_id=settings.R2_ACCESS_KEY_ID.strip(),
         aws_secret_access_key=settings.R2_SECRET_ACCESS_KEY.strip(),
         region_name="auto",
+        config=Config(
+            signature_version="s3v4",
+            connect_timeout=10,
+            read_timeout=20,
+            retries={"max_attempts": 2, "mode": "standard"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+            s3={"addressing_style": "path"},
+        ),
     )
+    # Cloudflare R2 peut bloquer sur l'en-tête HTTP Expect: 100-continue envoyé par botocore
+    def _strip_expect(request: Any, **kwargs: Any) -> None:
+        request.headers.pop("Expect", None)
+
+    client.meta.events.register("before-send.s3.*", _strip_expect)
+    return client
 
 
 def _clean_key(key: str) -> str:
