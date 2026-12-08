@@ -223,8 +223,8 @@ def list_conversation_messages(
 
 
 def erase_customer_assistant_memory(db: Session, *, customer_id: int) -> dict[str, Any]:
-    """Efface l'historique de conversation, sessions brouillons, adresses et préférences d'un client (RGPD)."""
-    from app.models import AssistantSession
+    """Efface l'historique de conversation, sessions brouillons, adresses, handoffs et préférences d'un client (RGPD)."""
+    from app.models import AssistantHumanHandoff, AssistantSession, WhatsAppInboundMessage
 
     res = db.execute(
         delete(AssistantConversationMessage).where(
@@ -240,6 +240,8 @@ def erase_customer_assistant_memory(db: Session, *, customer_id: int) -> dict[st
         delete(CustomerAddress).where(CustomerAddress.customer_id == customer_id)
     )
     deleted_addresses = int(getattr(addr_res, "rowcount", 0) or 0)
+    db.execute(delete(AssistantHumanHandoff).where(AssistantHumanHandoff.customer_id == customer_id))
+    db.execute(delete(WhatsAppInboundMessage).where(WhatsAppInboundMessage.customer_id == customer_id))
     customer = db.get(Customer, customer_id)
     preferences_cleared = False
     if customer is not None and customer.preferences is not None:

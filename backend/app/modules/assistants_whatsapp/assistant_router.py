@@ -125,13 +125,14 @@ def ask_staff_assistant(
             question=payload.question,
             staff=staff,
         )
+    safe_audit_q = re.sub(r"\b\d{6}\b", "******", payload.question[:200])
     db.add(
         AuditLog(
             user_id=staff.id,
             action="ask_staff_assistant",
             entity_type="assistant",
             entity_id=str(result["intent"]),
-            details=payload.question[:200],
+            details=safe_audit_q,
         )
     )
     db.commit()
@@ -368,9 +369,14 @@ def list_active_human_handoffs(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Liste les prises en charge humaines actives (silence du bot en cours)."""
+    if not ({"admin", "commercial"} & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul le personnel commercial ou administrateur peut consulter les prises en charge humaines.",
+        )
     rows = escalation_service.list_active_handoffs(db)
     return rows[skip : skip + limit]
 
@@ -382,6 +388,11 @@ def resume_assistant_for_customer(
     staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Réactive manuellement l'assistant WhatsApp pour un client après prise en charge humaine."""
+    if not ({"admin", "commercial"} & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul le personnel commercial ou administrateur peut réactiver l'assistant.",
+        )
     count = escalation_service.resume_bot_for_customer(
         db,
         customer_id=customer_id,
@@ -415,6 +426,8 @@ class CustomerMemoryEraseOut(BaseModel):
 
     customer_id: int
     deleted_messages: int
+    deleted_sessions: int = 0
+    deleted_addresses: int = 0
     preferences_cleared: bool
 
 
@@ -425,9 +438,14 @@ def get_customer_conversation_history(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Consulte l'historique conversationnel persistant d'un client (paginé)."""
+    if not ({"admin", "commercial"} & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul le personnel commercial ou administrateur peut consulter les conversations clients.",
+        )
     return customer_memory_service.list_conversation_messages(
         db,
         customer_id=customer_id,
@@ -500,9 +518,14 @@ def list_recent_conversations(
     skip: int = 0,
     limit: int = Query(default=30, le=100),
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
+    staff: User = Depends(require_permission(ASSISTANT_STAFF_USE)),
 ):
     """Liste les fils conversationnels récents (paginés SQL) avec statut de prise en charge humaine."""
+    if not ({"admin", "commercial"} & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul le personnel commercial ou administrateur peut lister les conversations clients.",
+        )
     latest_subq = (
         select(
             AssistantConversationMessage.customer_id.label("customer_id"),

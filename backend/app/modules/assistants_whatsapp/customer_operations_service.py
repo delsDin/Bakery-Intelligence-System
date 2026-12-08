@@ -154,6 +154,21 @@ def try_handle_extended_customer_operation(
 
     # 4. Annulation d'une commande client (avant préparation uniquement)
     if ("annul" in norm and ("commande" in norm or ORDER_REF_RE.search(question) is not None)):
+        is_policy_question = (
+            ORDER_REF_RE.search(question) is None
+            and any(w in norm for w in ("comment", "puis-je", "puis je", "peut-on", "peut on", "est-ce que", "politique", "possible"))
+        )
+        if is_policy_question:
+            return {
+                "assistant": "customer",
+                "intent": "order_cancel_confirmation_needed",
+                "answer": (
+                    "Vous pouvez annuler une commande tant qu'elle n'est pas encore en préparation. "
+                    "Pour confirmer l'annulation, précisez la référence (ex. 'Annuler ma commande CMD-...') ou écrivez 'Annuler ma commande'."
+                ),
+                "data": {"requires_confirmation": True},
+                "suggestions": ["Où en sont mes commandes ?"],
+            }
         if customer is None:
             return {
                 "assistant": "customer",

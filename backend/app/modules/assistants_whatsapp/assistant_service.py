@@ -547,6 +547,14 @@ def answer_staff_question(
                 "suggestions": ["Quelles sont les alertes de stock ?", "Quelles sont les prévisions de ventes ?"],
             }
 
+        if not _staff_has_role(staff, "admin", "commercial", "stocks_finances"):
+            return {
+                "assistant": "staff",
+                "intent": "forbidden",
+                "answer": "Votre rôle ne permet pas de consulter les prévisions de ventes.",
+                "data": {"authorized": False},
+                "suggestions": [],
+            }
         sales_preds = ml_service.forecast_product_sales(db=db, horizon_days=7, persist=False)
         if not sales_preds:
             return {

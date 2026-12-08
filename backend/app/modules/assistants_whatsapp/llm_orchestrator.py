@@ -525,9 +525,14 @@ def _build_grounded_system_prompt(
             f"COMMANDE EN COURS (session active) : étape = '{state}' ({state_desc}). "
             f"Panier = {draft.get('summary') or 'vide'}, sous-total = {draft.get('subtotal') or '0'} FCFA, "
             f"mode = {draft.get('reception_mode') or 'non défini'}, "
+            f"date = {draft.get('requested_datetime') or 'non définie'} ({draft.get('requested_slot') or 'créneau libre'}), "
+            f"zone = {draft.get('zone_name') or 'non définie'} (frais {draft.get('delivery_fee') or '0'} FCFA), "
             f"adresse = {draft.get('address') or 'non définie'}, "
             f"nom = {draft.get('recipient_name') or 'non défini'}, "
-            f"téléphone = {draft.get('contact_phone') or 'non défini'}."
+            f"téléphone = {draft.get('contact_phone') or 'non défini'}"
+            + (f", promo = {draft['promotion_code']}" if draft.get("promotion_code") else "")
+            + (f", message = {draft['custom_message']}" if draft.get("custom_message") else "")
+            + "."
         )
     else:
         customer_lines.append("COMMANDE EN COURS : aucune session de commande active.")
@@ -662,7 +667,7 @@ def call_llm_provider(
             clean_model = clean_model.split(":", 1)[0]
         url = (
             f"{settings.GEMINI_API_BASE_URL.rstrip('/')}/models/"
-            f"{clean_model}:generateContent?key={settings.GEMINI_API_KEY}"
+            f"{clean_model}:generateContent"
         )
         contents: list[dict[str, Any]] = [
             {
@@ -686,6 +691,7 @@ def call_llm_provider(
                     "responseMimeType": "application/json",
                 },
             },
+            headers={"x-goog-api-key": settings.GEMINI_API_KEY},
             timeout_seconds=timeout_seconds,
             max_retries=1,
         )
@@ -1345,13 +1351,13 @@ def _describe_allowed_staff_tools(staff: User) -> str:
         tools.append("- Propositions d'écriture (avec confirmation manuelle) : changer statut commande ('passe la commande CMD-... en prete'), mouvement de stock ('ajoute 5 kg de farine en stock')")
     if "commercial" in roles or is_admin:
         tools.append("- Commercial : 'commandes en attente', 'détail CMD-...', 'client <nom/tél>', 'segmentation RFM', 'performance promotions', 'impayés clients'")
-        tools.append("- Prise en charge humaine : 'repondre <tél> <msg>', 'rendre <tél>'")
+        tools.append("- Prise en charge humaine : 'escalades', 'repondre <tél> <msg>', 'rendre <tél>'")
         tools.append("- Propositions d'écriture (avec confirmation manuelle) : changer statut commande")
     if "stocks_finances" in roles or is_admin:
         tools.append("- Stocks et finances : 'alertes stock', 'achats ingrédients prévus', 'chiffre d'affaires du mois', 'encaissements du jour', 'dépenses du mois', 'impayés'")
         tools.append("- Propositions d'écriture (avec confirmation manuelle) : mouvement de stock")
     if is_admin:
-        tools.append("- Administration : 'santé système', 'statut moteur', 'modifier prix produit' (avec confirmation manuelle)")
+        tools.append("- Administration : 'santé système', 'statut assistant', 'activer ia', 'desactiver ia', 'utiliser llm <provider>', 'modifier prix produit' (avec confirmation manuelle)")
 
     tools.append("- Confirmation manuelle : 'confirmer <id>', 'annuler <id>', 'actions en attente'")
     return "\n".join(tools)
@@ -1418,7 +1424,6 @@ def answer_whatsapp_staff_hybrid(
                 history=history,
             )
             if ok and parsed is not None:
-                llm_circuit_breaker.record_success(provider, switched=(provider != primary))
                 try:
                     structured = LLMStaffStructuredOutput.model_validate(parsed)
                 except ValidationError:
@@ -1444,6 +1449,7 @@ def answer_whatsapp_staff_hybrid(
                     }
 
                 if reply is not None:
+                    llm_circuit_breaker.record_success(provider, switched=(provider != primary))
                     reply["data"] = {
                         **reply.get("data", {}),
                         "engine_used": "llm",
@@ -1533,7 +1539,6 @@ def answer_whatsapp_customer_image(
                 image_data=(image_bytes, mime_type),
             )
             if ok and parsed is not None:
-                llm_circuit_breaker.record_success(provider, switched=(provider != primary))
                 structured_reply = _execute_llm_structured_output(
                     db,
                     parsed=parsed,
@@ -1546,6 +1551,7 @@ def answer_whatsapp_customer_image(
                     allow_knowledge_followup=True,
                 )
                 if structured_reply is not None:
+                    llm_circuit_breaker.record_success(provider, switched=(provider != primary))
                     structured_reply["data"] = {
                         **structured_reply.get("data", {}),
                         "input_media": "image",
@@ -1560,7 +1566,9 @@ def answer_whatsapp_customer_image(
                     return structured_reply
                 llm_circuit_breaker.record_failure(provider, "empty_vision_output")
             else:
-                llm_circuit_breaker.record_failure(provider, err or "vision_provider_error")
+                reason = err or "vision_provider_error"
+                llm_circuit_breaker.record_failure(provider, reason)
+                logger.warning("whatsapp_vision_provider_failed", extra={"provider": provider, "reason": reason})
 
     esc_info = escalation_service.escalate_to_human(
         db=db,

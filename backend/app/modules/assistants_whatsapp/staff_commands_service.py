@@ -516,23 +516,40 @@ def try_handle_grade_staff_command(
                 Payment.paid_at >= start_day,
             )
         ) or Decimal("0.00")
-        expenses_month = db.scalar(
-            select(func.coalesce(func.sum(Expense.amount), Decimal("0.00"))).where(
-                Expense.expense_date >= start_month
+        can_see_expenses = _has_role(staff, "stocks_finances")
+        if "depenses" in norm and not can_see_expenses:
+            return {
+                "assistant": "staff",
+                "intent": "forbidden",
+                "answer": "Seul le personnel stocks/finances ou administrateur peut consulter les dépenses.",
+                "data": {"authorized": False},
+            }
+        expenses_month = (
+            db.scalar(
+                select(func.coalesce(func.sum(Expense.amount), Decimal("0.00"))).where(
+                    Expense.expense_date >= start_month
+                )
             )
-        ) or Decimal("0.00")
+            or Decimal("0.00")
+            if can_see_expenses
+            else None
+        )
+        answer_txt = (
+            f"Trésorerie : encaissements du jour {float(payments_today):.0f} FCFA, "
+            f"impayés clients {float(unpaid):.0f} FCFA"
+            + (f", dépenses du mois {float(expenses_month):.0f} FCFA." if expenses_month is not None else ".")
+        )
+        data_out: dict[str, Any] = {
+            "payments_today": float(payments_today),
+            "customer_balance_due": float(unpaid),
+        }
+        if expenses_month is not None:
+            data_out["expenses_month"] = float(expenses_month)
         return {
             "assistant": "staff",
             "intent": "finance_treasury_summary",
-            "answer": (
-                f"Trésorerie : encaissements du jour {float(payments_today):.0f} FCFA, "
-                f"impayés clients {float(unpaid):.0f} FCFA, dépenses du mois {float(expenses_month):.0f} FCFA."
-            ),
-            "data": {
-                "payments_today": float(payments_today),
-                "customer_balance_due": float(unpaid),
-                "expenses_month": float(expenses_month),
-            },
+            "answer": answer_txt,
+            "data": data_out,
         }
 
     if "precision previsions" in norm or "fiabilite previsions" in norm:
@@ -730,7 +747,10 @@ def try_handle_grade_staff_command(
 
         raw_target = command_text.strip().split(maxsplit=1)[1].strip()
         target_phone = normalize_phone(raw_target if raw_target.startswith("+") else f"+{raw_target}")
+        digits_tail = re.sub(r"\D", "", raw_target)[-8:]
         cust = db.scalar(select(Customer).where(Customer.phone == target_phone))
+        if cust is None and len(digits_tail) >= 8:
+            cust = db.scalar(select(Customer).where(Customer.phone.like(f"%{digits_tail}")).limit(1))
         if cust is None:
             return {
                 "assistant": "staff",
@@ -787,7 +807,10 @@ def try_handle_grade_staff_command(
         raw_phone = parts[1].strip()
         msg_text = parts[2].strip()
         target_phone = normalize_phone(raw_phone if raw_phone.startswith("+") else f"+{raw_phone}")
+        digits_tail = re.sub(r"\D", "", raw_phone)[-8:]
         cust = db.scalar(select(Customer).where(Customer.phone == target_phone))
+        if cust is None and len(digits_tail) >= 8:
+            cust = db.scalar(select(Customer).where(Customer.phone.like(f"%{digits_tail}")).limit(1))
         if cust is None:
             return {
                 "assistant": "staff",

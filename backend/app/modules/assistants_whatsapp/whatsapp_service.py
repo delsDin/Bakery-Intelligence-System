@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
@@ -196,7 +197,7 @@ def dispatch_whatsapp_template_http(
         body_params=body_params,
         language_code=language_code,
     )
-    ok, _status_code, parsed, err = post_json(
+    ok, status_code, parsed, err = post_json(
         url,
         payload=payload,
         headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
@@ -248,8 +249,17 @@ def build_whatsapp_interactive_buttons_payload(
     body_text: str,
     buttons: list[str],
 ) -> dict[str, Any] | None:
-    """Construit une charge utile Meta 'interactive' (max 3 boutons, titre <= 20 caractères)."""
-    cleaned = [b.strip() for b in buttons if isinstance(b, str) and 1 <= len(b.strip()) <= 20]
+    """Construit une charge utile Meta 'interactive' (max 3 boutons uniques, titre <= 20 caractères)."""
+    cleaned: list[str] = []
+    seen_lower: set[str] = set()
+    for b in buttons:
+        if not isinstance(b, str):
+            continue
+        title = b.strip()
+        low = title.lower()
+        if 1 <= len(title) <= 20 and low not in seen_lower:
+            seen_lower.add(low)
+            cleaned.append(title)
     if not cleaned or len(cleaned) > 3:
         return None
     formatted_body = _format_whatsapp_text(body_text, max_len=1024)
@@ -308,7 +318,7 @@ def dispatch_whatsapp_http(
         "type": "text",
         "text": {"body": formatted_message},
     }
-    ok, _status_code, parsed, err = post_json(
+    ok, status_code, parsed, err = post_json(
         url,
         payload=payload,
         headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
@@ -317,6 +327,25 @@ def dispatch_whatsapp_http(
     )
     if ok:
         return True, _extract_meta_wamid(parsed), None
+
+    # Si un payload interactif est rejeté (ex. HTTP 400), repli immédiat en message texte simple
+    if interactive_payload is not None and status_code == 400 and not _is_meta_outside_24h_error(parsed):
+        text_payload = {
+            "messaging_product": "whatsapp",
+            "to": phone.lstrip("+"),
+            "type": "text",
+            "text": {"body": formatted_message},
+        }
+        ok2, _sc2, parsed2, err2 = post_json(
+            url,
+            payload=text_payload,
+            headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
+            timeout_seconds=10.0,
+            max_retries=max_retries,
+        )
+        if ok2:
+            return True, _extract_meta_wamid(parsed2), None
+        parsed, err = parsed2, err2
 
     resolved_template = (fallback_template or settings.WHATSAPP_TEMPLATE_ORDER_UPDATE).strip()
     if resolved_template and _is_meta_outside_24h_error(parsed):
@@ -355,7 +384,9 @@ def dispatch_whatsapp_and_update_status(
         if notif is not None:
             notif.status = "envoye" if ok else "echec"
             notif.error_detail = err_detail
-            if outbound_wamid and not notif.external_message_id:
+            if outbound_wamid and (
+                not notif.external_message_id or str(notif.external_message_id).startswith("in:")
+            ):
                 existing = db.scalar(
                     select(Notification).where(Notification.external_message_id == outbound_wamid)
                 )
@@ -410,7 +441,7 @@ def dispatch_whatsapp_image_http(
         f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
     )
     payload = build_whatsapp_image_payload(phone=phone, image_url=image_url, caption=caption)
-    ok, _status_code, parsed, err = post_json(
+    ok, status_code, parsed, err = post_json(
         url,
         payload=payload,
         headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
@@ -440,7 +471,9 @@ def dispatch_whatsapp_image_and_update_status(
         if notif is not None:
             notif.status = "envoye" if ok else "echec"
             notif.error_detail = err_detail
-            if outbound_wamid and not notif.external_message_id:
+            if outbound_wamid and (
+                not notif.external_message_id or str(notif.external_message_id).startswith("in:")
+            ):
                 existing = db.scalar(
                     select(Notification).where(Notification.external_message_id == outbound_wamid)
                 )
@@ -541,7 +574,7 @@ def send_whatsapp_message(
     else:
         delivery_status = "simule"
 
-    final_ext_id = external_message_id or outbound_wamid
+    final_ext_id = outbound_wamid or external_message_id
     notif = Notification(
         customer_id=customer.id,
         order_id=order_id,
@@ -665,7 +698,13 @@ def _handle_staff_ordering_mode(
             "data": {"staff_user_id": staff.id, "session_id": new_sess.id},
         }
 
-    assert sess is not None
+    if sess is None:
+        return {
+            "assistant": "staff",
+            "intent": "staff_ordering_expired",
+            "answer": "Votre session /commande a expiré. Tapez '/commande' pour en démarrer une nouvelle.",
+            "data": {"staff_user_id": staff.id},
+        }
     sess.expires_at = now + timedelta(minutes=30)
     meta = json.loads(sess.draft_json)
 
@@ -721,7 +760,25 @@ def _handle_staff_ordering_mode(
             "data": {},
         }
 
-    # Pré-marquer un éventuel brouillon actif du client cible avec l'auteur staff et le canal atelier
+    # Pré-marquer un éventuel brouillon actif du client cible AVANT l'exécution LLM
+    pre_sess = actions_service._get_active_customer_session(db, target_customer.id, "whatsapp")
+    if pre_sess is not None:
+        pre_draft = json.loads(pre_sess.draft_json)
+        pre_changed = False
+        if pre_draft.get("created_by_user_id") != staff.id:
+            pre_draft["created_by_user_id"] = staff.id
+            pre_draft["order_channel_override"] = "atelier"
+            pre_changed = True
+        if not pre_draft.get("recipient_name"):
+            pre_draft["recipient_name"] = f"{target_customer.first_name} {target_customer.last_name}".strip()
+            pre_changed = True
+        if not pre_draft.get("contact_phone"):
+            pre_draft["contact_phone"] = target_customer.phone
+            pre_changed = True
+        if pre_changed:
+            pre_sess.draft_json = json.dumps(pre_draft)
+            db.commit()
+
     reply = llm_orchestrator.answer_whatsapp_customer_hybrid(
         db=db,
         question=text_body,
@@ -1422,17 +1479,21 @@ def process_incoming_webhook(
                     continue
 
                 # Enregistrement immédiat dans la file pour déduplication wamid et agrégation multi-messages
-                db.add(
-                    WhatsAppInboundMessage(
-                        customer_id=customer.id,
-                        external_message_id=dedup_key,
-                        message_type="text",
-                        body=text_body,
-                        status="pending",
-                        received_at=datetime.now(timezone.utc),
+                try:
+                    db.add(
+                        WhatsAppInboundMessage(
+                            customer_id=customer.id,
+                            external_message_id=dedup_key,
+                            message_type="text",
+                            body=text_body,
+                            status="pending",
+                            received_at=datetime.now(timezone.utc),
+                        )
                     )
-                )
-                db.commit()
+                    db.commit()
+                except IntegrityError:
+                    db.rollback()
+                    continue
                 if customer.id not in queued_customer_ids:
                     queued_customer_ids.append(customer.id)
 

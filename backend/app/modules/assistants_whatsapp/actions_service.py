@@ -543,7 +543,11 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
 
     if draft["reception_mode"] == "livraison":
         zone_name = draft.get("zone_name")
-        zone_label = f" (zone {zone_name}, frais {float(fee):.0f} FCFA)" if zone_name else ""
+        zone_label = (
+            f" (zone {zone_name}, frais {float(fee):.0f} FCFA)"
+            if zone_name
+            else " (frais de livraison à confirmer par l'atelier)"
+        )
         addr = draft.get("address")
         addr_label = f" à l'adresse : {addr}" if addr else ""
         mode_desc = f"en livraison{zone_label}{addr_label}"
@@ -553,7 +557,7 @@ def _build_confirmation_reply(session: AssistantSession, draft: dict[str, Any]) 
     date_line = ""
     if draft.get("requested_datetime"):
         try:
-            dt_obj = datetime.fromisoformat(str(draft["requested_datetime"]))
+            dt_obj = datetime.fromisoformat(str(draft["requested_datetime"])).astimezone(LOCAL_TZ)
             slot_str = f" ({draft['requested_slot']})" if draft.get("requested_slot") else ""
             date_line = f"\nPour le : {dt_obj.strftime('%d/%m/%Y')}{slot_str}."
         except ValueError:
@@ -714,7 +718,7 @@ def _advance_order_draft(
                 "state": "collecting_address",
                 "saved_address": saved_addr.street if saved_addr else None,
             },
-            "suggestions": ["Oui" if saved_addr else "Annuler", "Annuler"],
+            "suggestions": ["Oui", "Annuler"] if saved_addr else ["Annuler"],
         }
 
     if channel == "whatsapp" and not draft.get("recipient_name"):
@@ -1334,9 +1338,10 @@ def try_handle_customer_order_flow(
                 db.commit()
                 return _build_confirmation_reply(active_session, draft)
 
-        # Permettre la correction de quantité ou de produit avant confirmation
-        new_qty = _extract_quantity(norm)
+        # Permettre la correction de quantité ou de produit avant confirmation (sans confondre une heure '16h' avec une quantité)
         new_product = _find_matching_product(db, norm)
+        has_time_only = bool(TIME_HINT_RE.search(norm)) and new_product is None
+        new_qty = None if has_time_only else _extract_quantity(norm)
         if new_qty is not None or new_product is not None:
             current_item = draft["items"][0]
             target_product = new_product or (
@@ -1651,9 +1656,7 @@ def _apply_extra_draft_fields(
         parsed_dt, display_dt, err_msg = parse_requested_date_text(db, date_input, draft)
         if parsed_dt is not None and not err_msg:
             draft["requested_datetime"] = parsed_dt.isoformat()
-            draft["requested_date_display"] = display_dt
-            if raw_slot:
-                draft["requested_slot"] = raw_slot[:80]
+            draft["requested_slot"] = (raw_slot or display_dt or "")[:80] or None
 
     raw_name = str(payload.get("customer_name") or "").strip()
     if len(raw_name.split()) >= 2:
@@ -2180,7 +2183,11 @@ def try_propose_staff_action(
 
 def confirm_staff_action(db: Session, action_id: int, staff: User) -> dict[str, Any]:
     """Exécute une action en attente après validation explicite de son auteur."""
-    action = db.get(AssistantPendingAction, action_id)
+    stmt = select(AssistantPendingAction).where(AssistantPendingAction.id == action_id)
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    action = db.scalar(stmt)
     if action is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action introuvable")
     if action.user_id != staff.id:
@@ -2286,14 +2293,13 @@ def purge_expired_assistant_records(db: Session) -> dict[str, int]:
     from typing import cast
 
     now_utc = datetime.now(timezone.utc)
-    now = now_utc.astimezone(LOCAL_TZ)
     res_sessions = cast(
         CursorResult[Any],
-        db.execute(delete(AssistantSession).where(AssistantSession.expires_at < now)),
+        db.execute(delete(AssistantSession).where(AssistantSession.expires_at < now_utc)),
     )
     res_actions = cast(
         CursorResult[Any],
-        db.execute(delete(AssistantPendingAction).where(AssistantPendingAction.expires_at < now)),
+        db.execute(delete(AssistantPendingAction).where(AssistantPendingAction.expires_at < now_utc)),
     )
     db.commit()
     return {

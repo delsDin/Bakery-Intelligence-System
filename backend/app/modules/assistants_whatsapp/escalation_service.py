@@ -288,6 +288,31 @@ def _notify_escalation_recipients(
             }
         )
 
+    if not notified:
+        # Filet de sécurité : si aucun destinataire d'escalade n'est configuré, alerter les admins en IN_APP
+        admins = [
+            u
+            for u in db.scalars(select(User).where(User.is_active.is_(True))).all()
+            if "admin" in u.role_codes
+        ]
+        for admin_user in admins[:5]:
+            db.add(
+                Notification(
+                    customer_id=customer.id,
+                    channel=NotificationChannel.IN_APP,
+                    title=f"{title} [Secours Admin: {admin_user.full_name}]",
+                    message=alert_text[:1000],
+                    status="envoye",
+                )
+            )
+            notified.append(
+                {
+                    "user_id": admin_user.id,
+                    "full_name": admin_user.full_name,
+                    "channels": ["in_app_fallback"],
+                }
+            )
+
     if notified:
         db.commit()
     return notified

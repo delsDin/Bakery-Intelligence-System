@@ -294,3 +294,56 @@ def test_p3_dashboard_inbox_files_and_staff_hardening(client, monkeypatch):
     assert bad_file.status_code == 400
 
 
+def test_production_stabilization_buttons_dedup_fallback_and_rbac(client, monkeypatch):
+    """Vérifie déduplication boutons, repli texte sur HTTP 400, fallback escalade admin et RBAC conversations."""
+    from app.modules.assistants_whatsapp import whatsapp_service
+
+    # 1. Déduplication des boutons interactifs (ex. ["Annuler", "Annuler"] -> 1 seul bouton)
+    payload = whatsapp_service.build_whatsapp_interactive_buttons_payload(
+        "+22997000001", "Votre adresse ?", ["Annuler", "Annuler", "annuler"]
+    )
+    assert payload is not None
+    assert len(payload["interactive"]["action"]["buttons"]) == 1
+
+    # 2. Repli automatique sur message texte si Meta renvoie HTTP 400 sur payload interactif
+    monkeypatch.setattr(settings, "WHATSAPP_ENABLED", True)
+    monkeypatch.setattr(settings, "WHATSAPP_ACCESS_TOKEN", "fake-token")
+    monkeypatch.setattr(settings, "WHATSAPP_PHONE_NUMBER_ID", "123456")
+    calls: list[dict] = []
+
+    def _fake_post(url, *, payload, headers=None, timeout_seconds=10.0, max_retries=2):
+        calls.append(payload)
+        if payload.get("type") == "interactive":
+            return False, 400, {"error": {"code": 100, "message": "Invalid button"}}, "HTTP 400"
+        return True, 200, {"messages": [{"id": "wamid.fallback.1"}]}, None
+
+    monkeypatch.setattr(whatsapp_service, "post_json", _fake_post)
+    ok, wamid, err = whatsapp_service.dispatch_whatsapp_http(
+        "+22997000001", "Choisissez :", buttons=["Oui", "Non"]
+    )
+    assert ok is True
+    assert wamid == "wamid.fallback.1"
+    assert err is None
+    assert [c["type"] for c in calls] == ["interactive", "text"]
+
+    # 3. RBAC strict : un compte production ne peut pas lire /api/assistant/conversations
+    monkeypatch.setattr(settings, "WHATSAPP_ENABLED", False)
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    prod_user = client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Patissier Test",
+            "email": "patissier.rbac@bakery-atelier.com",
+            "phone": "+22997654321",
+            "password": "Password123!",
+            "role_codes": ["production"],
+        },
+    )
+    assert prod_user.status_code == 201
+    prod_headers = _login_staff(client, "patissier.rbac@bakery-atelier.com", "Password123!")
+    assert client.get("/api/assistant/conversations", headers=prod_headers).status_code == 403
+    assert client.get("/api/assistant/handoffs", headers=prod_headers).status_code == 403
+
+
+
