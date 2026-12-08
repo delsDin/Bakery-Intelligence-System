@@ -7,9 +7,38 @@ Gère :
   l'API Groq Whisper (endpoint compatible OpenAI /audio/transcriptions).
 """
 
+from pathlib import Path
+
 import httpx
 
 from app.core.config import settings
+
+WHISPER_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "glossaire_whisper.md"
+_whisper_prompt_cache: tuple[float, str] | None = None
+_DEFAULT_WHISPER_PROMPT = (
+    "Pâtisserie, gâteau, tarte citron, croissant, fraisier, sur mesure, "
+    "Cotonou, Abomey-Calavi, Zogbadjè, Menontin, Cadjehoun, Akpakpa, "
+    "Fidjrossè, Gbegamey, Ganhi, Godomey, livraison, retrait, Mobile Money."
+)
+
+
+def load_whisper_prompt() -> str:
+    """Charge le glossaire vocal depuis prompts/glossaire_whisper.md avec mise en cache par mtime."""
+    global _whisper_prompt_cache
+    try:
+        mtime = WHISPER_PROMPT_PATH.stat().st_mtime
+        if _whisper_prompt_cache is not None and _whisper_prompt_cache[0] == mtime:
+            return _whisper_prompt_cache[1]
+        lines = [
+            line.strip()
+            for line in WHISPER_PROMPT_PATH.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        prompt = " ".join(lines).strip() or _DEFAULT_WHISPER_PROMPT
+        _whisper_prompt_cache = (mtime, prompt)
+        return prompt
+    except Exception:
+        return _DEFAULT_WHISPER_PROMPT
 
 ALLOWED_AUDIO_MIMES: frozenset[str] = frozenset(
     {
@@ -126,11 +155,7 @@ def transcribe_audio_groq(
                     "model": settings.TRANSCRIPTION_MODEL.strip() or "whisper-large-v3",
                     "language": "fr",
                     "response_format": "json",
-                    "prompt": (
-                        "Pâtisserie, gâteau, tarte citron, croissant, fraisier, sur mesure, "
-                        "Cotonou, Abomey-Calavi, Zogbadjè, Menontin, Cadjehoun, Akpakpa, "
-                        "Fidjrossè, Gbegamey, Ganhi, Godomey, livraison, retrait, Mobile Money."
-                    ),
+                    "prompt": load_whisper_prompt(),
                 },
                 files={"file": (f"voice.{ext}", audio_bytes, clean_mime or "audio/ogg")},
             )
