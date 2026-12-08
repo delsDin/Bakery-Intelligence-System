@@ -126,6 +126,11 @@ def transcribe_audio_groq(
                     "model": settings.TRANSCRIPTION_MODEL.strip() or "whisper-large-v3",
                     "language": "fr",
                     "response_format": "json",
+                    "prompt": (
+                        "Pâtisserie, gâteau, tarte citron, croissant, fraisier, sur mesure, "
+                        "Cotonou, Abomey-Calavi, Zogbadjè, Menontin, Cadjehoun, Akpakpa, "
+                        "Fidjrossè, Gbegamey, Ganhi, Godomey, livraison, retrait, Mobile Money."
+                    ),
                 },
                 files={"file": (f"voice.{ext}", audio_bytes, clean_mime or "audio/ogg")},
             )

@@ -160,3 +160,71 @@ def test_p0_bugfixes_kb_empty_reactions_and_allergies(client, monkeypatch):
             assert f"Allergene{idx}" in summary
     finally:
         db_gen.close()
+
+
+def test_p1_interactive_buttons_read_receipt_and_formatting(client, monkeypatch):
+    """Vérifie la génération de boutons interactifs Meta, la réception d'un clic bouton et le marquage read tardif."""
+    from app.modules.assistants_whatsapp import whatsapp_service
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
+    # 1. Formatage gras WhatsApp et payload interactive (max 3 boutons <= 20 chars)
+    assert whatsapp_service._format_whatsapp_text("Bonjour **client**") == "Bonjour *client*"
+    payload = whatsapp_service.build_whatsapp_interactive_buttons_payload(
+        "+22997000001",
+        "Souhaitez-vous **livraison** ou **retrait** ?",
+        ["Retrait à l'atelier", "Livraison", "Annuler"],
+    )
+    assert payload is not None
+    assert payload["type"] == "interactive"
+    assert payload["interactive"]["type"] == "button"
+    assert len(payload["interactive"]["action"]["buttons"]) == 3
+    assert payload["interactive"]["body"]["text"] == "Souhaitez-vous *livraison* ou *retrait* ?"
+
+    # 2. Envoi live : status='read' envoyé juste avant le message sortant
+    monkeypatch.setattr(settings, "WHATSAPP_ENABLED", True)
+    monkeypatch.setattr(settings, "WHATSAPP_ACCESS_TOKEN", "fake-token")
+    monkeypatch.setattr(settings, "WHATSAPP_PHONE_NUMBER_ID", "123456")
+    sent_payloads: list[dict] = []
+
+    def _fake_post_json(url, *, payload, headers=None, timeout_seconds=10.0, max_retries=2):
+        sent_payloads.append(payload)
+        return True, 200, {"messages": [{"id": "wamid.out.1"}]}, None
+
+    monkeypatch.setattr(whatsapp_service, "post_json", _fake_post_json)
+    ok, wamid, err = whatsapp_service.dispatch_whatsapp_http(
+        "+22997000001",
+        "Choisissez votre mode :",
+        buttons=["Retrait", "Livraison"],
+        mark_read_wamid="in:wamid.client.42",
+    )
+    assert ok is True
+    assert wamid == "wamid.out.1"
+    assert err is None
+    assert len(sent_payloads) == 2
+    assert sent_payloads[0] == {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": "wamid.client.42",
+    }
+    assert sent_payloads[1]["type"] == "interactive"
+
+    # 3. Réception webhook d'un clic sur bouton interactif Meta (type='interactive')
+    monkeypatch.setattr(settings, "WHATSAPP_ENABLED", False)
+    secret = "wa-p1-interactive"
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
+
+    replies = _send_wa_msg(
+        client,
+        "22997007766",
+        {
+            "type": "interactive",
+            "interactive": {"type": "button_reply", "button_reply": {"id": "btn_1", "title": "Quels sont vos horaires ?"}},
+        },
+        secret,
+    )
+    assert len(replies) == 1
+    assert replies[0]["intent"] == "delivery_and_info"
+

@@ -153,12 +153,10 @@ def test_rule_based_knowledge_lookup_conservation(client, monkeypatch):
     secret = "wa-lot4-secret-2"
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
 
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
-    client.patch(
-        "/api/settings",
-        headers=admin_headers,
-        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
-    )
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     r = _send_wa(client, "22997910002", "Comment conserver mon gâteau au frigo ?", secret)
     assert r["intent"] == "knowledge_answer"

@@ -183,8 +183,10 @@ def test_whatsapp_webhook_verification_hmac_and_full_order(client, monkeypatch):
     monkeypatch.setattr(settings, "WHATSAPP_VERIFY_TOKEN", "secret-verify-token")
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", "meta-app-secret-key")
 
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
-    client.patch("/api/settings", headers=admin_headers, json={"whatsapp_rule_assistant_enabled": True})
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
     cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Cakes", "slug": "cakes-wa"}).json()["id"]
     client.post(
         "/api/products",

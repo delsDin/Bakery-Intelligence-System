@@ -74,11 +74,9 @@ def test_escalation_recipients_silence_relay_manual_resume_and_10h_auto_resume(c
     monkeypatch.setattr(settings, "WHATSAPP_HANDOFF_AUTO_RESUME_HOURS", 10)
 
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
-    client.patch(
-        "/api/settings",
-        headers=admin_headers,
-        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
-    )
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     # Création d'un membre commercial inscrit comme destinataire d'escalade
     staff_resp = client.post(
@@ -210,11 +208,9 @@ def test_multimessage_aggregation_and_async_debounce(client, monkeypatch):
         headers=admin_headers,
         json={"category_id": cat_id, "name": "Gâteau Chocolat", "slug": "gateau-agg", "base_price": "12000.00"},
     )
-    client.patch(
-        "/api/settings",
-        headers=admin_headers,
-        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
-    )
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     # 1. Lot de 2 messages consécutifs du même client -> une seule réponse agrégée
     phone = "22997667788"

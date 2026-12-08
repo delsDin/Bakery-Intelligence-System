@@ -421,7 +421,7 @@ def _notify_customer_multichannel(
             order_id=order_id,
             commit=commit,
         )
-    elif (
+    if (
         not skip_whatsapp
         and settings.WHATSAPP_ENABLED
         and settings.WHATSAPP_ACCESS_TOKEN
@@ -466,6 +466,7 @@ def notify_order_status_changed(db: Session, order: Order, new_status: OrderStat
     """Notifie le client lors des jalons importants du cycle de vie de sa commande."""
     labels: dict[OrderStatus, str] = {
         OrderStatus.CONFIRMED: "Votre commande a été confirmée par l'atelier.",
+        OrderStatus.IN_PREPARATION: "Votre commande est actuellement en cours de préparation à l'atelier.",
         OrderStatus.READY: "Votre commande est prête.",
         OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP: "Votre commande est en cours de livraison ou disponible au retrait.",
         OrderStatus.DELIVERED_OR_PICKED_UP: "Votre commande a été remise. Merci de votre confiance.",

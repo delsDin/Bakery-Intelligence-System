@@ -62,8 +62,10 @@ def test_whatsapp_extended_customer_operations_cart_promo_payment_pin_review_and
     """Valide toutes les opérations client WhatsApp (panier multi-produits, promo, paiement, avis, annulation)."""
     secret = "wa-secret-customer-ext"
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
-    client.patch("/api/settings", headers=admin_headers, json={"whatsapp_rule_assistant_enabled": True})
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     cat_id = client.post(
         "/api/categories", headers=admin_headers, json={"name": "Patisseries Ext", "slug": "pat-ext"}

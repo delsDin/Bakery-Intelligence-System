@@ -127,7 +127,7 @@ def test_multi_llm_automatic_failover_and_manual_switch(client, monkeypatch):
     st = client.get("/api/assistant/engine-status", headers=admin_headers)
     assert st.status_code == 200
     body = st.json()
-    assert body["active_mode"] == "hybrid_auto"
+    assert body["active_mode"] == "llm_only"
     assert body["metrics"]["llm_provider_switches_total"] == 1
     assert body["metrics"]["last_provider_used"] == "openai"
 
@@ -168,21 +168,21 @@ def test_circuit_breaker_and_automatic_fallback_to_business_assistant(client, mo
 
     monkeypatch.setattr(llm_orchestrator, "call_llm_provider", _always_fail)
 
-    # 3 échecs consécutifs -> bascule transparente sur l'assistant métier et ouverture du circuit
-    for _ in range(3):
-        replies = _post_wa(client, "22997006677", "Quels sont vos horaires ?", secret)
-        assert replies[0]["intent"] == "delivery_and_info"
-        assert replies[0]["data"]["engine_used"] == "rule_based_fallback"
+    # 3 échecs consécutifs -> escalade humaine directe et ouverture du circuit
+    for idx in range(3):
+        replies = _post_wa(client, f"2299700667{idx}", "Quels sont vos horaires ?", secret)
+        assert replies[0]["intent"] == "assistant_unavailable"
+        assert replies[0]["data"]["engine_used"] == "unavailable"
+        assert replies[0]["data"]["escalated"] is True
     assert attempts == 3
 
-    # 4e appel : le circuit est ouvert -> aucun nouvel appel réseau LLM, bascule immédiate
-    replies_4 = _post_wa(client, "22997006677", "Quels sont vos horaires ?", secret)
-    assert replies_4[0]["data"]["engine_used"] == "rule_based_fallback"
+    # 4e appel : le circuit est ouvert -> aucun nouvel appel réseau LLM, escalade immédiate
+    replies_4 = _post_wa(client, "22997006679", "Quels sont vos horaires ?", secret)
+    assert replies_4[0]["data"]["engine_used"] == "unavailable"
     assert attempts == 3
 
     st = client.get("/api/assistant/engine-status", headers=admin_headers).json()
     assert st["providers"]["gemini"]["state"] == "open"
-    assert st["metrics"]["rule_fallbacks_total"] == 4
 
     # Réinitialisation manuelle des coupe-circuits
     reset_resp = client.post("/api/assistant/engine-reset-circuits", headers=admin_headers)
@@ -372,11 +372,9 @@ def test_rule_based_multi_product_cart_correction_and_side_question(client, monk
         json={"category_id": cat_id, "name": "Gâteau Chocolat", "slug": "gateau-rule", "base_price": "12000.00"},
     )
 
-    client.patch(
-        "/api/settings",
-        headers=admin_headers,
-        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
-    )
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     phone = "22997112233"
     # 1. Commande directe multi-produits sans verbe 'commander'
@@ -431,11 +429,9 @@ def test_whole_word_cancel_and_confirm_no_false_positives_menontin_dantokpa(clie
         headers=admin_headers,
         json={"category_id": cat_id, "name": "Tarte Citron", "slug": "tarte-mots", "base_price": "8000.00"},
     )
-    client.patch(
-        "/api/settings",
-        headers=admin_headers,
-        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
-    )
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
 
     phone = "22997223344"
     r1 = _post_wa(client, phone, "Je veux commander 1 Tarte Citron", secret)[0]

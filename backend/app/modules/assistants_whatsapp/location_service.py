@@ -8,7 +8,7 @@ nom de lieu, puis enrichit l'adresse lisible via géocodage inverse Nominatim.
 
 import re
 from typing import Any
-from urllib.parse import unquote_plus, urlparse
+from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import httpx
 
@@ -30,11 +30,20 @@ ALLOWED_MAP_HOSTS: frozenset[str] = frozenset(
     {
         "maps.app.goo.gl",
         "goo.gl",
+        "g.co",
+        "share.google",
         "maps.google.com",
         "www.google.com",
         "google.com",
         "maps.google.fr",
         "www.google.fr",
+        "maps.google.bj",
+        "www.google.bj",
+        "google.bj",
+        "maps.apple.com",
+        "waze.com",
+        "www.waze.com",
+        "osm.org",
         "openstreetmap.org",
         "www.openstreetmap.org",
     }
@@ -52,7 +61,7 @@ def is_allowed_map_url(url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if host not in ALLOWED_MAP_HOSTS:
         return False
-    if host in ("goo.gl", "google.com", "www.google.com", "www.google.fr"):
+    if host in ("goo.gl", "google.com", "www.google.com", "www.google.fr", "google.bj", "www.google.bj"):
         if not parsed.path.lower().startswith("/maps"):
             return False
     return True
@@ -148,6 +157,13 @@ def _follow_map_redirects(url: str, *, timeout_seconds: float = 5.0) -> str:
                 location = resp.headers.get("location")
                 if resp.status_code in (301, 302, 303, 307, 308) and location:
                     next_url = str(httpx.URL(current).join(location))
+                    parsed_next = urlparse(next_url)
+                    if (parsed_next.hostname or "").lower() == "consent.google.com":
+                        cont = parse_qs(parsed_next.query).get("continue", [None])[0]
+                        if cont and is_allowed_map_url(cont):
+                            current = cont
+                            continue
+                        break
                     if not is_allowed_map_url(next_url):
                         break
                     current = next_url

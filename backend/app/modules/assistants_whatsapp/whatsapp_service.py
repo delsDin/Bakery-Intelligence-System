@@ -208,29 +208,105 @@ def dispatch_whatsapp_template_http(
     return False, None, err or "Échec d'envoi template WhatsApp"
 
 
+def _format_whatsapp_text(message: str, max_len: int = 4090) -> str:
+    """Adapte le formatage Markdown en syntaxe WhatsApp (*gras*) et borne la taille à 4096 caractères."""
+    formatted = re.sub(r"\*\*(.+?)\*\*", r"*\1*", message)
+    if len(formatted) > max_len:
+        return formatted[: max_len - 3].rstrip() + "..."
+    return formatted
+
+
+def mark_whatsapp_message_read(incoming_wamid: str | None) -> bool:
+    """Marque un message client comme lu (double coche bleue) sur Meta Cloud API au moment de répondre."""
+    raw = (incoming_wamid or "").strip()
+    if raw.startswith("in:"):
+        raw = raw[3:].strip()
+    if not raw or not (
+        settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID
+    ):
+        return False
+    url = (
+        f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
+        f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
+    )
+    ok, _sc, _parsed, _err = post_json(
+        url,
+        payload={
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": raw,
+        },
+        headers={"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"},
+        timeout_seconds=5.0,
+        max_retries=0,
+    )
+    return ok
+
+
+def build_whatsapp_interactive_buttons_payload(
+    phone: str,
+    body_text: str,
+    buttons: list[str],
+) -> dict[str, Any] | None:
+    """Construit une charge utile Meta 'interactive' (max 3 boutons, titre <= 20 caractères)."""
+    cleaned = [b.strip() for b in buttons if isinstance(b, str) and 1 <= len(b.strip()) <= 20]
+    if not cleaned or len(cleaned) > 3:
+        return None
+    formatted_body = _format_whatsapp_text(body_text, max_len=1024)
+    return {
+        "messaging_product": "whatsapp",
+        "to": phone.lstrip("+"),
+        "type": "interactive",
+        "interactive": {
+            "type": "button",
+            "body": {"text": formatted_body},
+            "action": {
+                "buttons": [
+                    {
+                        "type": "reply",
+                        "reply": {"id": f"btn_{idx + 1}", "title": title},
+                    }
+                    for idx, title in enumerate(cleaned)
+                ]
+            },
+        },
+    }
+
+
 def dispatch_whatsapp_http(
     phone: str,
     message: str,
     max_retries: int = 2,
     fallback_template: str | None = None,
     template_params: list[str] | None = None,
+    buttons: list[str] | None = None,
+    mark_read_wamid: str | None = None,
 ) -> tuple[bool, str | None, str | None]:
     """Effectue l'appel HTTP sortant vers l'API Graph de Meta avec reprise bornée.
 
-    Si Meta renvoie l'erreur 131047 (hors fenêtre de 24 h) et qu'un template
-    approuvé est configuré, bascule automatiquement sur l'envoi par template.
+    Marque le message client comme lu uniquement lorsqu'on est prêt à envoyer la réponse,
+    envoie des boutons interactifs natifs si fournis et valides (1 à 3 boutons <= 20 chars),
+    et bascule sur un template approuvé si Meta renvoie l'erreur 131047 (hors fenêtre 24 h).
     """
     if not (settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID):
         return False, None, "WhatsApp Cloud API non configuré"
+    if mark_read_wamid:
+        mark_whatsapp_message_read(mark_read_wamid)
     url = (
         f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
         f"{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
     )
-    payload = {
+    formatted_message = _format_whatsapp_text(message)
+    interactive_payload = (
+        build_whatsapp_interactive_buttons_payload(phone, formatted_message, buttons)
+        if buttons and len(formatted_message) <= 1024
+        else None
+    )
+    payload = interactive_payload or {
         "messaging_product": "whatsapp",
         "to": phone.lstrip("+"),
         "type": "text",
-        "text": {"body": message},
+        "text": {"body": formatted_message},
     }
     ok, _status_code, parsed, err = post_json(
         url,
@@ -244,7 +320,7 @@ def dispatch_whatsapp_http(
 
     resolved_template = (fallback_template or settings.WHATSAPP_TEMPLATE_ORDER_UPDATE).strip()
     if resolved_template and _is_meta_outside_24h_error(parsed):
-        params = template_params if template_params is not None else [message]
+        params = template_params if template_params is not None else [formatted_message]
         return dispatch_whatsapp_template_http(
             phone=phone,
             template_name=resolved_template,
@@ -260,9 +336,16 @@ def dispatch_whatsapp_and_update_status(
     phone: str,
     message: str,
     session_factory: Any = SessionLocal,
+    buttons: list[str] | None = None,
+    mark_read_wamid: str | None = None,
 ) -> bool:
     """Exécute l'envoi HTTP en arrière-plan et met à jour le statut final en base."""
-    ok, outbound_wamid, err_detail = dispatch_whatsapp_http(phone=phone, message=message)
+    ok, outbound_wamid, err_detail = dispatch_whatsapp_http(
+        phone=phone,
+        message=message,
+        buttons=buttons,
+        mark_read_wamid=mark_read_wamid,
+    )
     with session_factory() as db:
         notif = db.get(Notification, notification_id)
         if notif is not None:
@@ -430,6 +513,7 @@ def send_whatsapp_message(
     order_id: int | None = None,
     background_tasks: Any = None,
     external_message_id: str | None = None,
+    buttons: list[str] | None = None,
 ) -> Notification:
     """Planifie l'envoi WhatsApp sans bloquer la boucle asyncio et journalise la notification."""
     is_live = bool(
@@ -437,12 +521,18 @@ def send_whatsapp_message(
     )
     err_detail: str | None = None
     outbound_wamid: str | None = None
+    mark_read_wamid = external_message_id if (external_message_id or "").startswith("in:") else None
 
     if is_live:
         if background_tasks is not None:
             delivery_status = "en_cours"
         else:
-            ok, outbound_wamid, err_detail = dispatch_whatsapp_http(customer.phone, message)
+            ok, outbound_wamid, err_detail = dispatch_whatsapp_http(
+                customer.phone,
+                message,
+                buttons=buttons,
+                mark_read_wamid=mark_read_wamid,
+            )
             delivery_status = "envoye" if ok else "echec"
     else:
         delivery_status = "simule"
@@ -471,6 +561,8 @@ def send_whatsapp_message(
             customer.phone,
             message,
             session_factory,
+            buttons,
+            mark_read_wamid,
         )
 
     return notif
@@ -922,6 +1014,12 @@ def flush_pending_customer_messages(
             return None
 
         order_id = reply.get("data", {}).get("order_id")
+        raw_suggestions = reply.get("suggestions") or []
+        action_buttons = (
+            [str(s).strip() for s in raw_suggestions if isinstance(s, str) and 1 <= len(s.strip()) <= 20][:3]
+            if isinstance(raw_suggestions, list) and len(raw_suggestions) <= 3
+            else None
+        )
         send_whatsapp_message(
             db=db,
             customer=customer,
@@ -930,6 +1028,7 @@ def flush_pending_customer_messages(
             order_id=int(order_id) if order_id is not None else None,
             background_tasks=background_tasks,
             external_message_id=first_dedup_key,
+            buttons=action_buttons,
         )
         media_images = reply.get("data", {}).get("media_images") or []
         if isinstance(media_images, list):
@@ -1168,6 +1267,17 @@ def process_incoming_webhook(
                     continue
                 elif msg_type == "text":
                     text_body = str(msg.get("text", {}).get("body", "")).strip()
+                    if not text_body:
+                        continue
+                elif msg_type == "interactive":
+                    inter = msg.get("interactive") or {}
+                    btn_rep = inter.get("button_reply") or inter.get("list_reply") or {}
+                    text_body = str(btn_rep.get("title") or btn_rep.get("id") or "").strip()
+                    if not text_body:
+                        continue
+                elif msg_type == "button":
+                    btn_obj = msg.get("button") or {}
+                    text_body = str(btn_obj.get("text") or btn_obj.get("payload") or "").strip()
                     if not text_body:
                         continue
                 elif msg_type in ("reaction", "sticker"):

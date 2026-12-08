@@ -75,13 +75,14 @@ def test_whatsapp_customization_date_vague_address_gps_and_saved_address(client,
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
 
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
     client.patch(
         "/api/settings",
         headers=admin_headers,
         json={
-            "whatsapp_llm_enabled": False,
-            "whatsapp_rule_assistant_enabled": True,
             "whatsapp_enforce_min_delay": False,
             "min_order_hours": 24,
         },
@@ -210,13 +211,14 @@ def test_whatsapp_enforce_min_delay_when_admin_enables_it(client, monkeypatch):
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
 
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
     client.patch(
         "/api/settings",
         headers=admin_headers,
         json={
-            "whatsapp_llm_enabled": False,
-            "whatsapp_rule_assistant_enabled": True,
             "whatsapp_enforce_min_delay": True,
             "min_order_hours": 24,
         },
@@ -250,7 +252,10 @@ def test_staff_commande_mode_for_any_active_staff_and_fin(client, monkeypatch):
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
 
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
     cat_id = client.post(
         "/api/categories", headers=admin_headers, json={"name": "Pat StaffCmd", "slug": "pat-staffcmd"}
     ).json()["id"]
@@ -341,12 +346,10 @@ def test_map_link_extraction_ssrf_guard_and_confirmation_before_saving(client, m
     monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", secret)
     monkeypatch.setattr(settings, "WHATSAPP_DEBOUNCE_SECONDS", 0.0)
 
+    from tests.assistants_whatsapp._llm_test_helpers import enable_mocked_llm_passthrough
+
     admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
-    client.patch(
-        "/api/settings",
-        headers=admin_headers,
-        json={"whatsapp_llm_enabled": False, "whatsapp_rule_assistant_enabled": True},
-    )
+    enable_mocked_llm_passthrough(client, admin_headers, monkeypatch)
     cat_id = client.post(
         "/api/categories", headers=admin_headers, json={"name": "Pat Maps", "slug": "pat-maps"}
     ).json()["id"]

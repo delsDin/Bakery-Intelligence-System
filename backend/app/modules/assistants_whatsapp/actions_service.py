@@ -6,12 +6,16 @@ proposer puis confirmer des modifications effectuées par l'assistant interne
 sous contrôle RBAC et journalisation d'audit.
 """
 
+import calendar
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import re
 import unicodedata
 from typing import Any
+from zoneinfo import ZoneInfo
+
+LOCAL_TZ = ZoneInfo("Africa/Porto-Novo")
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -350,7 +354,8 @@ def parse_requested_date_text(
 
     Retourne (requested_datetime_utc, requested_slot, error_message).
     """
-    now = datetime.now(timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    now = now_utc.astimezone(LOCAL_TZ)
     norm = _normalize(raw_text)
     target_date = None
     hour: int | None = None
@@ -411,11 +416,17 @@ def parse_requested_date_text(
         if dom_match:
             day = int(dom_match.group(1))
             try:
-                candidate = now.date().replace(day=day)
-                if candidate < now.date():
+                max_day = calendar.monthrange(now.year, now.month)[1]
+                if day > max_day:
                     next_month = now.month + 1 if now.month < 12 else 1
                     next_year = now.year if now.month < 12 else now.year + 1
-                    candidate = candidate.replace(year=next_year, month=next_month)
+                    candidate = now.date().replace(year=next_year, month=next_month, day=day)
+                else:
+                    candidate = now.date().replace(day=day)
+                    if candidate < now.date():
+                        next_month = now.month + 1 if now.month < 12 else 1
+                        next_year = now.year if now.month < 12 else now.year + 1
+                        candidate = now.date().replace(year=next_year, month=next_month, day=day)
                 target_date = candidate
             except ValueError:
                 return None, None, "Ce jour du mois n'est pas valide. Indiquez par exemple 'demain 14h' ou 'le 20 à 16h'."
@@ -443,16 +454,17 @@ def parse_requested_date_text(
     else:
         slot_label = f"{hour:02d}h{minute:02d}"
 
-    target_dt = datetime(
+    target_dt_local = datetime(
         target_date.year,
         target_date.month,
         target_date.day,
         hour,
         minute,
-        tzinfo=timezone.utc,
+        tzinfo=LOCAL_TZ,
     )
+    target_dt = target_dt_local.astimezone(timezone.utc)
 
-    if target_dt < now - timedelta(minutes=5):
+    if target_dt < now_utc - timedelta(minutes=5):
         return None, None, "Cette date est déjà passée. Merci d'indiquer une date et une heure à venir."
 
     cfg = db.get(ShopSettings, 1)
@@ -479,12 +491,13 @@ def parse_requested_date_text(
                 if prod is not None:
                     max_prep = max(max_prep, int(prod.min_prep_hours or 0))
             required_hours = max(max_prep, int(cfg.min_order_hours or 0))
-            earliest = now + timedelta(hours=required_hours)
+            earliest = now_utc + timedelta(hours=required_hours)
             if target_dt < earliest:
+                earliest_local = earliest.astimezone(LOCAL_TZ)
                 return (
                     None,
                     None,
-                    f"Un délai minimum de {required_hours}h est requis (disponible à partir du {earliest.strftime('%d/%m à %Hh%M')}).",
+                    f"Un délai minimum de {required_hours}h est requis (disponible à partir du {earliest_local.strftime('%d/%m à %Hh%M')}).",
                 )
 
     return target_dt, slot_label, None
@@ -604,6 +617,7 @@ def _advance_order_draft(
     channel: str,
 ) -> dict[str, Any]:
     """Fait avancer la session vers la prochaine information manquante ou le récapitulatif."""
+    session.expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
     customizable = _get_draft_customizable_options(db, draft)
     if customizable and not draft.get("customization_done"):
         session.draft_json = json.dumps(draft)
@@ -738,7 +752,8 @@ def _advance_order_draft(
 
 def _get_active_customer_session(db: Session, customer_id: int, channel: str) -> AssistantSession | None:
     """Retourne la session conversationnelle active et non expirée d'un client."""
-    now = datetime.now(timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    now = now_utc.astimezone(LOCAL_TZ)
     session = db.scalar(
         select(AssistantSession)
         .where(
@@ -1054,6 +1069,10 @@ def _process_address_step(
 
     # 4. Position GPS WhatsApp [GPS:lat,lon] ou adresse texte classique
     lat, lon, cleaned_addr = _parse_gps_tag(raw_input)
+    if lat is not None and lon is not None and cleaned_addr.startswith("Position GPS"):
+        geocoded = location_service.reverse_geocode_nominatim(lat, lon)
+        if geocoded:
+            cleaned_addr = geocoded
     if len(cleaned_addr) < 3:
         return {
             "assistant": "customer",
@@ -1232,15 +1251,30 @@ def try_handle_customer_order_flow(
                 else ""
             )
             if draft.get("has_custom_quote_items"):
+                from app.modules.assistants_whatsapp import escalation_service
+
+                escalation_service._notify_escalation_recipients(
+                    db,
+                    customer=customer,
+                    title=f"Devis sur mesure requis ({order.reference})",
+                    alert_text=(
+                        f"Nouvelle commande sur mesure {order.reference} à chiffrer. "
+                        f"Client : {recipient_name} ({contact_phone}). "
+                        f"Articles : {draft.get('summary') or 'Sur mesure'}."
+                    ),
+                )
                 created_answer = (
                     f"Votre commande sur mesure {order.reference} est enregistrée ! "
-                    f"Un membre de l'atelier va confirmer le tarif définitif avec vous rapidement.{pin_part}"
+                    f"Un membre de l'atelier a été notifié et va confirmer le tarif définitif avec vous rapidement.{pin_part}"
                 )
+                post_suggestions = ["Où en sont mes commandes ?", "Quels sont vos horaires ?"]
             else:
                 created_answer = (
                     f"Votre commande {order.reference} est enregistrée pour un total de "
-                    f"{float(order.total_amount):.0f} FCFA.{pin_part}"
+                    f"{float(order.total_amount):.0f} FCFA.{pin_part} "
+                    "Vous pouvez régler par Mobile Money en répondant 'Payer ma commande' ou en espèces à la remise."
                 )
+                post_suggestions = ["Payer ma commande", "Où en sont mes commandes ?"]
             return {
                 "assistant": "customer",
                 "intent": "order_created",
@@ -1253,7 +1287,7 @@ def try_handle_customer_order_flow(
                     "has_custom_quote_items": bool(draft.get("has_custom_quote_items")),
                     "delivery_pin": order.delivery.delivery_pin if order.delivery else None,
                 },
-                "suggestions": ["Où en sont mes commandes ?", "Quels sont vos horaires ?"],
+                "suggestions": post_suggestions,
             }
 
         # Application d'un code promotionnel avant confirmation
@@ -1422,9 +1456,10 @@ def try_handle_customer_order_flow(
             }
         draft = json.loads(active_session.draft_json)
         draft["recipient_name"] = raw_name
-        first, last = _split_full_name(raw_name)
-        customer.first_name = first
-        customer.last_name = last
+        if (customer.last_name or "").strip().lower() in ("", "whatsapp", "atelier", "test"):
+            first, last = _split_full_name(raw_name)
+            customer.first_name = first
+            customer.last_name = last
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
     # Étape 2d : collecte du numéro d'appel
@@ -1907,9 +1942,10 @@ def apply_structured_order_action(
                 "suggestions": ["Annuler"],
             }
         draft["recipient_name"] = raw_name
-        first, last = _split_full_name(raw_name)
-        customer.first_name = first
-        customer.last_name = last
+        if (customer.last_name or "").strip().lower() in ("", "whatsapp", "atelier", "test"):
+            first, last = _split_full_name(raw_name)
+            customer.first_name = first
+            customer.last_name = last
         return _advance_order_draft(db, active_session, draft, customer, channel)
 
     if action == "set_phone":
@@ -2249,7 +2285,8 @@ def purge_expired_assistant_records(db: Session) -> dict[str, int]:
     from sqlalchemy import CursorResult, delete
     from typing import cast
 
-    now = datetime.now(timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    now = now_utc.astimezone(LOCAL_TZ)
     res_sessions = cast(
         CursorResult[Any],
         db.execute(delete(AssistantSession).where(AssistantSession.expires_at < now)),
