@@ -701,6 +701,7 @@ def update_assistant_markdown_file(
             key=f"assistant_files/{kind}/{filename}",
             content_type="text/markdown; charset=utf-8",
             cache_control="no-cache",
+            private=True,
         )
     db.add(
         AuditLog(
@@ -721,14 +722,14 @@ def sync_assistant_files_from_r2() -> int:
     if not storage_service.is_r2_configured():
         return 0
     synced = 0
-    for key in storage_service.list_keys("assistant_files"):
+    for key in storage_service.list_keys("assistant_files", private=True):
         parts = key.split("/")
         if len(parts) != 3 or parts[0] != "assistant_files":
             continue
         kind, filename = parts[1], parts[2]
         if kind not in ("prompts", "knowledge") or not SAFE_MD_FILENAME_RE.match(filename):
             continue
-        raw = storage_service.get_bytes(key)
+        raw = storage_service.get_bytes(key, private=True)
         if raw is None:
             continue
         target_dir = (ASSISTANT_MODULE_DIR / kind).resolve()

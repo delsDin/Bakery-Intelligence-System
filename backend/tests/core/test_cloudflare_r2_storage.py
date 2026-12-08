@@ -24,24 +24,26 @@ class _FakeR2Client:
     """Simule un bucket S3 Cloudflare R2 en mémoire pour les tests."""
 
     def __init__(self):
-        self.objects: dict[str, tuple[bytes, str]] = {}
+        self.objects: dict[tuple[str, str], tuple[bytes, str]] = {}
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, ContentType: str = "", CacheControl: str = ""):
-        self.objects[Key] = (Body, ContentType)
+        self.objects[(Bucket, Key)] = (Body, ContentType)
         return {"ETag": "fake"}
 
     def get_object(self, *, Bucket: str, Key: str):
-        if Key not in self.objects:
-            raise KeyError(Key)
-        return {"Body": _FakeR2Body(self.objects[Key][0])}
+        if (Bucket, Key) not in self.objects:
+            raise KeyError((Bucket, Key))
+        return {"Body": _FakeR2Body(self.objects[(Bucket, Key)][0])}
 
     def delete_object(self, *, Bucket: str, Key: str):
-        self.objects.pop(Key, None)
+        self.objects.pop((Bucket, Key), None)
         return {}
 
     def list_objects_v2(self, *, Bucket: str, Prefix: str = ""):
         return {
-            "Contents": [{"Key": k} for k in sorted(self.objects) if k.startswith(Prefix)],
+            "Contents": [
+                {"Key": k} for (b, k) in sorted(self.objects) if b == Bucket and k.startswith(Prefix)
+            ],
         }
 
 
@@ -52,6 +54,7 @@ def _enable_fake_r2(monkeypatch) -> _FakeR2Client:
     monkeypatch.setattr(settings, "R2_ACCESS_KEY_ID", "key123")
     monkeypatch.setattr(settings, "R2_SECRET_ACCESS_KEY", "sec123")
     monkeypatch.setattr(settings, "R2_BUCKET_NAME", "bakery-media")
+    monkeypatch.setattr(settings, "R2_PRIVATE_BUCKET_NAME", "bakery-private")
     monkeypatch.setattr(settings, "R2_PUBLIC_BASE_URL", "https://pub-test.r2.dev")
     monkeypatch.setattr(storage_service, "_get_r2_client", lambda: fake)
     return fake
@@ -86,12 +89,19 @@ def test_storage_service_local_and_r2_modes(tmp_path, monkeypatch):
     assert storage_service.get_bytes("custom_orders/1/test.png") is None
 
     fake = _enable_fake_r2(monkeypatch)
-    r2_url = storage_service.upload_bytes(b"hello-r2", key="custom_orders/2/cake.webp", content_type="image/webp")
-    assert r2_url == "https://pub-test.r2.dev/custom_orders/2/cake.webp"
-    assert "custom_orders/2/cake.webp" in fake.objects
-    assert storage_service.get_bytes("custom_orders/2/cake.webp") == b"hello-r2"
+    r2_url = storage_service.upload_bytes(b"hello-r2", key="products/cake.webp", content_type="image/webp")
+    assert r2_url == "https://pub-test.r2.dev/products/cake.webp"
+    assert ("bakery-media", "products/cake.webp") in fake.objects
+    assert storage_service.get_bytes("products/cake.webp") == b"hello-r2"
     assert storage_service.delete_object(r2_url) is True
-    assert "custom_orders/2/cake.webp" not in fake.objects
+    assert ("bakery-media", "products/cake.webp") not in fake.objects
+
+    priv_url = storage_service.upload_bytes(b"secret-img", key="custom_orders/2/cake.webp", content_type="image/webp", private=True)
+    assert priv_url == "/api/media/private/custom_orders/2/cake.webp"
+    assert ("bakery-private", "custom_orders/2/cake.webp") in fake.objects
+    assert storage_service.get_bytes("custom_orders/2/cake.webp", private=True) == b"secret-img"
+    assert storage_service.delete_object(priv_url, private=True) is True
+    assert ("bakery-private", "custom_orders/2/cake.webp") not in fake.objects
 
 
 def test_whatsapp_custom_order_archives_reference_image_on_r2(client, monkeypatch):
@@ -172,11 +182,17 @@ def test_whatsapp_custom_order_archives_reference_image_on_r2(client, monkeypatc
         assert resp.status_code == 200
         return resp.json()["replies"][0]
 
-    # 1. Envoi photo modèle -> archivée dans Cloudflare R2
+    # 1. Envoi photo modèle -> archivée dans le bucket privé Cloudflare R2
     r_img = _send({"type": "image", "image": {"id": "img-r2-1", "caption": "Vous faites ce gâteau ?"}})
     ref_url = r_img["data"]["reference_image_url"]
-    assert ref_url.startswith("https://pub-test.r2.dev/custom_orders/")
-    assert len(fake_r2.objects) == 1
+    assert ref_url.startswith("/api/media/private/custom_orders/")
+    assert any(b == "bakery-private" and k.startswith("custom_orders/") for (b, k) in fake_r2.objects)
+
+    # Accès refusé sans authentification, autorisé pour le personnel connecté
+    assert client.get(ref_url).status_code == 401
+    priv_resp = client.get(ref_url, headers=admin_headers)
+    assert priv_resp.status_code == 200
+    assert priv_resp.headers["content-type"] == "image/png"
 
     # 2. Lancement commande sur mesure (one-shot -> awaiting_confirmation) puis confirmation
     r_start = _send({"type": "text", "text": {"body": "Oui je le veux"}})
@@ -212,9 +228,9 @@ def test_catalog_upload_and_assistant_md_sync_with_r2(client, monkeypatch):
     assert up.status_code == 201
     url = up.json()["url"]
     assert url.startswith("https://pub-test.r2.dev/products/")
-    assert any(k.startswith("products/") and k.endswith(".webp") for k in fake_r2.objects)
+    assert any(b == "bakery-media" and k.startswith("products/") and k.endswith(".webp") for (b, k) in fake_r2.objects)
 
-    # Synchro fichier Markdown assistant vers R2
+    # Synchro fichier Markdown assistant vers le bucket privé R2
     from app.modules.assistants_whatsapp.assistant_router import ASSISTANT_MODULE_DIR, sync_assistant_files_from_r2
 
     test_md = ASSISTANT_MODULE_DIR / "knowledge" / "test_r2_sync_tmp.md"
@@ -225,7 +241,7 @@ def test_catalog_upload_and_assistant_md_sync_with_r2(client, monkeypatch):
             json={"content": "Titre: Test R2\nContenu persistant."},
         )
         assert put_resp.status_code == 200
-        assert "assistant_files/knowledge/test_r2_sync_tmp.md" in fake_r2.objects
+        assert ("bakery-private", "assistant_files/knowledge/test_r2_sync_tmp.md") in fake_r2.objects
 
         # Simulation redémarrage conteneur vierge : on supprime localement puis on resynchronise depuis R2
         test_md.unlink()

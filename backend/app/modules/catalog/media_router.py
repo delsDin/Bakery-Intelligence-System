@@ -5,11 +5,12 @@ produits, promotions ou réalisations (compressées en WebP) et aux visiteurs
 de consulter la galerie publique des réalisations.
 """
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import get_current_staff, require_permission
+from app.core import storage_service
 from app.core.database import get_db
 from app.models import AuditLog, Product, User
 from app.modules.catalog import service as media_service
@@ -132,6 +133,33 @@ def list_gallery_images(
     """Retourne la liste publique paginée des photos de réalisations disponibles dans la galerie."""
     items = media_service.list_folder_images("gallery")[skip : skip + limit]
     return [GalleryItemOut(**item) for item in items]
+
+
+PRIVATE_MEDIA_PREFIXES = ("custom_orders/", "proofs/", "invoices/")
+PRIVATE_MIME_MAP = {
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".pdf": "application/pdf",
+}
+
+
+@router.get("/private/{key:path}")
+def get_private_media_object(
+    key: str,
+    _: User = Depends(get_current_staff),
+):
+    """Sert un fichier privé (photo modèle sur mesure, preuve de livraison, facture) au personnel authentifié."""
+    clean_k = storage_service._clean_key(key)
+    if not clean_k or not clean_k.startswith(PRIVATE_MEDIA_PREFIXES):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès au fichier privé non autorisé")
+    raw = storage_service.get_bytes(clean_k, private=True)
+    if raw is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fichier privé introuvable")
+    ext = "." + clean_k.rsplit(".", 1)[-1].lower() if "." in clean_k else ""
+    media_type = PRIVATE_MIME_MAP.get(ext, "application/octet-stream")
+    return Response(content=raw, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.delete("/{folder}/{filename}", status_code=status.HTTP_204_NO_CONTENT)

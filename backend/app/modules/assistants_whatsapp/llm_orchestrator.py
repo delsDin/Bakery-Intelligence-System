@@ -1511,6 +1511,7 @@ def answer_whatsapp_customer_image(
             image_bytes,
             key=f"custom_orders/{customer.id}/{uuid.uuid4().hex}.{ext}",
             content_type=(mime_type or "image/jpeg").split(";", 1)[0].strip().lower(),
+            private=True,
         )
         actions_service.record_customer_reference_image(db, customer.id, stored_ref_image_url)
     except Exception as exc:

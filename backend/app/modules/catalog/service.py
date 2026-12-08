@@ -118,11 +118,13 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
         ) from exc
 
     filename = f"{secrets.token_hex(12)}.webp"
+    is_private = safe_folder == "proofs"
     if storage_service.is_r2_configured():
         public_url = storage_service.upload_bytes(
             webp_bytes,
             key=f"{safe_folder}/{filename}",
             content_type="image/webp",
+            private=is_private,
         )
     else:
         target_dir = get_media_root() / safe_folder
@@ -193,7 +195,7 @@ def delete_image(folder: str, filename: str) -> None:
         )
 
     if storage_service.is_r2_configured():
-        storage_service.delete_object(f"{safe_folder}/{filename}")
+        storage_service.delete_object(f"{safe_folder}/{filename}", private=(safe_folder == "proofs"))
         return
 
     target_path = (get_media_root() / safe_folder / filename).resolve()

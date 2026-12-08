@@ -24,6 +24,7 @@ def client():
     settings.EMAIL_ENABLED = False
     settings.SMS_ENABLED = False
     settings.MOBILE_MONEY_ENABLED = False
+    settings.R2_ENABLED = False
     login_rate_limiter.reset()
     assistant_rate_limiter.reset()
     tracking_rate_limiter.reset()
