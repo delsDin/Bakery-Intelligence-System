@@ -2612,6 +2612,52 @@
         }
       }
     },
+    "/api/media/private/{key}": {
+      "get": {
+        "tags": [
+          "Médias et Galerie"
+        ],
+        "summary": "Get Private Media Object",
+        "description": "Sert un fichier privé (photo modèle sur mesure, preuve de livraison, facture) au personnel authentifié.",
+        "operationId": "get_private_media_object_api_media_private__key__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media/{folder}/{filename}": {
       "delete": {
         "tags": [
@@ -8430,6 +8476,684 @@
         ]
       }
     },
+    "/api/assistant/escalation-recipients": {
+      "get": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "List Escalation Recipients",
+        "description": "Liste les membres du personnel explicitement autorisés à recevoir les escalades.",
+        "operationId": "list_escalation_recipients_api_assistant_escalation_recipients_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EscalationRecipientOut"
+                  },
+                  "title": "Response List Escalation Recipients Api Assistant Escalation Recipients Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Upsert Escalation Recipient",
+        "description": "Inscrit ou met à jour un membre du personnel comme destinataire d'escalade.",
+        "operationId": "upsert_escalation_recipient_api_assistant_escalation_recipients_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscalationRecipientUpsert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EscalationRecipientOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/escalation-recipients/{user_id}": {
+      "delete": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Delete Escalation Recipient",
+        "description": "Retire un membre du personnel de la liste des destinataires d'escalade.",
+        "operationId": "delete_escalation_recipient_api_assistant_escalation_recipients__user_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EscalationRecipientDeleteOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/handoffs": {
+      "get": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "List Active Human Handoffs",
+        "description": "Liste les prises en charge humaines actives (silence du bot en cours).",
+        "operationId": "list_active_human_handoffs_api_assistant_handoffs_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HumanHandoffOut"
+                  },
+                  "title": "Response List Active Human Handoffs Api Assistant Handoffs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/handoffs/{customer_id}/resume": {
+      "post": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Resume Assistant For Customer",
+        "description": "Réactive manuellement l'assistant WhatsApp pour un client après prise en charge humaine.",
+        "operationId": "resume_assistant_for_customer_api_assistant_handoffs__customer_id__resume_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HumanHandoffResumeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations/{customer_id}": {
+      "get": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Get Customer Conversation History",
+        "description": "Consulte l'historique conversationnel persistant d'un client (paginé).",
+        "operationId": "get_customer_conversation_history_api_assistant_conversations__customer_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConversationMessageOut"
+                  },
+                  "title": "Response Get Customer Conversation History Api Assistant Conversations  Customer Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Erase Customer Conversation Memory",
+        "description": "Efface les messages et préférences mémorisées d'un client (droit à l'effacement RGPD).",
+        "operationId": "erase_customer_conversation_memory_api_assistant_conversations__customer_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerMemoryEraseOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/conversations": {
+      "get": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "List Recent Conversations",
+        "description": "Liste les fils conversationnels récents (paginés SQL) avec statut de prise en charge humaine.",
+        "operationId": "list_recent_conversations_api_assistant_conversations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "default": 30,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConversationThreadOut"
+                  },
+                  "title": "Response List Recent Conversations Api Assistant Conversations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/handoffs/{customer_id}/reply": {
+      "post": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Reply To Customer From Dashboard",
+        "description": "Envoie une réponse humaine WhatsApp depuis le dashboard et l'enregistre dans le fil client.",
+        "operationId": "reply_to_customer_from_dashboard_api_assistant_handoffs__customer_id__reply_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffReplyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/handoffs/{customer_id}/pause": {
+      "post": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Pause Bot For Customer From Dashboard",
+        "description": "Met manuellement l'assistant en pause pour un client afin qu'un humain prenne le relais.",
+        "operationId": "pause_bot_for_customer_from_dashboard_api_assistant_handoffs__customer_id__pause_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffPauseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/files": {
+      "get": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "List Assistant Markdown Files",
+        "description": "Liste les fichiers prompts et fiches de connaissances Markdown de l'assistant.",
+        "operationId": "list_assistant_markdown_files_api_assistant_files_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AssistantMarkdownFileOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Assistant Markdown Files Api Assistant Files Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/assistant/files/{kind}/{filename}": {
+      "put": {
+        "tags": [
+          "Assistants Intelligents"
+        ],
+        "summary": "Update Assistant Markdown File",
+        "description": "Met à jour un fichier prompt ou fiche de connaissances Markdown sans redéploiement.",
+        "operationId": "update_assistant_markdown_file_api_assistant_files__kind___filename__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Filename"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantMarkdownFileUpdateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantMarkdownFileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/webhooks/whatsapp": {
       "get": {
         "tags": [
@@ -8684,12 +9408,52 @@
         "title": "AssistantEngineStatusOut",
         "description": "État opérationnel des moteurs WhatsApp hybrides (multi-LLM + métier)."
       },
+      "AssistantMarkdownFileOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "filename",
+          "content"
+        ],
+        "title": "AssistantMarkdownFileOut",
+        "description": "Fichier Markdown (prompt ou fiche de connaissances) éditable par l'administrateur."
+      },
+      "AssistantMarkdownFileUpdateIn": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "AssistantMarkdownFileUpdateIn",
+        "description": "Contenu mis à jour d'un fichier prompt ou fiche de connaissances."
+      },
       "AssistantQuestionRequest": {
         "properties": {
           "question": {
             "type": "string",
             "maxLength": 500,
-            "minLength": 2,
+            "minLength": 1,
             "title": "Question"
           }
         },
@@ -9352,6 +10116,89 @@
         ],
         "title": "ChangePasswordRequest",
         "description": "Requête de changement de mot de passe pour un compte authentifié."
+      },
+      "ConversationMessageOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "customer_id",
+          "channel",
+          "role",
+          "content",
+          "created_at"
+        ],
+        "title": "ConversationMessageOut",
+        "description": "Message enregistré dans le fil conversationnel d'un client."
+      },
+      "ConversationThreadOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "customer_name": {
+            "type": "string",
+            "title": "Customer Name"
+          },
+          "customer_phone": {
+            "type": "string",
+            "title": "Customer Phone"
+          },
+          "last_message": {
+            "type": "string",
+            "title": "Last Message"
+          },
+          "last_role": {
+            "type": "string",
+            "title": "Last Role"
+          },
+          "last_message_at": {
+            "type": "string",
+            "title": "Last Message At"
+          },
+          "handoff_active": {
+            "type": "boolean",
+            "title": "Handoff Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "customer_phone",
+          "last_message",
+          "last_role",
+          "last_message_at",
+          "handoff_active"
+        ],
+        "title": "ConversationThreadOut",
+        "description": "Résumé d'un fil conversationnel client pour la boîte de réception humaine."
       },
       "CourierCreate": {
         "properties": {
@@ -10063,6 +10910,40 @@
         "title": "CustomerLoginRequest",
         "description": "Identifiants de connexion d'un client par téléphone."
       },
+      "CustomerMemoryEraseOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "deleted_messages": {
+            "type": "integer",
+            "title": "Deleted Messages"
+          },
+          "deleted_sessions": {
+            "type": "integer",
+            "title": "Deleted Sessions",
+            "default": 0
+          },
+          "deleted_addresses": {
+            "type": "integer",
+            "title": "Deleted Addresses",
+            "default": 0
+          },
+          "preferences_cleared": {
+            "type": "boolean",
+            "title": "Preferences Cleared"
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "deleted_messages",
+          "preferences_cleared"
+        ],
+        "title": "CustomerMemoryEraseOut",
+        "description": "Confirmation d'effacement RGPD de la mémoire conversationnelle d'un client."
+      },
       "CustomerOut": {
         "properties": {
           "id": {
@@ -10618,6 +11499,28 @@
             ],
             "title": "Zone"
           },
+          "destination_latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Latitude"
+          },
+          "destination_longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Longitude"
+          },
           "instructions": {
             "anyOf": [
               {
@@ -11049,6 +11952,117 @@
         ],
         "title": "DiscountType",
         "description": "Type de réduction applicable sur une promotion."
+      },
+      "EscalationRecipientDeleteOut": {
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted",
+          "user_id"
+        ],
+        "title": "EscalationRecipientDeleteOut",
+        "description": "Confirmation de suppression d'un destinataire d'escalade."
+      },
+      "EscalationRecipientOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles"
+          },
+          "notify_whatsapp": {
+            "type": "boolean",
+            "title": "Notify Whatsapp"
+          },
+          "notify_in_app": {
+            "type": "boolean",
+            "title": "Notify In App"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "full_name",
+          "email",
+          "roles",
+          "notify_whatsapp",
+          "notify_in_app",
+          "is_active"
+        ],
+        "title": "EscalationRecipientOut",
+        "description": "Destinataire d'escalade humaine enregistré en base."
+      },
+      "EscalationRecipientUpsert": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "notify_whatsapp": {
+            "type": "boolean",
+            "title": "Notify Whatsapp",
+            "default": true
+          },
+          "notify_in_app": {
+            "type": "boolean",
+            "title": "Notify In App",
+            "default": true
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "title": "EscalationRecipientUpsert",
+        "description": "Ajout ou mise à jour d'un membre autorisé à recevoir les escalades humaines."
       },
       "EvaluateForecastsOut": {
         "properties": {
@@ -11675,6 +12689,35 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HandoffPauseIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Reason",
+            "default": "prise_en_charge_manuelle_dashboard"
+          }
+        },
+        "type": "object",
+        "title": "HandoffPauseIn",
+        "description": "Raison optionnelle de mise en pause manuelle du bot pour un client."
+      },
+      "HandoffReplyIn": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "HandoffReplyIn",
+        "description": "Message envoyé directement par un humain au client depuis le dashboard."
+      },
       "HealthCheckOut": {
         "properties": {
           "status": {
@@ -11698,6 +12741,85 @@
         ],
         "title": "HealthCheckOut",
         "description": "État de disponibilité de l'API et de la base de données."
+      },
+      "HumanHandoffOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "customer_name": {
+            "type": "string",
+            "title": "Customer Name"
+          },
+          "customer_phone": {
+            "type": "string",
+            "title": "Customer Phone"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "last_customer_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Customer Message"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "escalated_at": {
+            "type": "string",
+            "title": "Escalated At"
+          },
+          "auto_resume_at": {
+            "type": "string",
+            "title": "Auto Resume At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "customer_id",
+          "customer_name",
+          "customer_phone",
+          "reason",
+          "status",
+          "escalated_at",
+          "auto_resume_at"
+        ],
+        "title": "HumanHandoffOut",
+        "description": "Prise en charge humaine active d'un client WhatsApp."
+      },
+      "HumanHandoffResumeOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "resumed_handoffs": {
+            "type": "integer",
+            "title": "Resumed Handoffs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id",
+          "resumed_handoffs"
+        ],
+        "title": "HumanHandoffResumeOut",
+        "description": "Résultat de la réactivation manuelle du bot pour un client."
       },
       "IngredientCreate": {
         "properties": {
@@ -12862,8 +13984,39 @@
       "OrderItemCreate": {
         "properties": {
           "product_id": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Product Id"
+          },
+          "custom_product_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Product Name"
+          },
+          "custom_specifications": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Specifications"
           },
           "quantity": {
             "type": "integer",
@@ -12889,12 +14042,21 @@
               }
             ],
             "title": "Custom Message"
+          },
+          "reference_image_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Image Url"
           }
         },
         "type": "object",
-        "required": [
-          "product_id"
-        ],
         "title": "OrderItemCreate"
       },
       "OrderItemOut": {
@@ -12951,6 +14113,17 @@
               }
             ],
             "title": "Custom Message"
+          },
+          "reference_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Image Url"
           },
           "line_total": {
             "type": "string",
@@ -16899,7 +18072,7 @@
           "whatsapp_rule_assistant_enabled": {
             "type": "boolean",
             "title": "Whatsapp Rule Assistant Enabled",
-            "default": true
+            "default": false
           },
           "whatsapp_llm_primary_provider": {
             "type": "string",
@@ -16922,6 +18095,11 @@
             "type": "integer",
             "title": "Whatsapp Llm Timeout Seconds",
             "default": 8
+          },
+          "whatsapp_enforce_min_delay": {
+            "type": "boolean",
+            "title": "Whatsapp Enforce Min Delay",
+            "default": false
           },
           "about_text": {
             "anyOf": [
@@ -17241,6 +18419,17 @@
               }
             ],
             "title": "Whatsapp Llm Timeout Seconds"
+          },
+          "whatsapp_enforce_min_delay": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Enforce Min Delay"
           },
           "about_text": {
             "anyOf": [

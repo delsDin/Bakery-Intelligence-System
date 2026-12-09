@@ -10,6 +10,10 @@ on:
       - main
       - backend
 
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-quality:
     runs-on: ubuntu-latest
@@ -28,12 +32,28 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Verify uv.lock is in sync with pyproject.toml
+        run: uv lock --check
 
       - name: Install backend dependencies from lockfile
         run: uv sync --frozen --extra dev
 
+      - name: Guard against committed .env secrets
+        working-directory: .
+        run: |
+          if git ls-files | grep -Eq '(^|/)\.env$'; then
+            echo "Erreur : un fichier .env est suivi par Git."
+            exit 1
+          fi
+
+      - name: Run Ruff critical syntax and undefined-name checks
+        run: uvx ruff check --select E9,F63,F7,F82 app tests
+
       - name: Run Pyright static type check
-        run: uvx pyright
+        run: uvx pyright --pythonpath .venv/bin/python
 
       - name: Verify Alembic migrations (upgrade, check, downgrade)
         run: |
@@ -48,4 +68,3 @@ jobs:
 
       - name: Run automated test suite
         run: .venv/bin/pytest -v
-
