@@ -121,4 +121,4 @@ Commandes utiles dans le CLI : `/status`, `/reset`, `/gps <lat> <lon>`, `/image 
 
 ### Suite de tests automatisés
 * `backend/tests/assistants_whatsapp/` (11 fichiers de tests dédiés) + `backend/tests/core/test_cloudflare_r2_storage.py`.
-* **Inventaire détaillé de toutes les fonctionnalités** : voir `documentation/modules/inventaires/inventaire_fonctionnalites_assistant.md`.
+* **Inventaire détaillé de toutes les fonctionnalités** : voir `documentation/modules/inventaires/assistant.md`.

@@ -157,3 +157,4 @@ Ce document recense de manière exhaustive **l'ensemble des fonctionnalités int
 68. **Sécurité anti-injection de prompt** : règles anti-injection explicites et isolation du nom client, de la mémoire client et des adresses extraites par balises `<customer_profile>`, `<customer_memory>`, `<extracted_location>`.
 69. **Simulateur CLI interactif local** (`backend/scripts/chat_assistant_cli.py`) : test complet en local du pipeline webhook (texte, `/gps`, `/image`, `/audio`, `/commande`, `/fin`, `/status`, `/reset`).
 70. **Couverture de tests automatisés** : 11 fichiers de tests dédiés dans `backend/tests/assistants_whatsapp/` + tests Cloudflare R2 dans `backend/tests/core/test_cloudflare_r2_storage.py`, validés en continu par GitHub Actions (`uv lock --check`, `ruff`, `pyright`, `alembic`, `pytest`).
+
