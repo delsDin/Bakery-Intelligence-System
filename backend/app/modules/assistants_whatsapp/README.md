@@ -77,8 +77,48 @@
 * **Audio (Groq Whisper)** : `GROQ_API_KEY`, `GROQ_API_BASE_URL`, `TRANSCRIPTION_MODEL`.
 * **Stockage Cloudflare R2 (photos sur mesure et synchro `.md`)** : `R2_ENABLED`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` (`bakery-media`), `R2_PRIVATE_BUCKET_NAME` (`bakery-private`), `R2_PUBLIC_BASE_URL`.
 
-## 6. Test interactif local et suite de tests
+## 6. Lancer le serveur et tester en local sur WhatsApp
 
-* **Simulateur CLI interactif** : `cd backend && .venv/bin/python scripts/chat_assistant_cli.py` (commandes `/status`, `/reset`, `/gps`, `/image`, `/audio`, `/commande`, `/fin`, `/quit`).
-* **Suite de tests automatisés** : `backend/tests/assistants_whatsapp/` (11 fichiers de tests dédiés) + `backend/tests/core/test_cloudflare_r2_storage.py`.
-* **Inventaire détaillé de toutes les fonctionnalités** : voir `documentation/inventaire_fonctionnalites_assistant.md`.
+### Option A : Test local rapide sans compte Meta (simulateur CLI)
+Permet de tester l'intégralité du pipeline webhook (LLM, commandes, GPS, images, vocaux, escalade, mode `/commande`) directement dans le terminal :
+
+```bash
+cd backend
+.venv/bin/python scripts/chat_assistant_cli.py
+```
+
+Commandes utiles dans le CLI : `/status`, `/reset`, `/gps <lat> <lon>`, `/image <chemin>`, `/audio <chemin>`, `/commande` ... `/fin`, `/quit`.
+
+### Option B : Test réel sur WhatsApp depuis votre machine locale
+1. **Renseigner `backend/.env`** :
+   * `WHATSAPP_ENABLED=true`
+   * `WHATSAPP_VERIFY_TOKEN=<votre_jeton_libre>`
+   * `WHATSAPP_APP_SECRET=<app_secret_meta>`
+   * `WHATSAPP_ACCESS_TOKEN=<token_meta_cloud_api>`
+   * `WHATSAPP_PHONE_NUMBER_ID=<phone_number_id_meta>`
+   * Au moins un fournisseur LLM configuré (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` ou `CUSTOM_LLM_*`) et `GROQ_API_KEY` pour les vocaux.
+2. **Appliquer les migrations et lancer le serveur FastAPI** :
+   ```bash
+   cd backend
+   .venv/bin/alembic upgrade head
+   .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   ```
+3. **Exposer le port 8000 en HTTPS** (Meta exige une URL HTTPS publique) :
+   * Avec `ngrok` :
+     ```bash
+     ngrok http 8000
+     ```
+   * Ou avec `cloudflared` (Cloudflare Tunnel gratuit) :
+     ```bash
+     cloudflared tunnel --url http://localhost:8000
+     ```
+4. **Mettre à jour `PUBLIC_BASE_URL` dans `backend/.env`** avec l'URL HTTPS générée (ex. `https://xxxx.ngrok-free.app`) si vous n'utilisez pas Cloudflare R2 pour les photos produits, puis redémarrer `uvicorn`.
+5. **Configurer le webhook dans Meta for Developers** (*WhatsApp > Configuration > Webhook*) :
+   * **URL de rappel** : `https://<votre-url-https>/api/webhooks/whatsapp`
+   * **Jeton de vérification** : exactement la valeur de `WHATSAPP_VERIFY_TOKEN`
+   * Cliquer sur *Vérifier et enregistrer*, puis s'abonner au champ **`messages`**.
+6. **Activer l'assistant IA** (si ce n'est pas déjà fait) via `PATCH /api/settings` (`{"whatsapp_llm_enabled": true}`) ou en envoyant `/atelier activer ia` depuis un numéro personnel admin.
+
+### Suite de tests automatisés
+* `backend/tests/assistants_whatsapp/` (11 fichiers de tests dédiés) + `backend/tests/core/test_cloudflare_r2_storage.py`.
+* **Inventaire détaillé de toutes les fonctionnalités** : voir `documentation/modules/inventaires/inventaire_fonctionnalites_assistant.md`.
