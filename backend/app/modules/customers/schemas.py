@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
-from app.core.security import normalize_phone
+from app.core.security import validate_e164_phone
 from app.modules.customers.models import NotificationChannel
 
 
@@ -126,8 +126,8 @@ class CustomerCreate(BaseModel):
     @field_validator("phone")
     @classmethod
     def clean_phone(cls, value: str) -> str:
-        """Normalise le numéro de téléphone au format E.164."""
-        return normalize_phone(value)
+        """Normalise et valide le numéro de téléphone au format E.164 strict."""
+        return validate_e164_phone(value)
 
 
 class CustomerUpdate(BaseModel):
@@ -213,7 +213,7 @@ class CustomerSelfOut(BaseModel):
     first_name: str
     last_name: str
     phone: str
-    email: EmailStr | None
+    email: str | None = None
     preferences: str | None
     preferred_channel: str | None = None
     marketing_opt_in: bool = False

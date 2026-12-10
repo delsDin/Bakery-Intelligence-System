@@ -54,13 +54,14 @@ Migrations Alembic associées (`backend/migrations/versions/`) :
 * `GET /api/notifications/channels-status` (`customers:notifications:read`) : état opérationnel des 4 canaux sans secret.
 * `GET /api/notifications` (`customers:notifications:read`) : liste paginée filtrable par `channel`, `status` (`NotificationStatus`), `customer_id`, `order_id` avec en-tête `X-Total-Count` (notifications staff sans `customer_id` réservées aux `admin`).
 * `POST /api/notifications` (`customers:notifications:send`) : envoi manuel sous rate limiting (`60` req/min), contrôle FK (`404`) et `AuditLog`.
-* `POST /api/notifications/{notification_id}/retry` (`customers:notifications:send`) : relance d'un échec avec incrément `retry_count`, cohérence prod/dev et `AuditLog`.
+* `POST /api/notifications/{notification_id}/retry` (`customers:notifications:send`) : relance d'un échec sous rate limiting (max 5 relances, interdit sur notifications masquées et notifications staff pour non-admins), incrément `retry_count`, cohérence prod/dev et `AuditLog`.
 
 ## 5. Règles métier et sécurité clés
 
 * **Zéro secret persisté en base** : les jetons de réinitialisation de mot de passe, codes OTP et PIN de livraison sont transmis uniquement au fournisseur externe via `sensitive_body` et masqués dans `notifications.message`.
 * **Rattachement protégé par OTP** : revendiquer une fiche client créée sans mot de passe (boutique, WhatsApp, invité) exige un OTP temporaire envoyé via `POST /api/auth/customer/claim/request` et validé lors de `POST /api/auth/customer/register`.
-* **Normalisation E.164 unifiée** : tous les numéros sont normalisés en `+<indicatif><numéro>` via `DEFAULT_COUNTRY_CODE` (`229` par défaut).
+* **Normalisation E.164 stricte** : tous les numéros sont normalisés et validés en `^\+\d{8,15}$` via `DEFAULT_COUNTRY_CODE` (`229` par défaut).
+* **Pagination CORS** : l'en-tête `X-Total-Count` est explicitement exposé par `CORSMiddleware`.
 * **Outbox post-commit asynchrone** : les notifications automatiques ne bloquent pas les transactions SQL et sont annulées automatiquement en cas de `rollback`.
 * **Respect du canal préféré et opt-in** : un seul canal externe actif est sollicité (selon `preferred_channel` et `whatsapp_opt_in`) en complément du canal `in_app`.
 

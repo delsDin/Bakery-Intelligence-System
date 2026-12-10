@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import re
+import secrets
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -69,6 +70,17 @@ def normalize_phone(raw_phone: str) -> str:
     if digits.startswith(cc) and len(digits) >= len(cc) + 6:
         return f"+{digits}"
     return f"+{cc}{digits}"
+
+
+_E164_PHONE_RE = re.compile(r"^\+\d{8,15}$")
+
+
+def validate_e164_phone(raw_phone: str) -> str:
+    """Normalise puis valide qu'un téléphone respecte le format E.164 (+ suivi de 8 à 15 chiffres)."""
+    normalized = normalize_phone(raw_phone)
+    if not _E164_PHONE_RE.match(normalized):
+        raise ValueError("Numéro de téléphone invalide (format E.164 attendu, 8 à 15 chiffres).")
+    return normalized
 
 
 def hash_password(password: str) -> str:
@@ -137,28 +149,41 @@ def create_password_reset_token(
     )
 
 
-def hash_phone_claim_otp(otp: str) -> str:
-    """Calcule un HMAC-SHA256 du code OTP lié à SECRET_KEY pour vérification sans stockage en clair."""
+def hash_phone_claim_phone(phone: str) -> str:
+    """Calcule un HMAC-SHA256 du numéro de téléphone lié à SECRET_KEY (évite toute fuite en clair dans le JWT)."""
     return hmac.new(
         settings.SECRET_KEY.encode("utf-8"),
-        otp.strip().encode("utf-8"),
+        f"phone:{phone.strip()}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def hash_phone_claim_otp(otp: str, *, jti: str = "", phone: str = "") -> str:
+    """Calcule un HMAC-SHA256 du code OTP lié au défi (jti), au téléphone et à SECRET_KEY."""
+    payload = f"otp:{jti}:{phone.strip()}:{otp.strip()}" if jti else otp.strip()
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        payload.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
 
 
 def create_phone_claim_token(
-    customer_id: int,
     phone: str,
     otp: str,
     expires_delta: timedelta | None = None,
 ) -> str:
-    """Génère un jeton signé temporaire pour vérifier la possession d'un numéro par OTP."""
+    """Génère un jeton signé temporaire à structure identique (sans ID client) pour vérification OTP."""
     delta = expires_delta or timedelta(minutes=10)
+    jti = secrets.token_hex(12)
     return _build_token(
-        subject=customer_id,
+        subject=jti,
         token_type="phone_claim_otp",
         expires_delta=delta,
-        extra_claims={"phone": phone, "otp_hash": hash_phone_claim_otp(otp)},
+        extra_claims={
+            "ph": hash_phone_claim_phone(phone),
+            "oh": hash_phone_claim_otp(otp, jti=jti, phone=phone),
+        },
     )
 
 

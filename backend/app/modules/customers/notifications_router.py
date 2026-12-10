@@ -138,11 +138,18 @@ def retry_notification(
     db: Session = Depends(get_db),
     staff: User = Depends(require_permission(NOTIFICATIONS_SEND)),
 ):
-    """Relance l'envoi d'une notification marquée en échec avec journalisation AuditLog."""
+    """Relance l'envoi d'une notification marquée en échec sous limite de débit, cloisonnement staff et AuditLog."""
+    rate_key = f"notif_send:{staff.id}"
+    notification_send_rate_limiter.check(
+        rate_key,
+        detail="Limite de débit atteinte pour l'envoi manuel de notifications. Réessayez dans une minute.",
+    )
+    notification_send_rate_limiter.record_failure(rate_key)
     notif = notification_service.retry_failed_notification(
         db=db,
         notification_id=notification_id,
         background_tasks=background_tasks,
+        is_admin=("admin" in staff.role_codes),
     )
     db.add(
         AuditLog(

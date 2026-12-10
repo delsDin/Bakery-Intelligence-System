@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 300
     ASSISTANT_RATE_LIMIT_MAX_REQUESTS: int = 30
     ASSISTANT_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    TRUSTED_PROXY_HOSTS: str = "127.0.0.1,::1,testclient"
 
     # Configuration du stockage local des médias compressés en WebP
     MEDIA_DIR: str = "media"

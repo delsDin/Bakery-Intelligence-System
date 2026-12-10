@@ -5,6 +5,7 @@ Revises: d2a9c4f18e73
 Create Date: 2026-12-10 19:55:00.000000
 """
 
+import os
 import re
 from typing import Sequence, Union
 
@@ -40,12 +41,13 @@ def _to_e164(raw_phone: str, default_cc: str = "229") -> str:
 def upgrade() -> None:
     """Normalise les téléphones existants en E.164 et ajoute un index unique sur lower(email)."""
     conn = op.get_bind()
+    default_cc = re.sub(r"\D", "", os.getenv("DEFAULT_COUNTRY_CODE", "229")) or "229"
     rows = conn.execute(sa.text("SELECT id, phone FROM customers ORDER BY id ASC")).fetchall()
     existing_phones = {row[1] for row in rows}
     for cust_id, raw_phone in rows:
         if not raw_phone:
             continue
-        normalized = _to_e164(str(raw_phone))
+        normalized = _to_e164(str(raw_phone), default_cc=default_cc)
         if normalized != raw_phone and normalized not in existing_phones:
             conn.execute(
                 sa.text("UPDATE customers SET phone = :phone WHERE id = :id"),
@@ -53,6 +55,23 @@ def upgrade() -> None:
             )
             existing_phones.discard(raw_phone)
             existing_phones.add(normalized)
+
+    # Normalise les e-mails existants et résout d'éventuels doublons de casse avant l'index unique
+    email_rows = conn.execute(
+        sa.text("SELECT id, email FROM customers WHERE email IS NOT NULL ORDER BY id ASC")
+    ).fetchall()
+    seen_emails: set[str] = set()
+    for cust_id, raw_email in email_rows:
+        norm_email = str(raw_email).strip().lower()
+        if norm_email in seen_emails:
+            conn.execute(sa.text("UPDATE customers SET email = NULL WHERE id = :id"), {"id": cust_id})
+        else:
+            seen_emails.add(norm_email)
+            if norm_email != raw_email:
+                conn.execute(
+                    sa.text("UPDATE customers SET email = :email WHERE id = :id"),
+                    {"email": norm_email, "id": cust_id},
+                )
 
     op.create_index(
         "uq_customers_email_lower",

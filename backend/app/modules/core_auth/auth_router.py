@@ -27,6 +27,7 @@ from app.core.security import (
     decode_access_token,
     hash_password,
     hash_phone_claim_otp,
+    hash_phone_claim_phone,
     normalize_phone,
     verify_password,
 )
@@ -53,12 +54,24 @@ from app.modules.core_auth.schemas import (
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
 
 
+def _trusted_proxy_hosts() -> set[str]:
+    """Retourne l'ensemble des hôtes proxy autorisés à fournir X-Forwarded-For."""
+    return {h.strip() for h in (settings.TRUSTED_PROXY_HOSTS or "").split(",") if h.strip()}
+
+
 def _client_ip(request: Request) -> str:
-    """Extrait l'adresse IP réelle du client en tenant compte du reverse proxy."""
+    """Extrait l'IP client sans faire confiance à X-Forwarded-For hors proxies de confiance."""
+    direct_host = request.client.host if request.client else "unknown"
     forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    trusted = _trusted_proxy_hosts()
+    if forwarded and direct_host in trusted:
+        hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+        for hop in reversed(hops):
+            if hop not in trusted:
+                return hop
+        if hops:
+            return hops[0]
+    return direct_host
 
 
 def _rate_key(request: Request, identifier: str) -> str:
@@ -164,14 +177,16 @@ def request_customer_phone_claim(
     db: Session = Depends(get_db),
 ):
     """Envoie un code OTP temporaire pour vérifier la possession d'un numéro avant rattachement d'une fiche."""
-    key = _rate_key(request, f"customer_claim:{payload.phone}")
-    login_rate_limiter.check(key)
-    login_rate_limiter.record_failure(key)
+    ip_key = _rate_key(request, f"customer_claim:{payload.phone}")
+    phone_global_key = f"global:customer_claim:{payload.phone}"
+    login_rate_limiter.check(ip_key)
+    login_rate_limiter.check(phone_global_key)
+    login_rate_limiter.record_failure(ip_key)
+    login_rate_limiter.record_failure(phone_global_key)
 
     generic_message = (
         "Si une fiche client sans mot de passe correspond à ce numéro, un code de vérification OTP a été envoyé."
     )
-    claim_token: str | None = None
     otp_code: str | None = None
 
     existing = db.scalar(
@@ -183,19 +198,11 @@ def request_customer_phone_claim(
     )
     if existing is not None:
         otp_code = f"{secrets.randbelow(1_000_000):06d}"
-        claim_token = create_phone_claim_token(
-            customer_id=existing.id,
-            phone=existing.phone,
-            otp=otp_code,
-        )
+        claim_token = create_phone_claim_token(phone=existing.phone, otp=otp_code)
         notification_service.notify_phone_claim_otp(db, customer=existing, otp_code=otp_code)
     else:
-        # Jeton opaque factice pour empêcher toute énumération de numéros existants
-        claim_token = create_phone_claim_token(
-            customer_id=0,
-            phone=payload.phone,
-            otp=secrets.token_hex(6),
-        )
+        # Structure JWT strictement identique (aucun ID client, secret aléatoire non-6-chiffres)
+        claim_token = create_phone_claim_token(phone=payload.phone, otp=secrets.token_hex(12))
 
     expose_debug = settings.ENVIRONMENT.lower() in ("development", "test")
     return CustomerClaimRequestOut(
@@ -233,31 +240,45 @@ def customer_register(payload: CustomerRegisterRequest, request: Request, db: Se
                     "avant de rattacher ce compte."
                 ),
             )
-        otp_key = _rate_key(request, f"customer_claim_verify:{payload.phone}")
-        login_rate_limiter.check(otp_key)
+        otp_ip_key = _rate_key(request, f"customer_claim_verify:{payload.phone}")
+        otp_global_key = f"global:customer_claim_verify:{payload.phone}"
+        login_rate_limiter.check(otp_ip_key)
+        login_rate_limiter.check(otp_global_key)
         try:
             claims = decode_access_token(payload.claim_token, expected_type="phone_claim_otp")
         except jwt.PyJWTError as exc:
-            login_rate_limiter.record_failure(otp_key)
+            login_rate_limiter.record_failure(otp_ip_key)
+            login_rate_limiter.record_failure(otp_global_key)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Jeton ou code OTP de vérification invalide ou expiré.",
             ) from exc
 
-        expected_hash = str(claims.get("otp_hash") or "")
-        provided_hash = hash_phone_claim_otp(payload.claim_otp)
+        jti = str(claims.get("sub") or "")
+        otp_jti_key = f"global:customer_claim_jti:{jti}"
+        login_rate_limiter.check(otp_jti_key)
+
+        expected_ph = str(claims.get("ph") or "")
+        expected_oh = str(claims.get("oh") or "")
+        provided_ph = hash_phone_claim_phone(existing.phone)
+        provided_oh = hash_phone_claim_otp(payload.claim_otp, jti=jti, phone=existing.phone)
         if (
-            str(claims.get("sub")) != str(existing.id)
-            or claims.get("phone") != existing.phone
-            or not expected_hash
-            or not hmac.compare_digest(expected_hash, provided_hash)
+            not jti
+            or not expected_ph
+            or not expected_oh
+            or not hmac.compare_digest(expected_ph, provided_ph)
+            or not hmac.compare_digest(expected_oh, provided_oh)
         ):
-            login_rate_limiter.record_failure(otp_key)
+            login_rate_limiter.record_failure(otp_ip_key)
+            login_rate_limiter.record_failure(otp_global_key)
+            login_rate_limiter.record_failure(otp_jti_key)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Jeton ou code OTP de vérification invalide ou expiré.",
             )
-        login_rate_limiter.reset(otp_key)
+        login_rate_limiter.reset(otp_ip_key)
+        login_rate_limiter.reset(otp_global_key)
+        login_rate_limiter.reset(otp_jti_key)
 
         if payload.email:
             norm_email = str(payload.email).strip().lower()
@@ -419,7 +440,11 @@ def request_password_reset(payload: PasswordResetRequest, request: Request, db: 
     else:
         normalized = normalize_phone(payload.identifier)
         customer = db.scalar(
-            select(Customer).where(Customer.phone == normalized, Customer.is_active.is_(True))
+            select(Customer).where(
+                Customer.phone == normalized,
+                Customer.is_active.is_(True),
+                Customer.password_hash.is_not(None),
+            )
         )
         if customer is not None:
             reset_token = create_password_reset_token(
@@ -473,7 +498,12 @@ def confirm_password_reset(payload: PasswordResetConfirmRequest, db: Session = D
 
     if account_type == "customer":
         customer = db.get(Customer, subject_id)
-        if customer is None or not customer.is_active or token_ver != customer.token_version:
+        if (
+            customer is None
+            or not customer.is_active
+            or customer.password_hash is None
+            or token_ver != customer.token_version
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Jeton de réinitialisation déjà utilisé ou invalide",

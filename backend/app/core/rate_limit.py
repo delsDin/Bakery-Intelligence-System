@@ -19,12 +19,27 @@ class SlidingWindowRateLimiter:
         window = self._window_seconds if self._window_seconds is not None else settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS
         return max_req, window
 
+    _MAX_TRACKED_KEYS = 10_000
+
     def _prune(self, key: str, now: float) -> deque[float]:
         _, window = self._get_limits()
-        bucket = self._attempts[key]
+        bucket = self._attempts.get(key)
+        if bucket is None:
+            return deque()
         while bucket and now - bucket[0] > window:
             bucket.popleft()
+        if not bucket:
+            self._attempts.pop(key, None)
+            return deque()
         return bucket
+
+    def _sweep_if_needed(self, now: float) -> None:
+        if len(self._attempts) <= self._MAX_TRACKED_KEYS:
+            return
+        _, window = self._get_limits()
+        expired_keys = [k for k, b in self._attempts.items() if not b or now - b[-1] > window]
+        for k in expired_keys:
+            self._attempts.pop(k, None)
 
     def check(self, key: str, detail: str = "Trop de tentatives. Veuillez réessayer plus tard.") -> None:
         now = time.monotonic()
@@ -38,8 +53,10 @@ class SlidingWindowRateLimiter:
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
+        self._sweep_if_needed(now)
         bucket = self._prune(key, now)
         bucket.append(now)
+        self._attempts[key] = bucket
 
     def reset(self, key: str | None = None) -> None:
         if key is None:

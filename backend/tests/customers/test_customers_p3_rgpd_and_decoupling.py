@@ -73,7 +73,7 @@ def test_p3_rgpd_self_and_staff_anonymization_preserves_orders_and_revokes_token
         assert c_row.is_active is False
         assert c_row.email is None
         assert c_row.password_hash is None
-        assert c_row.phone == f"+000000{cust_id:08d}"
+        assert c_row.phone == f"anon:{cust_id}"
         assert c_row.first_name == "Client"
         assert db.scalars(select(CustomerAddress).where(CustomerAddress.customer_id == cust_id)).all() == []
         assert db.scalars(select(Notification).where(Notification.customer_id == cust_id)).all() == []
@@ -148,13 +148,23 @@ def test_p3_audit_fixes_anti_enumeration_inactive_register_and_masked_retry_bloc
     assert "désactivé" in reg_inactive.json()["detail"].lower()
 
     # 3. Retry d'une notification de reset mot de passe en échec (message masqué) -> 400 Bad Request
+    reg_mail = client.post(
+        "/api/auth/customer/register",
+        json={
+            "first_name": "Reset",
+            "last_name": "Fail",
+            "phone": "97889955",
+            "email": "reset.fail@example.com",
+            "password": "Password123!",
+        },
+    )
+    assert reg_mail.status_code == 201
+    c_mail_id = client.get(
+        "/api/auth/customer/me",
+        headers={"Authorization": f"Bearer {reg_mail.json()['access_token']}"},
+    ).json()["id"]
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(settings, "EMAIL_ENABLED", False)
-    c_mail = client.post(
-        "/api/customers",
-        headers=admin_headers,
-        json={"first_name": "Reset", "last_name": "Fail", "phone": "97889955", "email": "reset.fail@example.com"},
-    ).json()
     assert (
         client.post(
             "/api/auth/password-reset/request",
@@ -163,7 +173,7 @@ def test_p3_audit_fixes_anti_enumeration_inactive_register_and_masked_retry_bloc
         == 200
     )
     notifs = client.get(
-        f"/api/notifications?customer_id={c_mail['id']}&status=echec",
+        f"/api/notifications?customer_id={c_mail_id}&status=echec",
         headers=admin_headers,
     ).json()
     assert len(notifs) == 1
@@ -229,6 +239,193 @@ def test_p3_preferences_protection_and_channel_live_consistency(client, monkeypa
     )
     assert notif.status_code == 201
     assert notif.json()["status"] == "simule"
+
+
+def test_independent_audit_security_and_pg_hardening(client, monkeypatch):
+    """Vérifie les correctifs de l'audit indépendant : anti-enum JWT, rate-limit OTP sans IP, reset bloqué, IDOR retry, E.164, fallback SMS, guest email."""
+    import base64
+    import json
+    from app.models import Delivery, NotificationChannel
+    from app.modules.customers import notification_service
+
+    admin_headers = _admin_headers(client)
+
+    # #5. Validation E.164 stricte après normalize_phone -> 422 sur lettres ou > 15 chiffres
+    assert (
+        client.post(
+            "/api/customers",
+            headers=admin_headers,
+            json={"first_name": "Bad", "last_name": "Phone", "phone": "abcdef"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/customers",
+            headers=admin_headers,
+            json={"first_name": "Long", "last_name": "Phone", "phone": "9" * 28},
+        ).status_code
+        == 422
+    )
+
+    # #2 & #3. Fiche sans mot de passe avec e-mail : password-reset bloqué + JWT claim_token sans ID client
+    pwless = client.post(
+        "/api/customers",
+        headers=admin_headers,
+        json={"first_name": "Sans", "last_name": "Mdp", "phone": "97990001", "email": "sans.mdp@example.com"},
+    ).json()
+    reset_pwless = client.post(
+        "/api/auth/password-reset/request",
+        json={"account_type": "customer", "identifier": "97990001"},
+    )
+    assert reset_pwless.status_code == 200
+    assert reset_pwless.json()["debug_reset_token"] is None
+
+    c_exist = client.post("/api/auth/customer/claim/request", json={"phone": "97990001"}).json()
+    c_unk = client.post("/api/auth/customer/claim/request", json={"phone": "97990002"}).json()
+    for tok in (c_exist["claim_token"], c_unk["claim_token"]):
+        payload_b64 = tok.split(".")[1] + "=="
+        decoded = json.loads(base64.urlsafe_b64decode(payload_b64))
+        assert set(decoded.keys()) == {"sub", "type", "iat", "exp", "ph", "oh"}
+        assert decoded["sub"] != "0"
+        assert decoded["sub"] != str(pwless["id"])
+
+    # #1. Rate limit OTP indépendant de X-Forwarded-For : bloqué après 5 essais même en changeant l'IP
+    for idx in range(settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS):
+        r = client.post(
+            "/api/auth/customer/register",
+            headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
+            json={
+                "first_name": "Sans",
+                "last_name": "Mdp",
+                "phone": "97990001",
+                "password": "Password123!",
+                "claim_token": c_exist["claim_token"],
+                "claim_otp": "000000" if c_exist["debug_otp"] != "000000" else "111111",
+            },
+        )
+        assert r.status_code == 400
+    blocked_otp = client.post(
+        "/api/auth/customer/register",
+        headers={"X-Forwarded-For": "198.51.100.99"},
+        json={
+            "first_name": "Sans",
+            "last_name": "Mdp",
+            "phone": "97990001",
+            "password": "Password123!",
+            "claim_token": c_exist["claim_token"],
+            "claim_otp": c_exist["debug_otp"],
+        },
+    )
+    assert blocked_otp.status_code == 429
+
+    # #4. IDOR sur POST /api/notifications/{id}/retry : un commercial reçoit 403 sur une notification staff (customer_id=None)
+    client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Comm Retry",
+            "email": "comm.retry@bakery.com",
+            "password": "Password123!",
+            "role_codes": ["commercial"],
+        },
+    )
+    comm_tok = client.post(
+        "/api/auth/staff/login",
+        json={"email": "comm.retry@bakery.com", "password": "Password123!"},
+    ).json()["access_token"]
+    comm_headers = {"Authorization": f"Bearer {comm_tok}"}
+
+    db_gen = client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        staff_notif = Notification(
+            customer_id=None,
+            channel=NotificationChannel.EMAIL,
+            title="Alerte Interne",
+            message="Contenu interne staff",
+            status="echec",
+        )
+        db.add(staff_notif)
+        db.commit()
+        staff_notif_id = staff_notif.id
+    finally:
+        db.close()
+
+    assert client.post(f"/api/notifications/{staff_notif_id}/retry", headers=comm_headers).status_code == 403
+
+    # #6. Fallback SMS sur password-reset quand EMAIL_ENABLED=False mais SMS actif
+    reg_fb = client.post(
+        "/api/auth/customer/register",
+        json={
+            "first_name": "Fall",
+            "last_name": "Back",
+            "phone": "97990033",
+            "email": "fall.back@example.com",
+            "password": "Password123!",
+        },
+    )
+    assert reg_fb.status_code == 201
+    sms_sent: list[str] = []
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", False)
+    monkeypatch.setattr(settings, "SMS_ENABLED", True)
+    monkeypatch.setattr(settings, "SMS_API_URL", "https://sms.test/send")
+    monkeypatch.setattr(settings, "SMS_API_KEY", "test-sms-key")
+    monkeypatch.setattr(
+        notification_service,
+        "dispatch_sms_http",
+        lambda to_phone, body: (sms_sent.append(body) or True, "sms_fb_1", None),
+    )
+    reset_fb = client.post(
+        "/api/auth/password-reset/request",
+        json={"account_type": "customer", "identifier": "97990033"},
+    )
+    assert reset_fb.status_code == 200
+    assert reset_fb.json()["debug_reset_token"] in sms_sent[0]
+
+    # #9 & #10. Commande invité avec e-mail en majuscules (collision casse -> 201 sans 500) + anonymisation PII livraison
+    cat_id = client.post("/api/categories", headers=admin_headers, json={"name": "Audit Cat", "slug": "audit-cat"}).json()["id"]
+    prod_id = client.post(
+        "/api/products",
+        headers=admin_headers,
+        json={"category_id": cat_id, "name": "Audit Cake", "slug": "audit-cake", "base_price": "4000", "min_prep_hours": 0},
+    ).json()["id"]
+    guest_ord = client.post(
+        "/api/orders/guest",
+        json={
+            "guest_first_name": "Guest",
+            "guest_last_name": "Case",
+            "guest_phone": "97990044",
+            "guest_email": "FALL.BACK@EXAMPLE.COM",
+            "reception_mode": "livraison",
+            "delivery": {
+                "recipient_name": "Guest Secret",
+                "recipient_phone": "+22997990044",
+                "address": "Rue Confidentielle 42",
+                "destination_latitude": 6.37,
+                "destination_longitude": 2.42,
+            },
+            "items": [{"product_id": prod_id, "quantity": 1}],
+        },
+    )
+    assert guest_ord.status_code == 201
+    guest_cid = guest_ord.json()["customer_id"]
+    deliv_id = guest_ord.json()["delivery"]["id"]
+
+    # Anonymisation staff -> les PII sur la livraison sont aussi anonymisées
+    assert client.delete(f"/api/customers/{guest_cid}/anonymize", headers=admin_headers).status_code == 200
+    db_gen2 = client.app.dependency_overrides[get_db]()
+    db2 = next(db_gen2)
+    try:
+        deliv = db2.get(Delivery, deliv_id)
+        assert deliv is not None
+        assert deliv.recipient_name == "Client Anonymisé"
+        assert deliv.recipient_phone == f"anon:{guest_cid}"
+        assert deliv.address == "Adresse anonymisée"
+        assert deliv.destination_latitude is None
+    finally:
+        db2.close()
+
 
 
 

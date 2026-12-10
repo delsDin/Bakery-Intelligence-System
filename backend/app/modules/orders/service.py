@@ -12,7 +12,7 @@ from decimal import Decimal
 import secrets
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.security import normalize_phone
@@ -368,8 +368,8 @@ def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
     normalized_phone = normalize_phone(payload.guest_phone)
     customer = db.scalar(select(Customer).where(Customer.phone == normalized_phone))
     if customer is None:
-        guest_email = str(payload.guest_email) if payload.guest_email else None
-        if guest_email and db.scalar(select(Customer).where(Customer.email == guest_email)) is not None:
+        guest_email = str(payload.guest_email).strip().lower() if payload.guest_email else None
+        if guest_email and db.scalar(select(Customer).where(func.lower(Customer.email) == guest_email)) is not None:
             guest_email = None
         customer = Customer(
             first_name=payload.guest_first_name.strip(),

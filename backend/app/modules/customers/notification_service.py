@@ -23,6 +23,12 @@ from app.core.modules import module_registry
 from app.models import Customer, Notification, NotificationChannel, Order, OrderChannel, OrderStatus
 
 _NOTIFICATION_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="notif-dispatch")
+MAX_NOTIFICATION_RETRIES = 5
+
+
+def shutdown_notification_executor() -> None:
+    """Arrête proprement le pool de threads de notifications à l'extinction de l'application."""
+    _NOTIFICATION_EXECUTOR.shutdown(wait=False, cancel_futures=False)
 
 
 def _run_or_submit_dispatch(job: tuple[Any, ...]) -> None:
@@ -68,8 +74,12 @@ def _is_sms_configured() -> bool:
 
 
 def _is_whatsapp_configured() -> bool:
-    """Indique si WhatsApp Cloud API dispose de son jeton et de son identifiant de numéro."""
-    return bool(settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
+    """Indique si WhatsApp Cloud API est configuré et si le module assistants_whatsapp est actif."""
+    return bool(
+        module_registry.is_enabled("assistants_whatsapp")
+        and settings.WHATSAPP_ACCESS_TOKEN
+        and settings.WHATSAPP_PHONE_NUMBER_ID
+    )
 
 
 def get_channels_status() -> dict[str, dict[str, Any]]:
@@ -150,7 +160,7 @@ def dispatch_email_http(to_email: str, subject: str, body: str) -> tuple[bool, s
         ext_id: str | None = None
         if parsed:
             val = parsed.get("id") or parsed.get("messageId")
-            ext_id = str(val) if val else None
+            ext_id = str(val)[:128] if val else None
         return True, ext_id, None
     return False, None, err or "Erreur HTTP Email"
 
@@ -174,7 +184,7 @@ def dispatch_sms_http(to_phone: str, message: str) -> tuple[bool, str | None, st
         ext_id: str | None = None
         if parsed:
             val = parsed.get("id") or parsed.get("sid") or parsed.get("message_id")
-            ext_id = str(val) if val else None
+            ext_id = str(val)[:128] if val else None
         return True, ext_id, None
     return False, None, err or "Erreur HTTP SMS"
 
@@ -242,6 +252,16 @@ def _resolve_recipient(
     return None
 
 
+def _assign_external_message_id_if_unique(db: Session, notif: Notification, ext_id: str | None) -> None:
+    """Affecte external_message_id (tronqué à 128 car.) uniquement s'il n'existe pas déjà en base."""
+    if not ext_id or notif.external_message_id:
+        return
+    clean_ext_id = ext_id[:128]
+    existing = db.scalar(select(Notification).where(Notification.external_message_id == clean_ext_id))
+    if existing is None:
+        notif.external_message_id = clean_ext_id
+
+
 def dispatch_notification_and_update_status(
     notification_id: int,
     channel: NotificationChannel,
@@ -267,12 +287,7 @@ def dispatch_notification_and_update_status(
         if notif is not None:
             notif.status = "envoye" if ok else "echec"
             notif.error_detail = err_detail
-            if ext_id and not notif.external_message_id:
-                existing = db.scalar(
-                    select(Notification).where(Notification.external_message_id == ext_id)
-                )
-                if existing is None:
-                    notif.external_message_id = ext_id
+            _assign_external_message_id_if_unique(db, notif, ext_id)
             db.commit()
     return ok
 
@@ -393,11 +408,20 @@ def retry_failed_notification(
     db: Session,
     notification_id: int,
     background_tasks: Any = None,
+    *,
+    is_admin: bool = True,
 ) -> Notification:
     """Relance l'envoi d'une notification précédemment marquée en échec (sauf secrets masqués)."""
-    notif = db.get(Notification, notification_id)
+    notif = db.scalar(
+        select(Notification).where(Notification.id == notification_id).with_for_update()
+    )
     if notif is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification introuvable")
+    if notif.customer_id is None and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul un administrateur peut relancer une notification interne staff.",
+        )
     if notif.status != "echec":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -408,7 +432,13 @@ def retry_failed_notification(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Impossible de relancer une notification contenant un code temporaire masqué ; générez une nouvelle demande.",
         )
+    if int(notif.retry_count or 0) >= MAX_NOTIFICATION_RETRIES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Nombre maximal de relances atteint ({MAX_NOTIFICATION_RETRIES}).",
+        )
     if notif.channel == NotificationChannel.IN_APP:
+        notif.retry_count = int(notif.retry_count or 0) + 1
         notif.status = "envoye"
         notif.error_detail = None
         db.commit()
@@ -418,6 +448,7 @@ def retry_failed_notification(
     customer = db.get(Customer, notif.customer_id) if notif.customer_id is not None else None
     recipient = _resolve_recipient(notif.channel, customer, None, None)
     if not recipient:
+        notif.retry_count = int(notif.retry_count or 0) + 1
         notif.error_detail = f"Destinataire introuvable pour le canal {notif.channel.value}"
         db.commit()
         db.refresh(notif)
@@ -477,8 +508,7 @@ def retry_failed_notification(
         ok, ext_id, err_detail = False, None, f"{type(exc).__name__}: {exc}"[:500]
     notif.status = "envoye" if ok else "echec"
     notif.error_detail = err_detail
-    if ext_id and not notif.external_message_id:
-        notif.external_message_id = ext_id
+    _assign_external_message_id_if_unique(db, notif, ext_id)
     db.commit()
     db.refresh(notif)
     return notif
@@ -625,7 +655,7 @@ def notify_password_reset(
         f"Utilisez ce jeton temporaire (valable {settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES} min) "
         f"pour réinitialiser votre mot de passe : {reset_token}"
     )
-    if recipient_email or (customer is not None and customer.email):
+    if recipient_email:
         send_notification(
             db,
             channel=NotificationChannel.EMAIL,
@@ -636,11 +666,28 @@ def notify_password_reset(
             recipient_email=recipient_email,
             commit=True,
         )
-    elif customer is not None and customer.phone:
-        channel = NotificationChannel.SMS if settings.SMS_ENABLED else NotificationChannel.WHATSAPP
+        return
+
+    if customer is None:
+        return
+
+    # Sélection du premier canal actif (EMAIL -> SMS -> WHATSAPP), avec repli simulé hors prod
+    selected_channel: NotificationChannel | None = None
+    if customer.email and _is_channel_live(NotificationChannel.EMAIL):
+        selected_channel = NotificationChannel.EMAIL
+    elif customer.phone and _is_channel_live(NotificationChannel.SMS):
+        selected_channel = NotificationChannel.SMS
+    elif customer.phone and _is_channel_live(NotificationChannel.WHATSAPP):
+        selected_channel = NotificationChannel.WHATSAPP
+    elif customer.email:
+        selected_channel = NotificationChannel.EMAIL
+    elif customer.phone:
+        selected_channel = NotificationChannel.SMS if settings.SMS_ENABLED else NotificationChannel.WHATSAPP
+
+    if selected_channel is not None:
         send_notification(
             db,
-            channel=channel,
+            channel=selected_channel,
             title=title,
             message=safe_message,
             sensitive_body=secret_message,

@@ -27,9 +27,11 @@ from app.models import (
     CustomerAddress,
     CustomerFavorite,
     CustomerSegment,
+    Delivery,
     Notification,
     Order,
     OrderStatus,
+    ProductReview,
     User,
     UserBehaviorEvent,
     WhatsAppInboundMessage,
@@ -89,9 +91,29 @@ def _anonymize_customer(
     db.execute(delete(AssistantHumanHandoff).where(AssistantHumanHandoff.customer_id == customer_id))
     db.execute(delete(WhatsAppInboundMessage).where(WhatsAppInboundMessage.customer_id == customer_id))
 
+    # Anonymisation des données personnelles sur les livraisons et avis associés aux commandes du client
+    customer_order_ids = select(Order.id).where(Order.customer_id == customer_id)
+    db.execute(
+        update(Delivery)
+        .where(Delivery.order_id.in_(customer_order_ids))
+        .values(
+            recipient_name="Client Anonymisé",
+            recipient_phone=f"anon:{customer_id}",
+            address="Adresse anonymisée",
+            instructions=None,
+            destination_latitude=None,
+            destination_longitude=None,
+        )
+    )
+    db.execute(
+        update(ProductReview)
+        .where(ProductReview.customer_id == customer_id)
+        .values(comment=None)
+    )
+
     customer.first_name = "Client"
     customer.last_name = f"Anonymisé #{customer_id}"
-    customer.phone = f"+000000{customer_id:08d}"
+    customer.phone = f"anon:{customer_id}"
     customer.email = None
     customer.password_hash = None
     customer.preferences = None
@@ -166,7 +188,8 @@ def _create_address_for_customer(
     *,
     staff_user_id: int | None = None,
 ) -> CustomerAddress:
-    """Ajoute une adresse au carnet d'un client en respectant la limite max et l'unicité du défaut."""
+    """Ajoute une adresse au carnet d'un client sous verrou ligne (limite max et unicité du défaut)."""
+    db.scalar(select(Customer.id).where(Customer.id == customer_id).with_for_update())
     count = int(
         db.scalar(select(func.count(CustomerAddress.id)).where(CustomerAddress.customer_id == customer_id)) or 0
     )
@@ -179,18 +202,25 @@ def _create_address_for_customer(
         _clear_default_addresses(db, customer_id)
     address = CustomerAddress(customer_id=customer_id, **payload.model_dump())
     db.add(address)
-    db.flush()
-    if staff_user_id is not None:
-        db.add(
-            AuditLog(
-                user_id=staff_user_id,
-                action="create_customer_address",
-                entity_type="customer_address",
-                entity_id=str(address.id),
-                details=f"customer_id={customer_id}, label={address.label}",
+    try:
+        db.flush()
+        if staff_user_id is not None:
+            db.add(
+                AuditLog(
+                    user_id=staff_user_id,
+                    action="create_customer_address",
+                    entity_type="customer_address",
+                    entity_id=str(address.id),
+                    details=f"customer_id={customer_id}, label={address.label}",
+                )
             )
-        )
-    db.commit()
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit concurrent sur l'adresse par défaut du client. Veuillez réessayer.",
+        ) from exc
     db.refresh(address)
     return address
 
@@ -203,7 +233,8 @@ def _update_address_for_customer(
     *,
     staff_user_id: int | None = None,
 ) -> CustomerAddress:
-    """Met à jour partiellement une adresse client en maintenant au plus une adresse par défaut."""
+    """Met à jour partiellement une adresse client sous verrou ligne (au plus une adresse par défaut)."""
+    db.scalar(select(Customer.id).where(Customer.id == customer_id).with_for_update())
     address = db.scalar(
         select(CustomerAddress).where(
             CustomerAddress.id == address_id,
@@ -227,7 +258,14 @@ def _update_address_for_customer(
                 details=f"customer_id={customer_id}, fields={sorted(data.keys())}",
             )
         )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit concurrent sur l'adresse par défaut du client. Veuillez réessayer.",
+        ) from exc
     db.refresh(address)
     return address
 
