@@ -22,6 +22,7 @@ from app.models import AuditLog, Category, Product, ProductImage, ProductOption,
 from app.modules.analytics_ml import ml_service
 from app.modules.analytics_ml.schemas import ProductRecommendationOut
 from app.modules.catalog import service as media_service
+from app.modules.catalog.media_router import _safe_delete_unreferenced_product_file
 from app.modules.catalog.permissions import CATALOG_MANAGE
 from app.modules.catalog.schemas import (
     CategoryCreate,
@@ -428,15 +429,7 @@ def update_product(
 
     # Si l'image gérée par le module a été remplacée ou retirée via PATCH, nettoyer uniquement si non référencée ailleurs
     if "image_url" in updates and old_url and old_url != product.image_url:
-        old_filename = old_url.rsplit("/", 1)[-1]
-        if media_service.SAFE_FILENAME_PATTERN.match(old_filename):
-            still_in_product = db.scalar(select(Product.id).where(Product.image_url == old_url).limit(1))
-            still_in_gallery = db.scalar(select(ProductImage.id).where(ProductImage.url == old_url).limit(1))
-            if still_in_product is None and still_in_gallery is None:
-                try:
-                    media_service.delete_image(folder="products", filename=old_filename)
-                except HTTPException:
-                    pass
+        _safe_delete_unreferenced_product_file(db, old_url)
 
     return product
 

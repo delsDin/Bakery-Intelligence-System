@@ -45,11 +45,9 @@ class GalleryItemOut(BaseModel):
 
 
 def _safe_delete_unreferenced_product_file(db: Session, url: str | None) -> None:
-    """Supprime un fichier WebP produit uniquement s'il n'est plus référencé en base."""
-    if not url:
-        return
-    filename = url.rsplit("/", 1)[-1]
-    if not media_service.SAFE_FILENAME_PATTERN.match(filename):
+    """Supprime un fichier WebP produit géré uniquement s'il n'est plus référencé en base."""
+    filename = media_service.extract_managed_product_filename(url)
+    if not filename:
         return
     still_in_product = db.scalar(select(Product.id).where(Product.image_url == url).limit(1))
     still_in_gallery = db.scalar(select(ProductImage.id).where(ProductImage.url == url).limit(1))

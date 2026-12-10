@@ -189,6 +189,19 @@ def list_folder_images(folder: str) -> list[GalleryImageItem]:
     ]
 
 
+def extract_managed_product_filename(url: str | None) -> str | None:
+    """Retourne le nom de fichier WebP uniquement si l'URL pointe vers un objet géré products/{filename}."""
+    if not url:
+        return None
+    key = storage_service.extract_key_from_url(url)
+    if not key or not key.startswith("products/"):
+        return None
+    filename = key[len("products/") :]
+    if not SAFE_FILENAME_PATTERN.match(filename):
+        return None
+    return filename
+
+
 def image_exists(folder: str, filename: str) -> bool:
     """Vérifie si une image WebP existe avant suppression (R2 via head_object ou mode local)."""
     safe_folder = validate_folder(folder)

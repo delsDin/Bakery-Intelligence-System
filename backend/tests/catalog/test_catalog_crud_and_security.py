@@ -647,5 +647,52 @@ def test_pr_review_second_round_fixes(client, monkeypatch, tmp_path):
     assert del_missing.status_code == 404
 
 
+def test_patch_and_media_cleanup_never_delete_unrelated_product_files(client, monkeypatch, tmp_path):
+    """Vérifie qu'une URL externe finissant par un nom 24-hex .webp ne supprime jamais un fichier local products/."""
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: False)
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Securite URL", "slug": "securite-url"}).json()["id"]
+    victim_name = "cccccccccccccccccccccccc.webp"
+    victim_dir = tmp_path / "products"
+    victim_dir.mkdir(parents=True, exist_ok=True)
+    victim_file = victim_dir / victim_name
+    victim_file.write_bytes(b"RIFFvictim")
+
+    # Produit avec une URL externe ayant le même nom de fichier final que le fichier local
+    prod_id = client.post(
+        "/api/products",
+        headers=admin,
+        json={
+            "category_id": cat_id,
+            "name": "Produit Externe",
+            "slug": "produit-externe",
+            "base_price": "4000.00",
+            "image_url": f"https://attacker.example/a/{victim_name}",
+        },
+    ).json()["id"]
+
+    # Remplacement via PATCH ne doit PAS supprimer victim_file
+    resp_patch = client.patch(f"/api/products/{prod_id}", headers=admin, json={"image_url": None})
+    assert resp_patch.status_code == 200
+    assert victim_file.exists()
+
+    # Remplacement via POST /api/media/products/{id}/image depuis une URL externe ne doit PAS supprimer victim_file
+    client.patch(
+        f"/api/products/{prod_id}",
+        headers=admin,
+        json={"image_url": f"https://attacker.example/products/{victim_name}"},
+    )
+    resp_upload = client.post(
+        f"/api/media/products/{prod_id}/image",
+        headers=admin,
+        files={"file": ("legit.png", _make_png(), "image/png")},
+    )
+    assert resp_upload.status_code == 201
+    assert victim_file.exists()
+
+
+
 
 
