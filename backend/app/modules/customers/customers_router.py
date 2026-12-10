@@ -1,3 +1,11 @@
+"""Routeur REST de gestion des fiches clients, de leur profil et de leur carnet d'adresses.
+
+Expose la recherche paginée et le CRUD back-office des clients (avec AuditLog),
+la mise à jour autonome du profil client sans exposition des notes internes,
+les recommandations personnalisées et le CRUD complet du carnet d'adresses
+(client et personnel) avec garantie d'adresse par défaut unique.
+"""
+
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,10 +16,13 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_customer, require_permission
 from app.core.database import get_db
 from app.models import AuditLog, Customer, CustomerAddress, Order, OrderStatus, User
+from app.modules.analytics_ml import ml_service
+from app.modules.analytics_ml.schemas import ProductRecommendationOut
 from app.modules.customers.permissions import CUSTOMERS_READ, CUSTOMERS_WRITE
 from app.modules.customers.schemas import (
     CustomerAddressCreate,
     CustomerAddressOut,
+    CustomerAddressUpdate,
     CustomerCreate,
     CustomerDetailOut,
     CustomerOut,
@@ -19,28 +30,150 @@ from app.modules.customers.schemas import (
     CustomerSelfUpdate,
     CustomerUpdate,
 )
-from app.modules.analytics_ml import ml_service
-from app.modules.analytics_ml.schemas import ProductRecommendationOut
 
 router = APIRouter(prefix="/api/customers", tags=["Clients"])
+
+MAX_CUSTOMER_ADDRESSES = 20
+
+
+def _escape_like(term: str) -> str:
+    """Échappe les jokers SQL LIKE (\\, %, _) pour une recherche littérale."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _clear_default_addresses(db: Session, customer_id: int, *, exclude_id: int | None = None) -> None:
+    """Désactive l'indicateur is_default sur les autres adresses d'un client avant d'en définir une nouvelle."""
+    stmt = select(CustomerAddress).where(
+        CustomerAddress.customer_id == customer_id,
+        CustomerAddress.is_default.is_(True),
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(CustomerAddress.id != exclude_id)
+    for addr in db.scalars(stmt).all():
+        addr.is_default = False
+    db.flush()
+
+
+def _create_address_for_customer(
+    db: Session,
+    customer_id: int,
+    payload: CustomerAddressCreate,
+    *,
+    staff_user_id: int | None = None,
+) -> CustomerAddress:
+    """Ajoute une adresse au carnet d'un client en respectant la limite max et l'unicité du défaut."""
+    count = int(
+        db.scalar(select(func.count(CustomerAddress.id)).where(CustomerAddress.customer_id == customer_id)) or 0
+    )
+    if count >= MAX_CUSTOMER_ADDRESSES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Nombre maximal d'adresses atteint ({MAX_CUSTOMER_ADDRESSES}).",
+        )
+    if payload.is_default:
+        _clear_default_addresses(db, customer_id)
+    address = CustomerAddress(customer_id=customer_id, **payload.model_dump())
+    db.add(address)
+    db.flush()
+    if staff_user_id is not None:
+        db.add(
+            AuditLog(
+                user_id=staff_user_id,
+                action="create_customer_address",
+                entity_type="customer_address",
+                entity_id=str(address.id),
+                details=f"customer_id={customer_id}, label={address.label}",
+            )
+        )
+    db.commit()
+    db.refresh(address)
+    return address
+
+
+def _update_address_for_customer(
+    db: Session,
+    customer_id: int,
+    address_id: int,
+    payload: CustomerAddressUpdate,
+    *,
+    staff_user_id: int | None = None,
+) -> CustomerAddress:
+    """Met à jour partiellement une adresse client en maintenant au plus une adresse par défaut."""
+    address = db.scalar(
+        select(CustomerAddress).where(
+            CustomerAddress.id == address_id,
+            CustomerAddress.customer_id == customer_id,
+        )
+    )
+    if address is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Adresse introuvable")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("is_default") is True:
+        _clear_default_addresses(db, customer_id, exclude_id=address_id)
+    for field, value in data.items():
+        setattr(address, field, value)
+    if staff_user_id is not None:
+        db.add(
+            AuditLog(
+                user_id=staff_user_id,
+                action="update_customer_address",
+                entity_type="customer_address",
+                entity_id=str(address.id),
+                details=f"customer_id={customer_id}, fields={sorted(data.keys())}",
+            )
+        )
+    db.commit()
+    db.refresh(address)
+    return address
+
+
+def _delete_address_for_customer(
+    db: Session,
+    customer_id: int,
+    address_id: int,
+    *,
+    staff_user_id: int | None = None,
+) -> None:
+    """Supprime une adresse appartenant au client ciblé."""
+    address = db.scalar(
+        select(CustomerAddress).where(
+            CustomerAddress.id == address_id,
+            CustomerAddress.customer_id == customer_id,
+        )
+    )
+    if address is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Adresse introuvable")
+    if staff_user_id is not None:
+        db.add(
+            AuditLog(
+                user_id=staff_user_id,
+                action="delete_customer_address",
+                entity_type="customer_address",
+                entity_id=str(address.id),
+                details=f"customer_id={customer_id}",
+            )
+        )
+    db.delete(address)
+    db.commit()
 
 
 @router.get("", response_model=list[CustomerOut])
 def list_customers(
     q: str | None = Query(default=None, description="Recherche par nom ou téléphone"),
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(CUSTOMERS_READ)),
 ):
+    """Liste paginée et filtrable des clients pour le back-office (jokers LIKE échappés)."""
     stmt = select(Customer)
-    if q:
-        pattern = f"%{q}%"
+    if q and q.strip():
+        pattern = f"%{_escape_like(q.strip())}%"
         stmt = stmt.where(
             or_(
-                Customer.first_name.ilike(pattern),
-                Customer.last_name.ilike(pattern),
-                Customer.phone.ilike(pattern),
+                Customer.first_name.ilike(pattern, escape="\\"),
+                Customer.last_name.ilike(pattern, escape="\\"),
+                Customer.phone.ilike(pattern, escape="\\"),
             )
         )
     stmt = stmt.order_by(Customer.id.desc()).offset(skip).limit(limit)
@@ -69,7 +202,10 @@ def create_customer(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cette adresse e-mail est déjà utilisée",
             )
-    customer = Customer(**payload.model_dump())
+    raw_data = payload.model_dump()
+    if raw_data.get("preferred_channel") is not None:
+        raw_data["preferred_channel"] = raw_data["preferred_channel"].value
+    customer = Customer(**raw_data)
     db.add(customer)
     try:
         db.flush()
@@ -101,6 +237,8 @@ def update_my_profile(
 ):
     """Met à jour le profil du client connecté avec contrôle d'unicité e-mail."""
     data = payload.model_dump(exclude_unset=True)
+    if "preferred_channel" in data and data["preferred_channel"] is not None:
+        data["preferred_channel"] = data["preferred_channel"].value
     if "email" in data and data["email"] is not None:
         existing_email = db.scalar(
             select(Customer).where(
@@ -138,6 +276,7 @@ def get_my_recommendations(
 def list_my_addresses(
     customer: Customer = Depends(get_current_customer),
 ):
+    """Liste les adresses enregistrées dans le carnet du client connecté."""
     return customer.addresses
 
 
@@ -147,11 +286,19 @@ def add_my_address(
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
-    address = CustomerAddress(customer_id=customer.id, **payload.model_dump())
-    db.add(address)
-    db.commit()
-    db.refresh(address)
-    return address
+    """Ajoute une adresse au carnet du client connecté (bascule automatique si is_default=True)."""
+    return _create_address_for_customer(db, customer.id, payload)
+
+
+@router.patch("/me/addresses/{address_id}", response_model=CustomerAddressOut)
+def update_my_address(
+    address_id: int,
+    payload: CustomerAddressUpdate,
+    db: Session = Depends(get_db),
+    customer: Customer = Depends(get_current_customer),
+):
+    """Met à jour une adresse appartenant au client connecté."""
+    return _update_address_for_customer(db, customer.id, address_id, payload)
 
 
 @router.delete("/me/addresses/{address_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -160,16 +307,8 @@ def delete_my_address(
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
-    address = db.scalar(
-        select(CustomerAddress).where(
-            CustomerAddress.id == address_id,
-            CustomerAddress.customer_id == customer.id,
-        )
-    )
-    if address is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Adresse introuvable")
-    db.delete(address)
-    db.commit()
+    """Supprime une adresse appartenant au client connecté."""
+    _delete_address_for_customer(db, customer.id, address_id)
 
 
 @router.get("/{customer_id}", response_model=CustomerDetailOut)
@@ -178,6 +317,7 @@ def get_customer(
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(CUSTOMERS_READ)),
 ):
+    """Retourne la fiche complète d'un client avec ses indicateurs d'achat en précision Decimal."""
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
@@ -197,7 +337,7 @@ def get_customer(
     return CustomerDetailOut(
         **base.model_dump(),
         orders_count=int(row.orders_count or 0),
-        total_spent=float(row.total_spent or 0),
+        total_spent=Decimal(row.total_spent or Decimal("0.00")),
         last_order_at=row.last_order_at,
     )
 
@@ -214,6 +354,8 @@ def update_customer(
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
     data = payload.model_dump(exclude_unset=True)
+    if "preferred_channel" in data and data["preferred_channel"] is not None:
+        data["preferred_channel"] = data["preferred_channel"].value
     if "email" in data and data["email"] is not None:
         existing_email = db.scalar(
             select(Customer).where(
@@ -244,3 +386,56 @@ def update_customer(
         ) from exc
     db.refresh(customer)
     return customer
+
+
+@router.get("/{customer_id}/addresses", response_model=list[CustomerAddressOut])
+def staff_list_customer_addresses(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(CUSTOMERS_READ)),
+):
+    """Liste les adresses enregistrées pour un client (accès back-office)."""
+    customer = db.get(Customer, customer_id)
+    if customer is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    return customer.addresses
+
+
+@router.post("/{customer_id}/addresses", response_model=CustomerAddressOut, status_code=status.HTTP_201_CREATED)
+def staff_add_customer_address(
+    customer_id: int,
+    payload: CustomerAddressCreate,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(CUSTOMERS_WRITE)),
+):
+    """Ajoute une adresse au carnet d'un client depuis le back-office avec AuditLog."""
+    if db.get(Customer, customer_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    return _create_address_for_customer(db, customer_id, payload, staff_user_id=staff.id)
+
+
+@router.patch("/{customer_id}/addresses/{address_id}", response_model=CustomerAddressOut)
+def staff_update_customer_address(
+    customer_id: int,
+    address_id: int,
+    payload: CustomerAddressUpdate,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(CUSTOMERS_WRITE)),
+):
+    """Met à jour une adresse client depuis le back-office avec AuditLog."""
+    if db.get(Customer, customer_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    return _update_address_for_customer(db, customer_id, address_id, payload, staff_user_id=staff.id)
+
+
+@router.delete("/{customer_id}/addresses/{address_id}", status_code=status.HTTP_204_NO_CONTENT)
+def staff_delete_customer_address(
+    customer_id: int,
+    address_id: int,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(CUSTOMERS_WRITE)),
+):
+    """Supprime une adresse client depuis le back-office avec AuditLog."""
+    if db.get(Customer, customer_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    _delete_address_for_customer(db, customer_id, address_id, staff_user_id=staff.id)

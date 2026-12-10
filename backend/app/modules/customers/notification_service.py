@@ -393,12 +393,24 @@ def retry_failed_notification(
         return notif
 
     if not _is_channel_live(notif.channel):
-        notif.status = "simule"
-        notif.error_detail = None
+        notif.retry_count = int(notif.retry_count or 0) + 1
+        if settings.is_production:
+            notif.status = "echec"
+            notif.error_detail = f"Canal {notif.channel.value} désactivé ou non configuré en production"
+        else:
+            notif.status = "simule"
+            notif.error_detail = None
         db.commit()
         db.refresh(notif)
         return notif
 
+    prefer_wa_template = False
+    if notif.channel == NotificationChannel.WHATSAPP and settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip():
+        from app.modules.assistants_whatsapp import whatsapp_service
+
+        prefer_wa_template = not whatsapp_service.has_recent_whatsapp_session(db, notif.customer_id)
+
+    notif.retry_count = int(notif.retry_count or 0) + 1
     if background_tasks is not None:
         notif.status = "en_cours"
         notif.error_detail = None
@@ -414,10 +426,17 @@ def retry_failed_notification(
             notif.title,
             notif.message,
             session_factory,
+            prefer_wa_template,
         )
         return notif
 
-    ok, ext_id, err_detail = _dispatch_to_provider(notif.channel, recipient, notif.title, notif.message)
+    ok, ext_id, err_detail = _dispatch_to_provider(
+        notif.channel,
+        recipient,
+        notif.title,
+        notif.message,
+        prefer_whatsapp_template=prefer_wa_template,
+    )
     notif.status = "envoye" if ok else "echec"
     notif.error_detail = err_detail
     if ext_id and not notif.external_message_id:
@@ -425,6 +444,39 @@ def retry_failed_notification(
     db.commit()
     db.refresh(notif)
     return notif
+
+
+def _select_best_external_channel(
+    customer: Customer,
+    *,
+    skip_whatsapp: bool = False,
+) -> NotificationChannel | None:
+    """Sélectionne un seul canal externe actif en respectant la préférence client et l'opt-in WhatsApp."""
+    pref = (customer.preferred_channel or "").strip().lower()
+    if pref == NotificationChannel.IN_APP.value:
+        return None
+
+    available: list[NotificationChannel] = []
+    if (
+        not skip_whatsapp
+        and bool(getattr(customer, "whatsapp_opt_in", True))
+        and settings.WHATSAPP_ENABLED
+        and settings.WHATSAPP_ACCESS_TOKEN
+        and settings.WHATSAPP_PHONE_NUMBER_ID
+        and customer.phone
+    ):
+        available.append(NotificationChannel.WHATSAPP)
+    if settings.SMS_ENABLED and customer.phone:
+        available.append(NotificationChannel.SMS)
+    if settings.EMAIL_ENABLED and customer.email:
+        available.append(NotificationChannel.EMAIL)
+
+    if not available:
+        return None
+    for ch in available:
+        if ch.value == pref:
+            return ch
+    return available[0]
 
 
 def _notify_customer_multichannel(
@@ -438,7 +490,7 @@ def _notify_customer_multichannel(
     commit: bool = False,
     skip_whatsapp: bool = False,
 ) -> None:
-    """Envoie la notification in-app et relaye sur les canaux externes actifs (sans persister sensitive_body)."""
+    """Envoie la notification in-app et relaye sur le meilleur canal externe actif (préférence + opt-in)."""
     if customer is None:
         return
     send_notification(
@@ -450,38 +502,11 @@ def _notify_customer_multichannel(
         order_id=order_id,
         commit=commit,
     )
-    if settings.EMAIL_ENABLED and customer.email:
+    best_external = _select_best_external_channel(customer, skip_whatsapp=skip_whatsapp)
+    if best_external is not None:
         send_notification(
             db,
-            channel=NotificationChannel.EMAIL,
-            title=title,
-            message=message,
-            sensitive_body=sensitive_body,
-            customer=customer,
-            order_id=order_id,
-            commit=commit,
-        )
-    if settings.SMS_ENABLED and customer.phone:
-        send_notification(
-            db,
-            channel=NotificationChannel.SMS,
-            title=title,
-            message=message,
-            sensitive_body=sensitive_body,
-            customer=customer,
-            order_id=order_id,
-            commit=commit,
-        )
-    if (
-        not skip_whatsapp
-        and settings.WHATSAPP_ENABLED
-        and settings.WHATSAPP_ACCESS_TOKEN
-        and settings.WHATSAPP_PHONE_NUMBER_ID
-        and customer.phone
-    ):
-        send_notification(
-            db,
-            channel=NotificationChannel.WHATSAPP,
+            channel=best_external,
             title=title,
             message=message,
             sensitive_body=sensitive_body,

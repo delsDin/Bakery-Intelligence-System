@@ -1,22 +1,25 @@
 """Routeur REST de gestion, envoi multi-canaux et reprise des notifications.
 
-Expose la consultation des notifications client, le suivi back-office filtrable,
-l'état opérationnel des canaux (In-App, Email, SMS, WhatsApp), l'envoi via le
-dispatcher réel et la relance des notifications en échec.
+Expose la consultation des notifications client, le suivi back-office filtrable
+(permission customers:notifications:read), l'état opérationnel des canaux,
+l'envoi manuel limité en débit (customers:notifications:send) avec vérification
+FK et la relance des notifications en échec.
 """
 
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, require_permission
 from app.core.database import get_db
-from app.models import AuditLog, Customer, Notification, NotificationChannel, User
+from app.core.rate_limit import notification_send_rate_limiter
+from app.models import AuditLog, Customer, Notification, NotificationChannel, Order, User
 from app.modules.customers import notification_service
-from app.modules.customers.permissions import NOTIFICATIONS_SEND
+from app.modules.customers.models import NotificationStatus
+from app.modules.customers.permissions import NOTIFICATIONS_READ, NOTIFICATIONS_SEND
 from app.modules.customers.schemas import NotificationCreate, NotificationOut
 
 router = APIRouter(prefix="/api/notifications", tags=["Notifications"])
@@ -33,8 +36,8 @@ class NotificationChannelsStatusOut(BaseModel):
 
 @router.get("/customer/mine", response_model=list[NotificationOut])
 def list_my_notifications(
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
@@ -51,7 +54,7 @@ def list_my_notifications(
 
 @router.get("/channels-status", response_model=NotificationChannelsStatusOut)
 def get_notification_channels_status(
-    _: User = Depends(require_permission(NOTIFICATIONS_SEND)),
+    _: User = Depends(require_permission(NOTIFICATIONS_READ)),
 ):
     """Retourne l'état d'activation et de configuration de chaque canal d'envoi."""
     return notification_service.get_channels_status()
@@ -60,22 +63,22 @@ def get_notification_channels_status(
 @router.get("", response_model=list[NotificationOut])
 def list_notifications(
     channel: NotificationChannel | None = None,
-    status_filter: str | None = Query(default=None, alias="status"),
+    status_filter: NotificationStatus | None = Query(default=None, alias="status"),
     customer_id: int | None = None,
     order_id: int | None = None,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission(NOTIFICATIONS_SEND)),
+    current_user: User = Depends(require_permission(NOTIFICATIONS_READ)),
 ):
-    """Liste paginée et filtrable des notifications (les notifications internes sans customer_id sont réservées aux admins)."""
+    """Liste paginée et filtrable des notifications (notifications internes sans customer_id réservées aux admins)."""
     stmt = select(Notification)
     if "admin" not in current_user.role_codes:
         stmt = stmt.where(Notification.customer_id.is_not(None))
     if channel is not None:
         stmt = stmt.where(Notification.channel == channel)
     if status_filter is not None:
-        stmt = stmt.where(Notification.status == status_filter)
+        stmt = stmt.where(Notification.status == status_filter.value)
     if customer_id is not None:
         stmt = stmt.where(Notification.customer_id == customer_id)
     if order_id is not None:
@@ -90,7 +93,18 @@ def create_notification(
     db: Session = Depends(get_db),
     staff: User = Depends(require_permission(NOTIFICATIONS_SEND)),
 ):
-    """Crée et distribue une notification via le dispatcher multi-canaux avec journalisation AuditLog."""
+    """Crée et distribue une notification manuelle sous limite de débit, contrôle FK et AuditLog."""
+    rate_key = f"notif_send:{staff.id}"
+    notification_send_rate_limiter.check(
+        rate_key,
+        detail="Limite de débit atteinte pour l'envoi manuel de notifications. Réessayez dans une minute.",
+    )
+    if payload.customer_id is not None and db.get(Customer, payload.customer_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    if payload.order_id is not None and db.get(Order, payload.order_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande introuvable")
+
+    notification_send_rate_limiter.record_failure(rate_key)
     notif = notification_service.send_notification(
         db=db,
         channel=payload.channel,
@@ -133,7 +147,7 @@ def retry_notification(
             action="retry_notification",
             entity_type="notification",
             entity_id=str(notif.id),
-            details=f"channel={notif.channel.value}, status={notif.status}",
+            details=f"channel={notif.channel.value}, status={notif.status}, retry_count={notif.retry_count}",
         )
     )
     db.commit()

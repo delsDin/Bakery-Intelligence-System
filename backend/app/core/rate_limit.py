@@ -56,4 +56,5 @@ assistant_rate_limiter = SlidingWindowRateLimiter(
 )
 tracking_rate_limiter = SlidingWindowRateLimiter(max_requests=120, window_seconds=60)
 guest_order_rate_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=300)
+notification_send_rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
 

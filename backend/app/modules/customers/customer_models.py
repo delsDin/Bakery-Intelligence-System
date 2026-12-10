@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -45,6 +45,9 @@ class Customer(Base, TimestampMixin):
         Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
     )
     preferences: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preferred_channel: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    marketing_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
@@ -55,7 +58,18 @@ class Customer(Base, TimestampMixin):
 
 
 class CustomerAddress(Base, TimestampMixin):
+    """Adresse de livraison enregistrée dans le carnet d'un client (avec GPS optionnel et défaut unique)."""
+
     __tablename__ = "customer_addresses"
+    __table_args__ = (
+        Index(
+            "uq_customer_addresses_one_default",
+            "customer_id",
+            unique=True,
+            postgresql_where=text("is_default = true"),
+            sqlite_where=text("is_default = 1"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     customer_id: Mapped[int] = mapped_column(
@@ -66,6 +80,8 @@ class CustomerAddress(Base, TimestampMixin):
     district: Mapped[str | None] = mapped_column(String(120), nullable=True)
     city: Mapped[str] = mapped_column(String(100), nullable=False)
     instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     customer: Mapped[Customer] = relationship("Customer", back_populates="addresses")

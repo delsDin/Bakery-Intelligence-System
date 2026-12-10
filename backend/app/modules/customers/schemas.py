@@ -20,22 +20,77 @@ def _reject_explicit_nulls(model: BaseModel, non_nullable_fields: tuple[str, ...
         if field_name in model.model_fields_set and getattr(model, field_name) is None:
             raise ValueError(f"Le champ '{field_name}' ne peut pas être null.")
 
+
 class CustomerAddressCreate(BaseModel):
     """Données de création d'une adresse de livraison client."""
 
-    label: str = "Domicile"
+    label: str = Field(default="Domicile", min_length=1, max_length=100)
+    street: str = Field(min_length=1, max_length=255)
+    district: str | None = Field(default=None, max_length=120)
+    city: str = Field(min_length=1, max_length=100)
+    instructions: str | None = Field(default=None, max_length=1000)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    is_default: bool = False
+
+    @field_validator("label", "street", "city")
+    @classmethod
+    def clean_required_fields(cls, value: str) -> str:
+        return _strip_non_empty(value, min_len=1)
+
+    @field_validator("district", "instructions")
+    @classmethod
+    def clean_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+
+class CustomerAddressUpdate(BaseModel):
+    """Données de mise à jour partielle d'une adresse client."""
+
+    label: str | None = Field(default=None, min_length=1, max_length=100)
+    street: str | None = Field(default=None, min_length=1, max_length=255)
+    district: str | None = Field(default=None, max_length=120)
+    city: str | None = Field(default=None, min_length=1, max_length=100)
+    instructions: str | None = Field(default=None, max_length=1000)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    is_default: bool | None = None
+
+    @field_validator("label", "street", "city")
+    @classmethod
+    def clean_required_fields(cls, value: str | None) -> str | None:
+        return _strip_non_empty(value, min_len=1) if value is not None else None
+
+    @field_validator("district", "instructions")
+    @classmethod
+    def clean_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @model_validator(mode="after")
+    def check_no_explicit_nulls(self) -> "CustomerAddressUpdate":
+        _reject_explicit_nulls(self, ("label", "street", "city", "is_default"))
+        return self
+
+
+class CustomerAddressOut(BaseModel):
+    """Représentation d'une adresse client enregistrée (découplée des validateurs d'entrée)."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    label: str
     street: str
     district: str | None = None
     city: str
     instructions: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     is_default: bool = False
-
-
-class CustomerAddressOut(CustomerAddressCreate):
-    """Représentation d'une adresse client enregistrée."""
-
-    model_config = ConfigDict(from_attributes=True)
-    id: int
 
 
 class CustomerCreate(BaseModel):
@@ -45,8 +100,11 @@ class CustomerCreate(BaseModel):
     last_name: str = Field(min_length=1, max_length=100)
     phone: str = Field(min_length=6, max_length=30)
     email: EmailStr | None = None
-    preferences: str | None = None
-    notes: str | None = None
+    preferences: str | None = Field(default=None, max_length=4000)
+    preferred_channel: NotificationChannel | None = None
+    marketing_opt_in: bool = False
+    whatsapp_opt_in: bool = True
+    notes: str | None = Field(default=None, max_length=4000)
 
     @field_validator("first_name", "last_name")
     @classmethod
@@ -73,8 +131,11 @@ class CustomerUpdate(BaseModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=100)
     last_name: str | None = Field(default=None, min_length=1, max_length=100)
     email: EmailStr | None = None
-    preferences: str | None = None
-    notes: str | None = None
+    preferences: str | None = Field(default=None, max_length=4000)
+    preferred_channel: NotificationChannel | None = None
+    marketing_opt_in: bool | None = None
+    whatsapp_opt_in: bool | None = None
+    notes: str | None = Field(default=None, max_length=4000)
     is_active: bool | None = None
 
     @field_validator("first_name", "last_name")
@@ -89,7 +150,7 @@ class CustomerUpdate(BaseModel):
 
     @model_validator(mode="after")
     def check_no_explicit_nulls(self) -> "CustomerUpdate":
-        _reject_explicit_nulls(self, ("first_name", "last_name", "is_active"))
+        _reject_explicit_nulls(self, ("first_name", "last_name", "is_active", "marketing_opt_in", "whatsapp_opt_in"))
         return self
 
 
@@ -99,7 +160,10 @@ class CustomerSelfUpdate(BaseModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=100)
     last_name: str | None = Field(default=None, min_length=1, max_length=100)
     email: EmailStr | None = None
-    preferences: str | None = None
+    preferences: str | None = Field(default=None, max_length=4000)
+    preferred_channel: NotificationChannel | None = None
+    marketing_opt_in: bool | None = None
+    whatsapp_opt_in: bool | None = None
 
     @field_validator("first_name", "last_name")
     @classmethod
@@ -113,7 +177,7 @@ class CustomerSelfUpdate(BaseModel):
 
     @model_validator(mode="after")
     def check_no_explicit_nulls(self) -> "CustomerSelfUpdate":
-        _reject_explicit_nulls(self, ("first_name", "last_name"))
+        _reject_explicit_nulls(self, ("first_name", "last_name", "marketing_opt_in", "whatsapp_opt_in"))
         return self
 
 
@@ -127,6 +191,9 @@ class CustomerSelfOut(BaseModel):
     phone: str
     email: EmailStr | None
     preferences: str | None
+    preferred_channel: str | None = None
+    marketing_opt_in: bool = False
+    whatsapp_opt_in: bool = True
     phone_verified_at: datetime | None = None
     referral_code: str | None = None
     wallet_balance: Decimal = Decimal("0.00")
@@ -145,22 +212,37 @@ class CustomerDetailOut(CustomerOut):
     """Fiche client enrichie avec ses indicateurs d'achat."""
 
     orders_count: int = 0
-    total_spent: float = 0.0
+    total_spent: Decimal = Decimal("0.00")
     last_order_at: datetime | None = None
 
 
 class NotificationCreate(BaseModel):
+    """Données d'envoi manuel d'une notification depuis le back-office."""
+
     customer_id: int | None = None
     order_id: int | None = None
     channel: NotificationChannel = NotificationChannel.IN_APP
-    title: str
-    message: str
+    title: str = Field(min_length=1, max_length=160)
+    message: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("title", "message")
+    @classmethod
+    def clean_text(cls, value: str) -> str:
+        return _strip_non_empty(value, min_len=1)
 
 
-class NotificationOut(NotificationCreate):
+class NotificationOut(BaseModel):
+    """Représentation en lecture d'une notification enregistrée."""
+
     model_config = ConfigDict(from_attributes=True)
     id: int
+    customer_id: int | None = None
+    order_id: int | None = None
+    channel: NotificationChannel
+    title: str
+    message: str
     status: str
+    retry_count: int = 0
     external_message_id: str | None = None
     error_detail: str | None = None
     created_at: datetime
