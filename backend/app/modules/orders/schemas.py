@@ -2,7 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.core.security import validate_e164_phone
 
 from app.modules.deliveries.schemas import DeliveryOut
 from app.modules.orders.models import OrderChannel, OrderStatus, ReceptionMode
@@ -62,6 +64,12 @@ class GuestOrderCreate(BaseModel):
     session_id: str | None = Field(default=None, max_length=100)
     items: list[OrderItemCreate] = Field(min_length=1)
     delivery: DeliveryInput | None = None
+
+    @field_validator("guest_phone")
+    @classmethod
+    def clean_guest_phone(cls, value: str) -> str:
+        """Normalise et valide le numéro de téléphone invité au format E.164 strict."""
+        return validate_e164_phone(value)
 
 
 class OrderStatusUpdate(BaseModel):

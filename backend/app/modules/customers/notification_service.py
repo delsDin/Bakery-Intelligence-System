@@ -10,6 +10,7 @@ les événements métier clés.
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 import smtplib
+import threading
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -22,13 +23,28 @@ from app.core.http_client import post_json
 from app.core.modules import module_registry
 from app.models import Customer, Notification, NotificationChannel, Order, OrderChannel, OrderStatus
 
-_NOTIFICATION_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="notif-dispatch")
+_NOTIFICATION_EXECUTOR_LOCK = threading.Lock()
+_NOTIFICATION_EXECUTOR: ThreadPoolExecutor | None = None
 MAX_NOTIFICATION_RETRIES = 5
 
 
-def shutdown_notification_executor() -> None:
-    """Arrête proprement le pool de threads de notifications à l'extinction de l'application."""
-    _NOTIFICATION_EXECUTOR.shutdown(wait=False, cancel_futures=False)
+def _get_notification_executor() -> ThreadPoolExecutor:
+    """Retourne le pool de threads actif (initialisé paresseusement et recréé après arrêt)."""
+    global _NOTIFICATION_EXECUTOR
+    with _NOTIFICATION_EXECUTOR_LOCK:
+        if _NOTIFICATION_EXECUTOR is None:
+            _NOTIFICATION_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="notif-dispatch")
+        return _NOTIFICATION_EXECUTOR
+
+
+def shutdown_notification_executor(*, wait: bool = True) -> None:
+    """Arrête proprement le pool de threads de notifications et réinitialise le singleton."""
+    global _NOTIFICATION_EXECUTOR
+    with _NOTIFICATION_EXECUTOR_LOCK:
+        executor = _NOTIFICATION_EXECUTOR
+        _NOTIFICATION_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=wait, cancel_futures=False)
 
 
 def _run_or_submit_dispatch(job: tuple[Any, ...]) -> None:
@@ -36,7 +52,7 @@ def _run_or_submit_dispatch(job: tuple[Any, ...]) -> None:
     if settings.ENVIRONMENT.lower() == "test":
         dispatch_notification_and_update_status(*job)
     else:
-        _NOTIFICATION_EXECUTOR.submit(dispatch_notification_and_update_status, *job)
+        _get_notification_executor().submit(dispatch_notification_and_update_status, *job)
 
 
 def _enqueue_post_commit_dispatch(db: Session, job: tuple[Any, ...]) -> None:

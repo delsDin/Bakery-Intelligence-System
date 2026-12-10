@@ -56,22 +56,29 @@ def upgrade() -> None:
             existing_phones.discard(raw_phone)
             existing_phones.add(normalized)
 
-    # Normalise les e-mails existants et résout d'éventuels doublons de casse avant l'index unique
+    # Normalise les e-mails existants en 2 passes pour éviter toute collision sur ix_customers_email
     email_rows = conn.execute(
         sa.text("SELECT id, email FROM customers WHERE email IS NOT NULL ORDER BY id ASC")
     ).fetchall()
     seen_emails: set[str] = set()
+    duplicate_ids: list[int] = []
+    to_lowercase: list[tuple[int, str]] = []
     for cust_id, raw_email in email_rows:
         norm_email = str(raw_email).strip().lower()
         if norm_email in seen_emails:
-            conn.execute(sa.text("UPDATE customers SET email = NULL WHERE id = :id"), {"id": cust_id})
+            duplicate_ids.append(int(cust_id))
         else:
             seen_emails.add(norm_email)
             if norm_email != raw_email:
-                conn.execute(
-                    sa.text("UPDATE customers SET email = :email WHERE id = :id"),
-                    {"email": norm_email, "id": cust_id},
-                )
+                to_lowercase.append((int(cust_id), norm_email))
+
+    for cust_id in duplicate_ids:
+        conn.execute(sa.text("UPDATE customers SET email = NULL WHERE id = :id"), {"id": cust_id})
+    for cust_id, norm_email in to_lowercase:
+        conn.execute(
+            sa.text("UPDATE customers SET email = :email WHERE id = :id"),
+            {"email": norm_email, "id": cust_id},
+        )
 
     op.create_index(
         "uq_customers_email_lower",

@@ -426,6 +426,42 @@ def test_independent_audit_security_and_pg_hardening(client, monkeypatch):
     finally:
         db2.close()
 
+    # Vérification finale des 3 derniers correctifs :
+    # a) GuestOrderCreate.guest_phone rejette lettres ou > 15 chiffres (422)
+    assert (
+        client.post(
+            "/api/orders/guest",
+            json={
+                "guest_first_name": "Bad",
+                "guest_last_name": "Guest",
+                "guest_phone": "abcdef",
+                "reception_mode": "retrait",
+                "items": [{"product_id": prod_id, "quantity": 1}],
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/orders/guest",
+            json={
+                "guest_first_name": "Long",
+                "guest_last_name": "Guest",
+                "guest_phone": "9" * 28,
+                "reception_mode": "retrait",
+                "items": [{"product_id": prod_id, "quantity": 1}],
+            },
+        ).status_code
+        == 422
+    )
+
+    # b) _NOTIFICATION_EXECUTOR est réentrant après shutdown_notification_executor()
+    notification_service.shutdown_notification_executor(wait=True)
+    fut = notification_service._get_notification_executor().submit(lambda: 42)
+    assert fut.result(timeout=5) == 42
+    notification_service.shutdown_notification_executor(wait=True)
+
+
 
 
 
