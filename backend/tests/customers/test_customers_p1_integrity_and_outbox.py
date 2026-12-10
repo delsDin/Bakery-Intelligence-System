@@ -134,6 +134,8 @@ def test_p1_post_commit_outbox_rollback_safety_and_audit_logs(client, monkeypatc
         # 2. Outbox post-commit : rien n'est envoyé avant commit, et rollback annule l'envoi
         sent: list[str] = []
         monkeypatch.setattr(settings, "SMS_ENABLED", True)
+        monkeypatch.setattr(settings, "SMS_API_URL", "https://sms.test/send")
+        monkeypatch.setattr(settings, "SMS_API_KEY", "test-sms-key")
         monkeypatch.setattr(
             notification_service,
             "dispatch_sms_http",

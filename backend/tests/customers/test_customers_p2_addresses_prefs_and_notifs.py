@@ -176,7 +176,11 @@ def test_p2_preferred_channel_single_external_retry_prod_and_rate_limit(client, 
     sms_sent: list[str] = []
     monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
     monkeypatch.setattr(settings, "EMAIL_PROVIDER", "http_api")
+    monkeypatch.setattr(settings, "EMAIL_API_URL", "https://mail.test/send")
+    monkeypatch.setattr(settings, "EMAIL_API_KEY", "test-mail-key")
     monkeypatch.setattr(settings, "SMS_ENABLED", True)
+    monkeypatch.setattr(settings, "SMS_API_URL", "https://sms.test/send")
+    monkeypatch.setattr(settings, "SMS_API_KEY", "test-sms-key")
     monkeypatch.setattr(
         notification_service,
         "dispatch_email_http",

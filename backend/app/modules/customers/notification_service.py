@@ -53,15 +53,30 @@ def _enqueue_post_commit_dispatch(db: Session, job: tuple[Any, ...]) -> None:
     db.info["_notif_hooks_attached"] = True
 
 
-def get_channels_status() -> dict[str, dict[str, Any]]:
-    """Retourne l'état opérationnel de chaque canal sans exposer de secrets."""
-    email_configured = (
+def _is_email_configured() -> bool:
+    """Indique si le fournisseur d'e-mail (SMTP ou HTTP API) dispose de ses paramètres requis."""
+    return (
         bool(settings.SMTP_HOST)
         if settings.EMAIL_PROVIDER.lower() == "smtp"
         else bool(settings.EMAIL_API_URL and settings.EMAIL_API_KEY)
     )
-    sms_configured = bool(settings.SMS_API_URL and settings.SMS_API_KEY)
-    whatsapp_configured = bool(settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
+
+
+def _is_sms_configured() -> bool:
+    """Indique si la passerelle SMS HTTP dispose de son URL et de sa clé API."""
+    return bool(settings.SMS_API_URL and settings.SMS_API_KEY)
+
+
+def _is_whatsapp_configured() -> bool:
+    """Indique si WhatsApp Cloud API dispose de son jeton et de son identifiant de numéro."""
+    return bool(settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
+
+
+def get_channels_status() -> dict[str, dict[str, Any]]:
+    """Retourne l'état opérationnel de chaque canal sans exposer de secrets."""
+    email_configured = _is_email_configured()
+    sms_configured = _is_sms_configured()
+    whatsapp_configured = _is_whatsapp_configured()
 
     inactive_mode = "desactive" if settings.is_production else "simule"
 
@@ -201,17 +216,15 @@ def _dispatch_to_provider(
 
 
 def _is_channel_live(channel: NotificationChannel) -> bool:
-    """Indique si un canal externe est activé et prêt pour l'envoi réel."""
+    """Indique si un canal externe est activé et configuré pour l'envoi réel (aligné avec get_channels_status)."""
     if channel == NotificationChannel.IN_APP:
         return True
     if channel == NotificationChannel.EMAIL:
-        return settings.EMAIL_ENABLED
+        return bool(settings.EMAIL_ENABLED and _is_email_configured())
     if channel == NotificationChannel.SMS:
-        return settings.SMS_ENABLED
+        return bool(settings.SMS_ENABLED and _is_sms_configured())
     if channel == NotificationChannel.WHATSAPP:
-        return bool(
-            settings.WHATSAPP_ENABLED and settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID
-        )
+        return bool(settings.WHATSAPP_ENABLED and _is_whatsapp_configured())
     return False
 
 
@@ -486,15 +499,13 @@ def _select_best_external_channel(
         not skip_whatsapp
         and module_registry.is_enabled("assistants_whatsapp")
         and bool(getattr(customer, "whatsapp_opt_in", True))
-        and settings.WHATSAPP_ENABLED
-        and settings.WHATSAPP_ACCESS_TOKEN
-        and settings.WHATSAPP_PHONE_NUMBER_ID
+        and _is_channel_live(NotificationChannel.WHATSAPP)
         and customer.phone
     ):
         available.append(NotificationChannel.WHATSAPP)
-    if settings.SMS_ENABLED and customer.phone:
+    if _is_channel_live(NotificationChannel.SMS) and customer.phone:
         available.append(NotificationChannel.SMS)
-    if settings.EMAIL_ENABLED and customer.email:
+    if _is_channel_live(NotificationChannel.EMAIL) and customer.email:
         available.append(NotificationChannel.EMAIL)
 
     if not available:

@@ -112,6 +112,8 @@ def test_email_smtp_and_http_api_and_sms_dispatch_with_retry(client, monkeypatch
     # 2. Test API HTTP Email : échec initial -> filtrage back-office -> retry réussi
     monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
     monkeypatch.setattr(settings, "EMAIL_PROVIDER", "http_api")
+    monkeypatch.setattr(settings, "EMAIL_API_URL", "https://mail.test/send")
+    monkeypatch.setattr(settings, "EMAIL_API_KEY", "test-mail-key")
     monkeypatch.setattr(
         notification_service,
         "dispatch_email_http",
@@ -177,6 +179,8 @@ def test_email_smtp_and_http_api_and_sms_dispatch_with_retry(client, monkeypatch
 
     # 3. Test SMS HTTP API actif
     monkeypatch.setattr(settings, "SMS_ENABLED", True)
+    monkeypatch.setattr(settings, "SMS_API_URL", "https://sms.test/send")
+    monkeypatch.setattr(settings, "SMS_API_KEY", "test-sms-key")
     monkeypatch.setattr(
         notification_service,
         "dispatch_sms_http",

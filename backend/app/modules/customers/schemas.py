@@ -36,11 +36,13 @@ class CustomerAddressCreate(BaseModel):
     @field_validator("label", "street", "city")
     @classmethod
     def clean_required_fields(cls, value: str) -> str:
+        """Nettoie les espaces et rejette les champs d'adresse obligatoires vides."""
         return _strip_non_empty(value, min_len=1)
 
     @field_validator("district", "instructions")
     @classmethod
     def clean_optional_text(cls, value: str | None) -> str | None:
+        """Normalise les champs texte optionnels en supprimant les espaces superflus."""
         if value is None:
             return None
         cleaned = value.strip()
@@ -62,11 +64,13 @@ class CustomerAddressUpdate(BaseModel):
     @field_validator("label", "street", "city")
     @classmethod
     def clean_required_fields(cls, value: str | None) -> str | None:
+        """Nettoie les espaces sur les champs d'adresse modifiés."""
         return _strip_non_empty(value, min_len=1) if value is not None else None
 
     @field_validator("district", "instructions")
     @classmethod
     def clean_optional_text(cls, value: str | None) -> str | None:
+        """Normalise les champs texte optionnels d'une adresse modifiée."""
         if value is None:
             return None
         cleaned = value.strip()
@@ -74,6 +78,7 @@ class CustomerAddressUpdate(BaseModel):
 
     @model_validator(mode="after")
     def check_no_explicit_nulls(self) -> "CustomerAddressUpdate":
+        """Rejette les null explicites sur les champs d'adresse non nullables."""
         _reject_explicit_nulls(self, ("label", "street", "city", "is_default"))
         return self
 
@@ -141,15 +146,18 @@ class CustomerUpdate(BaseModel):
     @field_validator("first_name", "last_name")
     @classmethod
     def clean_names(cls, value: str | None) -> str | None:
+        """Nettoie les espaces et rejette un nom ou prénom vide lors d'une mise à jour staff."""
         return _strip_non_empty(value, min_len=1) if value is not None else None
 
     @field_validator("email")
     @classmethod
     def clean_email(cls, value: EmailStr | None) -> str | None:
+        """Normalise l'adresse e-mail en minuscules."""
         return str(value).strip().lower() if value is not None else None
 
     @model_validator(mode="after")
     def check_no_explicit_nulls(self) -> "CustomerUpdate":
+        """Rejette les null explicites sur les champs non nullables de CustomerUpdate."""
         _reject_explicit_nulls(self, ("first_name", "last_name", "is_active", "marketing_opt_in", "whatsapp_opt_in"))
         return self
 
@@ -160,7 +168,7 @@ class CustomerSelfUpdate(BaseModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=100)
     last_name: str | None = Field(default=None, min_length=1, max_length=100)
     email: EmailStr | None = None
-    preferences: str | None = Field(default=None, max_length=4000)
+    preferences: str | None = Field(default=None, max_length=500)
     preferred_channel: NotificationChannel | None = None
     marketing_opt_in: bool | None = None
     whatsapp_opt_in: bool | None = None
@@ -168,15 +176,31 @@ class CustomerSelfUpdate(BaseModel):
     @field_validator("first_name", "last_name")
     @classmethod
     def clean_names(cls, value: str | None) -> str | None:
+        """Nettoie les espaces et rejette un nom ou prénom vide lors d'une mise à jour client."""
         return _strip_non_empty(value, min_len=1) if value is not None else None
 
     @field_validator("email")
     @classmethod
     def clean_email(cls, value: EmailStr | None) -> str | None:
+        """Normalise l'adresse e-mail client en minuscules."""
         return str(value).strip().lower() if value is not None else None
+
+    @field_validator("preferences")
+    @classmethod
+    def clean_preferences(cls, value: str | None) -> str | None:
+        """Nettoie le texte de préférence client et bloque toute injection JSON brute."""
+        if value is None:
+            return None
+        cleaned = " ".join(value.strip().split())
+        if not cleaned:
+            return None
+        if cleaned.startswith(("{", "[")):
+            raise ValueError("Les préférences client doivent être saisies en texte simple (pas de JSON brut).")
+        return cleaned
 
     @model_validator(mode="after")
     def check_no_explicit_nulls(self) -> "CustomerSelfUpdate":
+        """Rejette les null explicites sur les champs non nullables de CustomerSelfUpdate."""
         _reject_explicit_nulls(self, ("first_name", "last_name", "marketing_opt_in", "whatsapp_opt_in"))
         return self
 
@@ -228,6 +252,7 @@ class NotificationCreate(BaseModel):
     @field_validator("title", "message")
     @classmethod
     def clean_text(cls, value: str) -> str:
+        """Nettoie les espaces et rejette les titres ou messages de notification vides."""
         return _strip_non_empty(value, min_len=1)
 
 

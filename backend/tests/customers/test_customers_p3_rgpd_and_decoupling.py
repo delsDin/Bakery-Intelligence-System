@@ -173,3 +173,62 @@ def test_p3_audit_fixes_anti_enumeration_inactive_register_and_masked_retry_bloc
     assert "masqué" in retry_masked.json()["detail"].lower()
 
 
+def test_p3_preferences_protection_and_channel_live_consistency(client, monkeypatch):
+    """Vérifie la protection de Customer.preferences (point 6) et la cohérence _is_channel_live (point 7)."""
+    import json
+
+    admin_headers = _admin_headers(client)
+    reg = client.post(
+        "/api/auth/customer/register",
+        json={"first_name": "Pref", "last_name": "Safe", "phone": "97889944", "password": "Password123!"},
+    )
+    assert reg.status_code == 201
+    cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    cust_id = client.get("/api/auth/customer/me", headers=cust_headers).json()["id"]
+
+    # Injection JSON brute refusée côté client (422)
+    bad_json = client.patch(
+        "/api/customers/me",
+        headers=cust_headers,
+        json={"preferences": '{"allergy": ["fake"]}'},
+    )
+    assert bad_json.status_code == 422
+
+    # Si une mémoire structurée assistant existe déjà (ex. allergie), la mise à jour client la préserve
+    db_gen = client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        row = db.get(Customer, cust_id)
+        assert row is not None
+        row.preferences = json.dumps({"allergy": ["arachides"]}, ensure_ascii=False)
+        db.commit()
+    finally:
+        db.close()
+
+    ok_merge = client.patch(
+        "/api/customers/me",
+        headers=cust_headers,
+        json={"preferences": "Livraison après 17h"},
+    )
+    assert ok_merge.status_code == 200
+    merged = json.loads(ok_merge.json()["preferences"])
+    assert merged["allergy"] == ["arachides"]
+    assert "Livraison après 17h" in merged["note"]
+
+    # Point 7 : EMAIL_ENABLED=True sans SMTP_HOST/EMAIL_API_URL -> cohérent entre channels-status et send_notification
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "http_api")
+    monkeypatch.setattr(settings, "EMAIL_API_URL", "")
+    monkeypatch.setattr(settings, "EMAIL_API_KEY", "")
+    st = client.get("/api/notifications/channels-status", headers=admin_headers).json()
+    assert st["email"]["mode"] == "simule"
+    notif = client.post(
+        "/api/notifications",
+        headers=admin_headers,
+        json={"customer_id": cust_id, "channel": "email", "title": "Coherence", "message": "Test"},
+    )
+    assert notif.status_code == 201
+    assert notif.json()["status"] == "simule"
+
+
+

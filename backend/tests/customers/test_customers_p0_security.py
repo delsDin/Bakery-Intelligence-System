@@ -41,6 +41,8 @@ def test_p0_reset_token_never_persisted_and_commercial_cannot_hijack_admin(clien
     sent_bodies: list[str] = []
     monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
     monkeypatch.setattr(settings, "EMAIL_PROVIDER", "http_api")
+    monkeypatch.setattr(settings, "EMAIL_API_URL", "https://mail.test/send")
+    monkeypatch.setattr(settings, "EMAIL_API_KEY", "test-mail-key")
     monkeypatch.setattr(
         notification_service,
         "dispatch_email_http",
@@ -96,6 +98,8 @@ def test_p0_delivery_pin_sent_to_provider_but_masked_in_db(client, monkeypatch):
 
     sms_sent: list[str] = []
     monkeypatch.setattr(settings, "SMS_ENABLED", True)
+    monkeypatch.setattr(settings, "SMS_API_URL", "https://sms.test/send")
+    monkeypatch.setattr(settings, "SMS_API_KEY", "test-sms-key")
     monkeypatch.setattr(
         notification_service,
         "dispatch_sms_http",
@@ -164,6 +168,8 @@ def test_p0_customer_claim_requires_otp_and_self_out_hides_notes(client, monkeyp
     # 3. Demande de code OTP -> le SMS externe reçoit le code, pas la base notifications.message
     otp_sms: list[str] = []
     monkeypatch.setattr(settings, "SMS_ENABLED", True)
+    monkeypatch.setattr(settings, "SMS_API_URL", "https://sms.test/send")
+    monkeypatch.setattr(settings, "SMS_API_KEY", "test-sms-key")
     monkeypatch.setattr(
         notification_service,
         "dispatch_sms_http",

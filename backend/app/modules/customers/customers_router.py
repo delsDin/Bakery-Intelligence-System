@@ -7,6 +7,7 @@ les recommandations personnalisées et le CRUD complet du carnet d'adresses
 """
 
 from decimal import Decimal
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
@@ -123,6 +124,26 @@ def _anonymize_customer(
 def _escape_like(term: str) -> str:
     """Échappe les jokers SQL LIKE (\\, %, _) pour une recherche littérale."""
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _merge_client_preferences(existing_raw: str | None, new_value: str | None) -> str | None:
+    """Préserve la mémoire structurée de l'assistant (allergies, etc.) si elle existe déjà en JSON."""
+    raw = (existing_raw or "").strip()
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and any(
+                k in parsed for k in ("allergy", "favorite_product", "important_date", "tone", "note")
+            ):
+                if new_value:
+                    notes = [str(x).strip() for x in parsed.get("note", []) if str(x).strip()] if isinstance(parsed.get("note"), list) else []
+                    if not any(item.lower() == new_value.lower() for item in notes):
+                        notes.append(new_value[:180])
+                    parsed["note"] = notes[-8:]
+                return json.dumps(parsed, ensure_ascii=False)
+        except Exception:
+            pass
+    return new_value
 
 
 def _clear_default_addresses(db: Session, customer_id: int, *, exclude_id: int | None = None) -> None:
@@ -335,6 +356,8 @@ def update_my_profile(
         )
         if existing_email is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette adresse e-mail est déjà utilisée")
+    if "preferences" in data:
+        data["preferences"] = _merge_client_preferences(customer.preferences, data["preferences"])
     for field, value in data.items():
         setattr(customer, field, value)
     try:
