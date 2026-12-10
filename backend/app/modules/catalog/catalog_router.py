@@ -22,7 +22,10 @@ from app.models import AuditLog, Category, Product, ProductImage, ProductOption,
 from app.modules.analytics_ml import ml_service
 from app.modules.analytics_ml.schemas import ProductRecommendationOut
 from app.modules.catalog import service as media_service
-from app.modules.catalog.media_router import _safe_delete_unreferenced_product_file
+from app.modules.catalog.media_router import (
+    _safe_delete_unreferenced_product_file,
+    _sync_primary_image_for_product,
+)
 from app.modules.catalog.permissions import CATALOG_MANAGE
 from app.modules.catalog.schemas import (
     CategoryCreate,
@@ -392,6 +395,8 @@ def update_product(
                 for img in existing_images:
                     if img.url == old_url:
                         db.delete(img)
+            db.flush()
+            _sync_primary_image_for_product(db, product)
             db.flush()
         else:
             new_url = product.image_url

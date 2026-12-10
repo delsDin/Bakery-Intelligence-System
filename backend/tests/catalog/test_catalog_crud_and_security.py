@@ -693,6 +693,47 @@ def test_patch_and_media_cleanup_never_delete_unrelated_product_files(client, mo
     assert victim_file.exists()
 
 
+def test_patch_clear_image_promotes_next_and_static_blocks_private_prefixes(client, monkeypatch, tmp_path):
+    """Vérifie la promotion galerie sur PATCH image_url=null et le blocage /media/proofs/ en montage statique."""
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: False)
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # 1. PATCH image_url=null sur un produit multi-photos promeut la photo suivante
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Multi Promo", "slug": "multi-promo"}).json()["id"]
+    prod_id = client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Bavarois", "slug": "bavarois", "base_price": "6000.00"},
+    ).json()["id"]
+    img1 = client.post(
+        f"/api/media/products/{prod_id}/images",
+        headers=admin,
+        files={"file": ("m1.png", _make_png(), "image/png")},
+    ).json()
+    img2 = client.post(
+        f"/api/media/products/{prod_id}/images",
+        headers=admin,
+        files={"file": ("m2.png", _make_png(), "image/png")},
+    ).json()
+    assert img1["is_primary"] is True
+    assert img2["is_primary"] is False
+
+    patched = client.patch(f"/api/products/{prod_id}", headers=admin, json={"image_url": None})
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["image_url"] == img2["url"]
+    assert len(body["images"]) == 1
+    assert body["images"][0]["id"] == img2["id"]
+    assert body["images"][0]["is_primary"] is True
+
+    # 2. Le montage statique /media bloque explicitement les préfixes privés même si un fichier legacy existe
+    assert client.get("/media/proofs/legacy_proof.webp").status_code == 403
+    assert client.get("/media/custom_orders/legacy.webp").status_code == 403
+    assert client.get("/media/whatsapp_inbox/legacy.webp").status_code == 403
+
+
+
 
 
 
