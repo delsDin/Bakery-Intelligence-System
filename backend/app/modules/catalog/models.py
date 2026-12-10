@@ -7,7 +7,7 @@ leurs contraintes d'intégrité sur les prix et délais de préparation.
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -97,6 +97,16 @@ class ProductImage(Base, TimestampMixin):
     """Photo associée à un produit (galerie multi-photos optionnelle, 0 à N photos par produit)."""
 
     __tablename__ = "product_images"
+    __table_args__ = (
+        CheckConstraint("display_order >= 0", name="ck_product_images_display_order_non_negative"),
+        Index(
+            "uq_product_images_one_primary",
+            "product_id",
+            unique=True,
+            postgresql_where=text("is_primary = true"),
+            sqlite_where=text("is_primary = 1"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     product_id: Mapped[int] = mapped_column(

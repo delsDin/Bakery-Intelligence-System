@@ -4,15 +4,15 @@ Ce document recense l'ensemble des fonctionnalités actuellement implémentées 
 
 ## 1. Architecture et périmètre du module
 
-* **Statut** : module obligatoire (`required=True`) déclaré dans [manifest.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/manifest.py).
+* **Statut** : module obligatoire (`required=True`) déclaré dans [manifest.py](../../backend/app/modules/catalog/manifest.py).
 * **Dépendance** : `core_auth` (authentification, rôles, permissions et journal d'audit `AuditLog`).
 * **Composants principaux** :
-  * [models.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/models.py) : modèles SQLAlchemy `Category`, `Product` et `ProductOption`.
-  * [schemas.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/schemas.py) : schémas Pydantic de création, mise à jour et restitution, avec validation `validate_safe_image_url`.
-  * [catalog_router.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/catalog_router.py) : endpoints REST pour catégories, produits, options et recommandations.
-  * [media_router.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/media_router.py) : endpoints REST pour téléversement WebP, photos produits, preuves de livraison, galerie publique et médias privés.
-  * [service.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/service.py) : pipeline de validation, redimensionnement et conversion WebP via Pillow, branché sur [storage_service.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/core/storage_service.py) (Cloudflare R2 + repli local).
-  * [permissions.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/permissions.py) : 4 permissions RBAC granulaires.
+  * [models.py](../../backend/app/modules/catalog/models.py) : modèles SQLAlchemy `Category`, `Product` et `ProductOption`.
+  * [schemas.py](../../backend/app/modules/catalog/schemas.py) : schémas Pydantic de création, mise à jour et restitution, avec validation `validate_safe_image_url`.
+  * [catalog_router.py](../../backend/app/modules/catalog/catalog_router.py) : endpoints REST pour catégories, produits, options et recommandations.
+  * [media_router.py](../../backend/app/modules/catalog/media_router.py) : endpoints REST pour téléversement WebP, photos produits, preuves de livraison, galerie publique et médias privés.
+  * [service.py](../../backend/app/modules/catalog/service.py) : pipeline de validation, redimensionnement et conversion WebP via Pillow, branché sur [storage_service.py](../../backend/app/core/storage_service.py) (Cloudflare R2 + repli local).
+  * [permissions.py](../../backend/app/modules/catalog/permissions.py) : 4 permissions RBAC granulaires.
 
 ## 2. Modèles de données et contraintes
 
@@ -30,7 +30,7 @@ Ce document recense l'ensemble des fonctionnalités actuellement implémentées 
 
 ## 3. Permissions RBAC déclarées
 
-Définies dans [permissions.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/permissions.py) :
+Définies dans [permissions.py](../../backend/app/modules/catalog/permissions.py) :
 * `catalog:manage` (`admin`) : créer et modifier catégories, produits et options.
 * `catalog:media:upload` (`admin`) : téléverser des images catalogue, galerie et promotions.
 * `catalog:media:delete` (`admin`) : supprimer des fichiers médias enregistrés.
@@ -61,7 +61,7 @@ Définies dans [permissions.py](file:///home/dels/Bureau/Bakery%20Intelligence%2
 
 ## 5. Traitement d'images et stockage Cloudflare R2
 
-Implémenté dans [service.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/modules/catalog/service.py) et [storage_service.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/app/core/storage_service.py) :
+Implémenté dans [service.py](../../backend/app/modules/catalog/service.py) et [storage_service.py](../../backend/app/core/storage_service.py) :
 * Validation stricte des fichiers entrants : liste blanche MIME (`image/jpeg`, `image/png`, `image/webp`), rejet des fichiers vides, plafond de taille (`MAX_UPLOAD_SIZE_MB`, HTTP 413), décodage réel via Pillow.
 * Normalisation automatique : correction d'orientation EXIF (`ImageOps.exif_transpose`), préservation de la transparence RGBA ou conversion RGB, redimensionnement proportionnel (`IMAGE_MAX_DIMENSION=1600`), conversion WebP (`IMAGE_WEBP_QUALITY`).
 * Routage double bucket Cloudflare R2 :
@@ -71,7 +71,7 @@ Implémenté dans [service.py](file:///home/dels/Bureau/Bakery%20Intelligence%20
 
 ## 6. Couverture de tests existante
 
-* [test_media.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/tests/catalog/test_media.py) : upload, redimensionnement 2000x1000 vers 1600x800 WebP, galerie publique, suppression, mise à jour `product.image_url`, rejet MIME invalide / contenu corrompu / traversée de dossier / fichier trop volumineux.
-* [test_cloudflare_r2_storage.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/tests/core/test_cloudflare_r2_storage.py) : upload produit vers `bakery-media`, accès protégé `/api/media/private/...` (`401` anonyme, `200` staff).
-* [test_security_hardening.py](file:///home/dels/Bureau/Bakery%20Intelligence%20System/backend/tests/core/test_security_hardening.py) : nettoyage de l'ancienne photo produit lors d'un remplacement.
+* [test_media.py](../../backend/tests/catalog/test_media.py) : upload, redimensionnement 2000x1000 vers 1600x800 WebP, galerie publique, suppression, mise à jour `product.image_url`, rejet MIME invalide / contenu corrompu / traversée de dossier / fichier trop volumineux.
+* [test_cloudflare_r2_storage.py](../../backend/tests/core/test_cloudflare_r2_storage.py) : upload produit vers `bakery-media`, accès protégé `/api/media/private/...` (`401` anonyme, `200` staff).
+* [test_security_hardening.py](../../backend/tests/core/test_security_hardening.py) : nettoyage de l'ancienne photo produit lors d'un remplacement.
 

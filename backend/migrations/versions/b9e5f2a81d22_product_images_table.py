@@ -35,10 +35,19 @@ def upgrade() -> None:
     )
     op.create_index("ix_product_images_id", "product_images", ["id"], unique=False)
     op.create_index("ix_product_images_product_id", "product_images", ["product_id"], unique=False)
+    op.create_index(
+        "uq_product_images_one_primary",
+        "product_images",
+        ["product_id"],
+        unique=True,
+        postgresql_where=sa.text("is_primary = true"),
+        sqlite_where=sa.text("is_primary = 1"),
+    )
 
 
 def downgrade() -> None:
     """Supprime la table product_images."""
+    op.drop_index("uq_product_images_one_primary", table_name="product_images")
     op.drop_index("ix_product_images_product_id", table_name="product_images")
     op.drop_index("ix_product_images_id", table_name="product_images")
     op.drop_table("product_images")

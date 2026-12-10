@@ -448,7 +448,7 @@ def test_catalog_media_delivery_proof_r2_gallery_and_edge_cases(client, tmp_path
     monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
     admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
 
-    # 1. Preuve de livraison (/api/media/delivery-proof)
+    # 1. Preuve de livraison (/api/media/delivery-proof) -> stockée en privé même en mode local
     proof = client.post(
         "/api/media/delivery-proof",
         headers=admin,
@@ -456,6 +456,9 @@ def test_catalog_media_delivery_proof_r2_gallery_and_edge_cases(client, tmp_path
     )
     assert proof.status_code == 201
     assert proof.json()["folder"] == "proofs"
+    assert proof.json()["url"].startswith("/api/media/private/proofs/")
+    assert client.get(proof.json()["url"]).status_code == 401
+    assert client.get(proof.json()["url"], headers=admin).status_code == 200
 
     # 2. Fichier vide (400) + DecompressionBombError (400) + 404 produits/images
     empty = client.post("/api/media/upload?folder=gallery", headers=admin, files={"file": ("e.png", b"", "image/png")})

@@ -104,20 +104,12 @@ def _encode_and_store_webp(raw_bytes: bytes, safe_folder: str) -> UploadedImageR
 
     filename = f"{secrets.token_hex(12)}.webp"
     is_private = safe_folder == "proofs"
-    if storage_service.is_r2_configured():
-        public_url = storage_service.upload_bytes(
-            webp_bytes,
-            key=f"{safe_folder}/{filename}",
-            content_type="image/webp",
-            private=is_private,
-        )
-    else:
-        target_dir = get_media_root() / safe_folder
-        target_dir.mkdir(parents=True, exist_ok=True)
-        destination = target_dir / filename
-        destination.write_bytes(webp_bytes)
-        prefix = settings.MEDIA_URL_PREFIX.rstrip("/")
-        public_url = f"{prefix}/{safe_folder}/{filename}"
+    public_url = storage_service.upload_bytes(
+        webp_bytes,
+        key=f"{safe_folder}/{filename}",
+        content_type="image/webp",
+        private=is_private,
+    )
 
     return {
         "filename": filename,
@@ -197,6 +189,21 @@ def list_folder_images(folder: str) -> list[GalleryImageItem]:
     ]
 
 
+def image_exists(folder: str, filename: str) -> bool:
+    """Vérifie si une image WebP existe avant suppression (en mode local)."""
+    safe_folder = validate_folder(folder)
+    if not SAFE_FILENAME_PATTERN.match(filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nom de fichier invalide.",
+        )
+    if storage_service.is_r2_configured():
+        return True
+    is_private = safe_folder == "proofs"
+    target_path = (storage_service._local_root(private=is_private) / safe_folder / filename).resolve()
+    return target_path.exists() and target_path.is_file()
+
+
 def delete_image(folder: str, filename: str) -> None:
     """Supprime de manière sécurisée une image WebP précédemment enregistrée."""
     safe_folder = validate_folder(folder)
@@ -206,11 +213,12 @@ def delete_image(folder: str, filename: str) -> None:
             detail="Nom de fichier invalide.",
         )
 
+    is_private = safe_folder == "proofs"
     if storage_service.is_r2_configured():
-        storage_service.delete_object(f"{safe_folder}/{filename}", private=(safe_folder == "proofs"))
+        storage_service.delete_object(f"{safe_folder}/{filename}", private=is_private)
         return
 
-    target_path = (get_media_root() / safe_folder / filename).resolve()
+    target_path = (storage_service._local_root(private=is_private) / safe_folder / filename).resolve()
     if not target_path.exists() or not target_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

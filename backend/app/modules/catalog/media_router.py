@@ -206,10 +206,23 @@ async def add_product_gallery_image(
     existing_images = list(
         db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
     )
-    should_be_primary = is_primary or (len(existing_images) == 0 and not product.image_url)
+    # Si le produit avait déjà une image_url sans ligne ProductImage, on l'importe pour garder la galerie cohérente
+    if len(existing_images) == 0 and product.image_url and not is_primary:
+        legacy_img = ProductImage(
+            product_id=product_id,
+            url=product.image_url,
+            display_order=0,
+            is_primary=True,
+        )
+        db.add(legacy_img)
+        db.flush()
+        existing_images.append(legacy_img)
+
+    should_be_primary = is_primary or len(existing_images) == 0
     if should_be_primary:
         for img in existing_images:
             img.is_primary = False
+        db.flush()
         product.image_url = url
 
     clean_alt = alt_text.strip() if alt_text else None
@@ -270,6 +283,7 @@ def update_product_gallery_image(
         )
         for other in others:
             other.is_primary = False
+        db.flush()
         if product is not None:
             product.image_url = img.url
 
@@ -392,8 +406,9 @@ def delete_media_image(
     if not media_service.SAFE_FILENAME_PATTERN.match(filename):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nom de fichier invalide.")
 
-    # Vérifier existence avant modification DB (en mode local)
-    media_service.delete_image(folder=safe_folder, filename=filename)
+    # Vérifier existence avant modification DB, puis supprimer physiquement uniquement après commit
+    if not media_service.image_exists(folder=safe_folder, filename=filename):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image introuvable.")
 
     if safe_folder == "products":
         affected_product_ids: set[int] = set()
@@ -421,3 +436,4 @@ def delete_media_image(
         )
     )
     db.commit()
+    media_service.delete_image(folder=safe_folder, filename=filename)
