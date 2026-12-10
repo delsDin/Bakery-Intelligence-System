@@ -152,7 +152,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 class _PublicMediaStaticFiles(StaticFiles):
     """Sert uniquement les médias publics et bloque explicitement tout préfixe privé (ex. anciens proofs/)."""
 
-    _PRIVATE_PREFIXES = ("proofs", "custom_orders", "whatsapp_inbox")
+    _PRIVATE_PREFIXES = ("proofs", "custom_orders", "whatsapp_inbox", "invoices")
 
     async def get_response(self, path: str, scope):
         normalized = path.replace("\\", "/").strip().lstrip("/").lower()
