@@ -916,6 +916,47 @@ def test_audit_bugs_1_to_6_category_visibility_gallery_sync_and_orphan_cleanup(c
     assert not (products_dir / f_b).exists()
 
 
+def test_search_like_wildcards_escaped_and_option_out_decoupled(client):
+    """Vérifie l'échappement des jokers LIKE (%, _) dans q et le découplage de ProductOptionOut."""
+    from decimal import Decimal
+    from app.modules.catalog.schemas import ProductOptionOut
+
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Chocolats", "slug": "chocolats"}).json()["id"]
+    client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Tablette 70% Cacao", "slug": "tablette-70", "base_price": "2500.00"},
+    )
+    client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Rocher_Noisette", "slug": "rocher-noisette", "base_price": "2000.00"},
+    )
+    client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Brioche Nature", "slug": "brioche-nature", "base_price": "1500.00"},
+    )
+
+    res_percent = client.get("/api/products", params={"q": "%"}).json()
+    assert [p["slug"] for p in res_percent] == ["tablette-70"]
+
+    res_underscore = client.get("/api/products", params={"q": "_"}).json()
+    assert [p["slug"] for p in res_underscore] == ["rocher-noisette"]
+
+    res_admin_percent = client.get("/api/catalog/admin/products", headers=admin, params={"q": "%"}).json()
+    assert [p["slug"] for p in res_admin_percent] == ["tablette-70"]
+
+    # ProductOptionOut tolère d'éventuelles données historiques qui ne passeraient plus les validateurs d'entrée
+    legacy_opt = ProductOptionOut.model_validate(
+        {"id": 1, "option_type": "x", "name": " ", "price_delta": Decimal("0.00"), "is_active": True}
+    )
+    assert legacy_opt.id == 1
+    assert legacy_opt.option_type == "x"
+
+
+
 
 
 

@@ -209,6 +209,41 @@ def delete_category(
     db.commit()
 
 
+def _escape_like(term: str) -> str:
+    """Échappe les jokers SQL LIKE (\\, %, _) pour une recherche littérale."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _apply_product_filters_and_sort(
+    stmt,
+    *,
+    category_id: int | None = None,
+    q: str | None = None,
+    sort_by: Literal["newest", "price_asc", "price_desc", "name_asc", "featured"] = "newest",
+):
+    """Applique les filtres communs (catégorie, recherche échappée) et le tri sur une requête Product."""
+    if category_id is not None:
+        stmt = stmt.where(Product.category_id == category_id)
+    if q and q.strip():
+        pattern = f"%{_escape_like(q.strip())}%"
+        stmt = stmt.where(
+            or_(
+                Product.name.ilike(pattern, escape="\\"),
+                Product.description.ilike(pattern, escape="\\"),
+            )
+        )
+
+    if sort_by == "price_asc":
+        return stmt.order_by(Product.base_price.asc(), Product.id.desc())
+    if sort_by == "price_desc":
+        return stmt.order_by(Product.base_price.desc(), Product.id.desc())
+    if sort_by == "name_asc":
+        return stmt.order_by(Product.name.asc(), Product.id.desc())
+    if sort_by == "featured":
+        return stmt.order_by(Product.is_featured.desc(), Product.id.desc())
+    return stmt.order_by(Product.id.desc())
+
+
 @router.get("/api/products", response_model=list[ProductPublicOut])
 def list_products(
     category_id: int | None = None,
@@ -232,26 +267,11 @@ def list_products(
         )
     if available_only and not (include_inactive and admin is not None):
         stmt = stmt.where(Product.is_available.is_(True))
-    if category_id is not None:
-        stmt = stmt.where(Product.category_id == category_id)
     if featured is not None:
         stmt = stmt.where(Product.is_featured.is_(featured))
     if is_new is not None:
         stmt = stmt.where(Product.is_new.is_(is_new))
-    if q and q.strip():
-        pattern = f"%{q.strip()}%"
-        stmt = stmt.where(or_(Product.name.ilike(pattern), Product.description.ilike(pattern)))
-
-    if sort_by == "price_asc":
-        stmt = stmt.order_by(Product.base_price.asc(), Product.id.desc())
-    elif sort_by == "price_desc":
-        stmt = stmt.order_by(Product.base_price.desc(), Product.id.desc())
-    elif sort_by == "name_asc":
-        stmt = stmt.order_by(Product.name.asc(), Product.id.desc())
-    elif sort_by == "featured":
-        stmt = stmt.order_by(Product.is_featured.desc(), Product.id.desc())
-    else:
-        stmt = stmt.order_by(Product.id.desc())
+    stmt = _apply_product_filters_and_sort(stmt, category_id=category_id, q=q, sort_by=sort_by)
 
     products = list(db.scalars(stmt.offset(skip).limit(limit)).all())
     return [_to_public_product(p) for p in products]
@@ -272,22 +292,7 @@ def admin_list_products(
     stmt = select(Product)
     if not include_inactive:
         stmt = stmt.where(Product.is_active.is_(True))
-    if category_id is not None:
-        stmt = stmt.where(Product.category_id == category_id)
-    if q and q.strip():
-        pattern = f"%{q.strip()}%"
-        stmt = stmt.where(or_(Product.name.ilike(pattern), Product.description.ilike(pattern)))
-
-    if sort_by == "price_asc":
-        stmt = stmt.order_by(Product.base_price.asc(), Product.id.desc())
-    elif sort_by == "price_desc":
-        stmt = stmt.order_by(Product.base_price.desc(), Product.id.desc())
-    elif sort_by == "name_asc":
-        stmt = stmt.order_by(Product.name.asc(), Product.id.desc())
-    elif sort_by == "featured":
-        stmt = stmt.order_by(Product.is_featured.desc(), Product.id.desc())
-    else:
-        stmt = stmt.order_by(Product.id.desc())
+    stmt = _apply_product_filters_and_sort(stmt, category_id=category_id, q=q, sort_by=sort_by)
 
     return list(db.scalars(stmt.offset(skip).limit(limit)).all())
 

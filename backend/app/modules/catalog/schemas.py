@@ -109,9 +109,15 @@ class ProductOptionUpdate(BaseModel):
         return self
 
 
-class ProductOptionOut(ProductOptionCreate):
+class ProductOptionOut(BaseModel):
+    """Représentation en lecture d'une option produit (découplée des validateurs d'entrée)."""
+
     model_config = ConfigDict(from_attributes=True)
     id: int
+    option_type: str
+    name: str
+    price_delta: Decimal
+    is_active: bool = True
 
 
 class ProductCreate(BaseModel):
