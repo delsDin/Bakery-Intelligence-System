@@ -20,6 +20,9 @@ class Category(Base, TimestampMixin):
     """Catégorie regroupant les produits du catalogue pâtissier."""
 
     __tablename__ = "categories"
+    __table_args__ = (
+        Index("uq_categories_name_lower", text("lower(name)"), unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)

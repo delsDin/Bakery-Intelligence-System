@@ -58,14 +58,31 @@ def _safe_delete_unreferenced_product_file(db: Session, url: str | None) -> None
             pass
 
 
-def _sync_primary_image_for_product(db: Session, product: Product) -> None:
+def _sync_primary_image_for_product(
+    db: Session,
+    product: Product,
+    *,
+    prefer_other_than_id: int | None = None,
+) -> None:
     """Garantit la cohérence entre product.image_url et l'image principale de product_images."""
-    next_img = db.scalar(
-        select(ProductImage)
-        .where(ProductImage.product_id == product.id)
-        .order_by(ProductImage.is_primary.desc(), ProductImage.display_order.asc(), ProductImage.id.asc())
-        .limit(1)
-    )
+    next_img: ProductImage | None = None
+    if prefer_other_than_id is not None:
+        next_img = db.scalar(
+            select(ProductImage)
+            .where(
+                ProductImage.product_id == product.id,
+                ProductImage.id != prefer_other_than_id,
+            )
+            .order_by(ProductImage.is_primary.desc(), ProductImage.display_order.asc(), ProductImage.id.asc())
+            .limit(1)
+        )
+    if next_img is None:
+        next_img = db.scalar(
+            select(ProductImage)
+            .where(ProductImage.product_id == product.id)
+            .order_by(ProductImage.is_primary.desc(), ProductImage.display_order.asc(), ProductImage.id.asc())
+            .limit(1)
+        )
     if next_img is not None:
         next_img.is_primary = True
         product.image_url = next_img.url
@@ -290,7 +307,7 @@ def update_product_gallery_image(
 
     if updates.get("is_primary") is False and was_primary and product is not None:
         db.flush()
-        _sync_primary_image_for_product(db, product)
+        _sync_primary_image_for_product(db, product, prefer_other_than_id=image_id)
 
     db.add(
         AuditLog(

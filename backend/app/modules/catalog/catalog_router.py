@@ -97,17 +97,17 @@ def create_category(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Une catégorie portant ce nom existe déjà")
     category = Category(**{**payload.model_dump(), "name": clean_name})
     db.add(category)
-    db.flush()
-    db.add(
-        AuditLog(
-            user_id=admin.id,
-            action="create_category",
-            entity_type="category",
-            entity_id=str(category.id),
-            details=f"name={category.name}, slug={category.slug}",
-        )
-    )
     try:
+        db.flush()
+        db.add(
+            AuditLog(
+                user_id=admin.id,
+                action="create_category",
+                entity_type="category",
+                entity_id=str(category.id),
+                details=f"name={category.name}, slug={category.slug}",
+            )
+        )
         db.commit()
     except IntegrityError as exc:
         db.rollback()

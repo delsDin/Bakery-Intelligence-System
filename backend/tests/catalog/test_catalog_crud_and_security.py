@@ -733,6 +733,63 @@ def test_patch_clear_image_promotes_next_and_static_blocks_private_prefixes(clie
     assert client.get("/media/whatsapp_inbox/legacy.webp").status_code == 403
 
 
+def test_demote_primary_image_and_db_case_insensitive_category_index(client, monkeypatch, tmp_path):
+    """Vérifie la rétrogradation d'une photo principale vers la suivante et la contrainte SQL lower(name)."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from app.core.database import get_db
+    from app.models import Category
+
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: False)
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # 1. Rétrograder la photo principale (is_primary=False) promeut la photo suivante
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Mignardises", "slug": "mignardises"}).json()["id"]
+    prod_id = client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Financier", "slug": "financier", "base_price": "1500.00"},
+    ).json()["id"]
+    img1 = client.post(
+        f"/api/media/products/{prod_id}/images",
+        headers=admin,
+        files={"file": ("f1.png", _make_png(), "image/png")},
+    ).json()
+    img2 = client.post(
+        f"/api/media/products/{prod_id}/images",
+        headers=admin,
+        files={"file": ("f2.png", _make_png(), "image/png")},
+    ).json()
+    assert img1["is_primary"] is True
+    assert img2["is_primary"] is False
+
+    demote = client.patch(
+        f"/api/media/products/{prod_id}/images/{img1['id']}",
+        headers=admin,
+        json={"is_primary": False},
+    )
+    assert demote.status_code == 200
+    assert demote.json()["is_primary"] is False
+
+    prod_after = client.get(f"/api/catalog/admin/products/{prod_id}", headers=admin).json()
+    assert prod_after["image_url"] == img2["url"]
+    primary_ids = [im["id"] for im in prod_after["images"] if im["is_primary"]]
+    assert primary_ids == [img2["id"]]
+
+    # 2. Index unique SQL sur lower(name) empêche les doublons même en insertion directe concurrente
+    db_gen = client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        db.add(Category(name="mignardises", slug="mignardises-dup"))
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()
+    finally:
+        db.close()
+
+
+
 
 
 
