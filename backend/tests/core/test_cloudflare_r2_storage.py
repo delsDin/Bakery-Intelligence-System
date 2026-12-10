@@ -254,3 +254,37 @@ def test_catalog_upload_and_assistant_md_sync_with_r2(client, monkeypatch):
         if test_md.exists():
             test_md.unlink()
 
+
+def test_r2_private_fail_closed_and_continuation_pagination(monkeypatch):
+    """Vérifie le fail-closed sans R2_PRIVATE_BUCKET_NAME et la pagination NextContinuationToken."""
+    import pytest
+
+    _enable_fake_r2(monkeypatch)
+    monkeypatch.setattr(settings, "R2_PRIVATE_BUCKET_NAME", "")
+
+    with pytest.raises(RuntimeError, match="R2_PRIVATE_BUCKET_NAME"):
+        storage_service.upload_bytes(b"secret", key="proofs/p1.webp", content_type="image/webp", private=True)
+
+    # Pagination multi-pages sur list_objects_v2
+    monkeypatch.setattr(settings, "R2_PRIVATE_BUCKET_NAME", "bakery-private")
+
+    class _PagedR2Client:
+        def list_objects_v2(self, *, Bucket: str, Prefix: str = "", ContinuationToken: str | None = None):
+            if ContinuationToken is None:
+                return {
+                    "Contents": [{"Key": "gallery/img1.webp", "Size": 100}],
+                    "IsTruncated": True,
+                    "NextContinuationToken": "tok-2",
+                }
+            return {
+                "Contents": [{"Key": "gallery/img2.webp", "Size": 200}],
+                "IsTruncated": False,
+            }
+
+    monkeypatch.setattr(storage_service, "_get_r2_client", lambda: _PagedR2Client())
+    keys = storage_service.list_keys("gallery")
+    assert keys == ["gallery/img1.webp", "gallery/img2.webp"]
+    meta = storage_service.list_objects_meta("gallery")
+    assert len(meta) == 2
+
+

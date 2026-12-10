@@ -5,6 +5,7 @@ décodage réel via Pillow), leur redimensionnement proportionnel, leur conversi
 en WebP et leur stockage sécurisé dans un sous-dossier autorisé.
 """
 
+import asyncio
 from io import BytesIO
 from pathlib import Path
 import re
@@ -20,6 +21,8 @@ from app.core.config import settings
 ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
 ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions", "proofs"})
 SAFE_FILENAME_PATTERN = re.compile(r"^[a-f0-9]{24}\.webp$")
+MAX_IMAGE_PIXELS = 25_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 class UploadedImageResult(TypedDict):
@@ -61,38 +64,15 @@ def validate_folder(folder: str) -> str:
     return normalized
 
 
-async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImageResult:
-    """Valide, redimensionne, compresse en WebP et enregistre une image uploadée.
-
-    Args:
-        file: Fichier multipart reçu par FastAPI.
-        folder: Sous-dossier de destination (products, gallery ou promotions).
-
-    Returns:
-        Dictionnaire contenant l'URL publique et les métadonnées du fichier enregistré.
-    """
-    safe_folder = validate_folder(folder)
-
-    if file.content_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Format d'image non supporté. Formats acceptés : JPEG, PNG, WebP.",
-        )
-
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Le fichier envoyé est vide.",
-        )
-    if len(raw_bytes) > settings.max_upload_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=f"Image trop volumineuse. Taille maximale autorisée : {settings.MAX_UPLOAD_SIZE_MB} Mo.",
-        )
-
+def _encode_and_store_webp(raw_bytes: bytes, safe_folder: str) -> UploadedImageResult:
+    """Exécute le décodage Pillow, la conversion WebP et le stockage (exécuté hors event loop)."""
     try:
         with Image.open(BytesIO(raw_bytes)) as img:
+            if img.width * img.height > MAX_IMAGE_PIXELS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Résolution d'image excessive (limite de sécurité dépassée).",
+                )
             # Corrige l'orientation EXIF des photos prises sur smartphone
             image = ImageOps.exif_transpose(img)
             # Préserve la transparence (RGBA) ou convertit en RGB standard
@@ -111,6 +91,11 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
                 method=6,
             )
             webp_bytes = output_buffer.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image rejetée : résolution excessive (protection anti-bombe de décompression).",
+        ) from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -119,20 +104,12 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
 
     filename = f"{secrets.token_hex(12)}.webp"
     is_private = safe_folder == "proofs"
-    if storage_service.is_r2_configured():
-        public_url = storage_service.upload_bytes(
-            webp_bytes,
-            key=f"{safe_folder}/{filename}",
-            content_type="image/webp",
-            private=is_private,
-        )
-    else:
-        target_dir = get_media_root() / safe_folder
-        target_dir.mkdir(parents=True, exist_ok=True)
-        destination = target_dir / filename
-        destination.write_bytes(webp_bytes)
-        prefix = settings.MEDIA_URL_PREFIX.rstrip("/")
-        public_url = f"{prefix}/{safe_folder}/{filename}"
+    public_url = storage_service.upload_bytes(
+        webp_bytes,
+        key=f"{safe_folder}/{filename}",
+        content_type="image/webp",
+        private=is_private,
+    )
 
     return {
         "filename": filename,
@@ -145,21 +122,48 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
     }
 
 
+async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImageResult:
+    """Valide, redimensionne, compresse en WebP et enregistre une image uploadée sans bloquer l'event loop."""
+    safe_folder = validate_folder(folder)
+
+    if file.content_type not in ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Format d'image non supporté. Formats acceptés : JPEG, PNG, WebP.",
+        )
+
+    max_bytes = settings.max_upload_size_bytes
+    raw_bytes = await file.read(max_bytes + 1)
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le fichier envoyé est vide.",
+        )
+    if len(raw_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Image trop volumineuse. Taille maximale autorisée : {settings.MAX_UPLOAD_SIZE_MB} Mo.",
+        )
+
+    return await asyncio.to_thread(_encode_and_store_webp, raw_bytes, safe_folder)
+
+
 def list_folder_images(folder: str) -> list[GalleryImageItem]:
     """Liste les images WebP présentes dans un dossier média autorisé."""
     safe_folder = validate_folder(folder)
     if storage_service.is_r2_configured():
-        keys = storage_service.list_keys(safe_folder)
+        meta_items = storage_service.list_objects_meta(safe_folder, private=(safe_folder == "proofs"))
         items: list[GalleryImageItem] = []
-        for k in keys:
+        for entry in meta_items:
+            k = str(entry["key"])
             name = k.rsplit("/", 1)[-1]
             if SAFE_FILENAME_PATTERN.match(name):
                 items.append(
                     {
                         "filename": name,
                         "folder": safe_folder,
-                        "url": storage_service._build_public_url(k),
-                        "size_bytes": 0,
+                        "url": storage_service._build_public_url(k, private=(safe_folder == "proofs")),
+                        "size_bytes": int(entry["size_bytes"]),
                     }
                 )
         return items
@@ -185,6 +189,31 @@ def list_folder_images(folder: str) -> list[GalleryImageItem]:
     ]
 
 
+def extract_managed_product_filename(url: str | None) -> str | None:
+    """Retourne le nom de fichier WebP uniquement si l'URL pointe vers un objet géré products/{filename}."""
+    if not url:
+        return None
+    key = storage_service.extract_key_from_url(url)
+    if not key or not key.startswith("products/"):
+        return None
+    filename = key[len("products/") :]
+    if not SAFE_FILENAME_PATTERN.match(filename):
+        return None
+    return filename
+
+
+def image_exists(folder: str, filename: str) -> bool:
+    """Vérifie si une image WebP existe avant suppression (R2 via head_object ou mode local)."""
+    safe_folder = validate_folder(folder)
+    if not SAFE_FILENAME_PATTERN.match(filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nom de fichier invalide.",
+        )
+    is_private = safe_folder == "proofs"
+    return storage_service.object_exists(f"{safe_folder}/{filename}", private=is_private)
+
+
 def delete_image(folder: str, filename: str) -> None:
     """Supprime de manière sécurisée une image WebP précédemment enregistrée."""
     safe_folder = validate_folder(folder)
@@ -194,11 +223,12 @@ def delete_image(folder: str, filename: str) -> None:
             detail="Nom de fichier invalide.",
         )
 
+    is_private = safe_folder == "proofs"
     if storage_service.is_r2_configured():
-        storage_service.delete_object(f"{safe_folder}/{filename}", private=(safe_folder == "proofs"))
+        storage_service.delete_object(f"{safe_folder}/{filename}", private=is_private)
         return
 
-    target_path = (get_media_root() / safe_folder / filename).resolve()
+    target_path = (storage_service._local_root(private=is_private) / safe_folder / filename).resolve()
     if not target_path.exists() or not target_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -1,12 +1,14 @@
-"""Service unifié de stockage d'objets (Cloudflare R2 public + privé avec repli local).
+"""Service unifié de stockage d'objets (Cloudflare R2 public + privé avec repli local isolé).
 
-Gère deux buckets distincts sur Cloudflare R2 :
-- Bucket public (`R2_BUCKET_NAME`, ex. bakery-media) : produits, galerie, promotions.
-- Bucket privé (`R2_PRIVATE_BUCKET_NAME`, ex. bakery-private) : photos modèles sur mesure,
-  preuves de livraison, fichiers Markdown de l'assistant, factures et sauvegardes.
+Gère deux espaces strictement isolés :
+- Public (`R2_BUCKET_NAME` ou `MEDIA_DIR`) : produits, galerie, promotions.
+- Privé (`R2_PRIVATE_BUCKET_NAME` ou `<MEDIA_DIR>_private` hors du montage `/media`) :
+  photos modèles sur mesure, preuves de livraison, fichiers Markdown de l'assistant,
+  factures et sauvegardes.
 
-Lorsque R2_ENABLED=False ou incomplet, bascule automatiquement sur le dossier local
-settings.MEDIA_DIR afin que le développement et les tests fonctionnent sans réseau.
+En mode R2, toute opération privée échoue explicitement (fail-closed) si
+`R2_PRIVATE_BUCKET_NAME` n'est pas configuré, afin d'empêcher toute fuite vers le
+bucket public.
 """
 
 import logging
@@ -30,10 +32,23 @@ def is_r2_configured() -> bool:
 
 
 def _resolve_bucket(private: bool = False) -> str:
-    """Retourne le nom du bucket R2 cible (privé si configuré, sinon bucket principal)."""
-    if private and settings.R2_PRIVATE_BUCKET_NAME.strip():
-        return settings.R2_PRIVATE_BUCKET_NAME.strip()
+    """Retourne le nom du bucket R2 cible (fail-closed si private=True sans bucket privé configuré)."""
+    if private:
+        priv_bucket = settings.R2_PRIVATE_BUCKET_NAME.strip()
+        if not priv_bucket:
+            raise RuntimeError(
+                "R2_PRIVATE_BUCKET_NAME doit être configuré pour les opérations privées sur Cloudflare R2."
+            )
+        return priv_bucket
     return settings.R2_BUCKET_NAME.strip()
+
+
+def _local_root(private: bool = False) -> Path:
+    """Retourne la racine disque locale (répertoire isolé hors de MEDIA_DIR pour les fichiers privés)."""
+    pub_root = Path(settings.MEDIA_DIR).resolve()
+    if private:
+        return pub_root.parent / f"{pub_root.name}_private"
+    return pub_root
 
 
 def _get_r2_client() -> Any:
@@ -75,9 +90,9 @@ def _clean_key(key: str) -> str:
 
 
 def _build_public_url(key: str, *, private: bool = False) -> str:
-    """Construit l'URL d'accès (HTTPS r2.dev pour public, /api/media/private/... pour privé)."""
+    """Construit l'URL d'accès (/api/media/private/... pour privé, r2.dev ou /media/... pour public)."""
     clean_k = _clean_key(key)
-    if private and is_r2_configured() and settings.R2_PRIVATE_BUCKET_NAME.strip():
+    if private:
         return f"/api/media/private/{clean_k}"
     base = settings.R2_PUBLIC_BASE_URL.strip().rstrip("/")
     if is_r2_configured() and base:
@@ -112,15 +127,16 @@ def upload_bytes(
     cache_control: str = "public, max-age=31536000",
     private: bool = False,
 ) -> str:
-    """Stocke des octets dans Cloudflare R2 (bucket public ou privé) ou sur disque local."""
+    """Stocke des octets dans Cloudflare R2 (public ou privé) ou sur disque local isolé."""
     clean_k = _clean_key(key)
     if not clean_k:
         raise ValueError("Clé de stockage vide")
 
     if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
         client = _get_r2_client()
         client.put_object(
-            Bucket=_resolve_bucket(private=private),
+            Bucket=bucket,
             Key=clean_k,
             Body=data,
             ContentType=content_type,
@@ -128,11 +144,10 @@ def upload_bytes(
         )
         return _build_public_url(clean_k, private=private)
 
-    target = Path(settings.MEDIA_DIR).resolve() / clean_k
+    target = _local_root(private=private) / clean_k
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
-    prefix = settings.MEDIA_URL_PREFIX.strip().rstrip("/") or "/media"
-    return f"{prefix}/{clean_k}"
+    return _build_public_url(clean_k, private=private)
 
 
 def get_bytes(key: str, *, private: bool = False) -> bytes | None:
@@ -142,19 +157,50 @@ def get_bytes(key: str, *, private: bool = False) -> bytes | None:
         return None
 
     if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
         try:
             client = _get_r2_client()
-            resp = client.get_object(Bucket=_resolve_bucket(private=private), Key=clean_k)
+            resp = client.get_object(Bucket=bucket, Key=clean_k)
             body = resp.get("Body")
             return body.read() if body is not None else None
         except Exception as exc:
             logger.warning("r2_get_object_failed", extra={"key": clean_k, "private": private, "error": type(exc).__name__})
             return None
 
-    target = Path(settings.MEDIA_DIR).resolve() / clean_k
+    target = _local_root(private=private) / clean_k
     if not target.is_file():
         return None
     return target.read_bytes()
+
+
+def object_exists(url_or_key: str, *, private: bool = False) -> bool:
+    """Vérifie si un objet existe dans Cloudflare R2 (via head_object) ou sur disque local."""
+    clean_k = extract_key_from_url(url_or_key)
+    if not clean_k:
+        return False
+
+    if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
+        try:
+            client = _get_r2_client()
+            client.head_object(Bucket=bucket, Key=clean_k)
+            return True
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            if isinstance(response, dict):
+                err = response.get("Error") or {}
+                code = str(err.get("Code", ""))
+                http_status = int((response.get("ResponseMetadata") or {}).get("HTTPStatusCode") or 0)
+                if code in {"404", "NoSuchKey", "NotFound"} or http_status == 404:
+                    return False
+            logger.warning(
+                "r2_head_object_failed",
+                extra={"key": clean_k, "private": private, "error": type(exc).__name__},
+            )
+            return False
+
+    target = _local_root(private=private) / clean_k
+    return target.is_file()
 
 
 def delete_object(url_or_key: str, *, private: bool = False) -> bool:
@@ -164,15 +210,16 @@ def delete_object(url_or_key: str, *, private: bool = False) -> bool:
         return False
 
     if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
         try:
             client = _get_r2_client()
-            client.delete_object(Bucket=_resolve_bucket(private=private), Key=clean_k)
+            client.delete_object(Bucket=bucket, Key=clean_k)
             return True
         except Exception as exc:
             logger.warning("r2_delete_object_failed", extra={"key": clean_k, "private": private, "error": type(exc).__name__})
             return False
 
-    target = Path(settings.MEDIA_DIR).resolve() / clean_k
+    target = _local_root(private=private) / clean_k
     try:
         if target.is_file():
             target.unlink()
@@ -182,27 +229,95 @@ def delete_object(url_or_key: str, *, private: bool = False) -> bool:
     return False
 
 
+def _paginate_r2_objects(client: Any, *, bucket: str, prefix: str) -> list[dict[str, Any]]:
+    """Parcourt toutes les pages S3/R2 via NextContinuationToken."""
+    collected: list[dict[str, Any]] = []
+    continuation_token: str | None = None
+    while True:
+        params: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+        if continuation_token:
+            params["ContinuationToken"] = continuation_token
+        resp = client.list_objects_v2(**params)
+        contents = resp.get("Contents") or []
+        collected.extend(contents)
+        if not resp.get("IsTruncated"):
+            break
+        continuation_token = resp.get("NextContinuationToken")
+        if not continuation_token:
+            break
+    return collected
+
+
 def list_keys(prefix: str = "", *, private: bool = False) -> list[str]:
-    """Liste les clés d'objets sous un préfixe donné (R2 public/privé ou disque local)."""
+    """Liste toutes les clés d'objets sous un préfixe donné (pagination complète R2 ou disque local)."""
     clean_prefix = _clean_key(prefix)
     if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
         try:
             client = _get_r2_client()
-            resp = client.list_objects_v2(
-                Bucket=_resolve_bucket(private=private),
-                Prefix=f"{clean_prefix}/" if clean_prefix else "",
+            contents = _paginate_r2_objects(
+                client,
+                bucket=bucket,
+                prefix=f"{clean_prefix}/" if clean_prefix else "",
             )
-            contents = resp.get("Contents") or []
             return [str(item["Key"]) for item in contents if item.get("Key")]
         except Exception as exc:
             logger.warning("r2_list_objects_failed", extra={"prefix": clean_prefix, "private": private, "error": type(exc).__name__})
             return []
 
-    root = Path(settings.MEDIA_DIR).resolve()
+    root = _local_root(private=private)
     base_dir = root / clean_prefix if clean_prefix else root
     if not base_dir.is_dir():
         return []
     return [str(p.relative_to(root)).replace("\\", "/") for p in sorted(base_dir.rglob("*")) if p.is_file()]
+
+
+def list_objects_meta(prefix: str = "", *, private: bool = False) -> list[dict[str, Any]]:
+    """Liste tous les objets avec taille et date de modification (triés du plus récent au plus ancien)."""
+    clean_prefix = _clean_key(prefix)
+    if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
+        try:
+            client = _get_r2_client()
+            contents = _paginate_r2_objects(
+                client,
+                bucket=bucket,
+                prefix=f"{clean_prefix}/" if clean_prefix else "",
+            )
+            items: list[dict[str, Any]] = []
+            for item in contents:
+                k = item.get("Key")
+                if not k:
+                    continue
+                lm = item.get("LastModified")
+                items.append(
+                    {
+                        "key": str(k),
+                        "size_bytes": int(item.get("Size") or 0),
+                        "last_modified": lm.timestamp() if (lm is not None and hasattr(lm, "timestamp")) else 0.0,
+                    }
+                )
+            items.sort(key=lambda x: (-float(x["last_modified"]), str(x["key"])))
+            return items
+        except Exception as exc:
+            logger.warning("r2_list_objects_meta_failed", extra={"prefix": clean_prefix, "private": private, "error": type(exc).__name__})
+            return []
+
+    root = _local_root(private=private)
+    base_dir = root / clean_prefix if clean_prefix else root
+    if not base_dir.is_dir():
+        return []
+    local_items = [
+        {
+            "key": str(p.relative_to(root)).replace("\\", "/"),
+            "size_bytes": p.stat().st_size,
+            "last_modified": p.stat().st_mtime,
+        }
+        for p in base_dir.rglob("*")
+        if p.is_file()
+    ]
+    local_items.sort(key=lambda x: (-float(x["last_modified"]), str(x["key"])))
+    return local_items
 
 
 def generate_presigned_url(key: str, *, private: bool = True, expires_in: int = 300) -> str | None:
@@ -210,12 +325,13 @@ def generate_presigned_url(key: str, *, private: bool = True, expires_in: int = 
     clean_k = extract_key_from_url(key)
     if not clean_k or not is_r2_configured():
         return None
+    bucket = _resolve_bucket(private=private)
     try:
         client = _get_r2_client()
         return str(
             client.generate_presigned_url(
                 "get_object",
-                Params={"Bucket": _resolve_bucket(private=private), "Key": clean_k},
+                Params={"Bucket": bucket, "Key": clean_k},
                 ExpiresIn=max(60, min(3600, int(expires_in))),
             )
         )

@@ -149,10 +149,26 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     )
 
 
-# Montage du dossier statique pour servir les images WebP compressées
+class _PublicMediaStaticFiles(StaticFiles):
+    """Sert uniquement les médias publics et bloque explicitement tout préfixe privé (ex. anciens proofs/)."""
+
+    _PRIVATE_PREFIXES = ("proofs", "custom_orders", "whatsapp_inbox", "invoices")
+
+    async def get_response(self, path: str, scope):
+        normalized = path.replace("\\", "/").strip().lstrip("/").lower()
+        first_segment = normalized.split("/", 1)[0] if normalized else ""
+        if first_segment in self._PRIVATE_PREFIXES:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Accès interdit aux médias privés via le montage public."},
+            )
+        return await super().get_response(path, scope)
+
+
+# Montage du dossier statique pour servir les images WebP publiques uniquement
 app.mount(
     settings.MEDIA_URL_PREFIX,
-    StaticFiles(directory=str(get_media_root())),
+    _PublicMediaStaticFiles(directory=str(get_media_root())),
     name="media",
 )
 
