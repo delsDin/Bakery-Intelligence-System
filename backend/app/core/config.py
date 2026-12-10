@@ -44,6 +44,9 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
+    # Normalisation téléphonique E.164 (indicatif pays par défaut sans le '+')
+    DEFAULT_COUNTRY_CODE: str = "229"
+
     # Activation modulaire des fonctionnalités (CSV de noms de modules désactivés)
     DISABLED_MODULES: str = ""
     FEATURE_GUEST_CHECKOUT: bool = True

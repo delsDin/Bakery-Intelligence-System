@@ -7,18 +7,49 @@ erreurs en base, la relance des échecs et les notifications automatiques sur
 les événements métier clés.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 import smtplib
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.http_client import post_json
 from app.models import Customer, Notification, NotificationChannel, Order, OrderChannel, OrderStatus
+
+_NOTIFICATION_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="notif-dispatch")
+
+
+def _run_or_submit_dispatch(job: tuple[Any, ...]) -> None:
+    """Exécute un envoi post-commit dans le pool asynchrone (ou synchronement après commit en test)."""
+    if settings.ENVIRONMENT.lower() == "test":
+        dispatch_notification_and_update_status(*job)
+    else:
+        _NOTIFICATION_EXECUTOR.submit(dispatch_notification_and_update_status, *job)
+
+
+def _enqueue_post_commit_dispatch(db: Session, job: tuple[Any, ...]) -> None:
+    """Enregistre un envoi externe à déclencher strictement après db.commit() (annulé sur rollback)."""
+    queue: list[tuple[Any, ...]] = db.info.setdefault("_pending_notification_dispatches", [])
+    queue.append(job)
+    if db.info.get("_notif_hooks_attached"):
+        return
+
+    def _on_after_commit(session: Session) -> None:
+        pending = session.info.pop("_pending_notification_dispatches", [])
+        for item in pending:
+            _run_or_submit_dispatch(item)
+
+    def _on_after_rollback(session: Session) -> None:
+        session.info.pop("_pending_notification_dispatches", None)
+
+    event.listen(db, "after_commit", _on_after_commit)
+    event.listen(db, "after_rollback", _on_after_rollback)
+    db.info["_notif_hooks_attached"] = True
 
 
 def get_channels_status() -> dict[str, dict[str, Any]]:
@@ -204,14 +235,17 @@ def dispatch_notification_and_update_status(
     session_factory: Any = SessionLocal,
     prefer_whatsapp_template: bool = False,
 ) -> bool:
-    """Exécute l'envoi externe en tâche de fond et met à jour le statut en base."""
-    ok, ext_id, err_detail = _dispatch_to_provider(
-        channel,
-        recipient,
-        title,
-        message,
-        prefer_whatsapp_template=prefer_whatsapp_template,
-    )
+    """Exécute l'envoi externe en tâche de fond et met à jour le statut en base (jamais bloqué en_cours)."""
+    try:
+        ok, ext_id, err_detail = _dispatch_to_provider(
+            channel,
+            recipient,
+            title,
+            message,
+            prefer_whatsapp_template=prefer_whatsapp_template,
+        )
+    except Exception as exc:
+        ok, ext_id, err_detail = False, None, f"{type(exc).__name__}: {exc}"[:500]
     with session_factory() as db:
         notif = db.get(Notification, notification_id)
         if notif is not None:
@@ -256,6 +290,8 @@ def send_notification(
     ext_id: str | None = None
     err_detail: str | None = None
     should_dispatch_bg = False
+    should_dispatch_post_commit = False
+    should_dispatch_after_own_commit = False
     target_recipient: str | None = None
     prefer_wa_template = False
 
@@ -277,15 +313,12 @@ def send_notification(
         elif background_tasks is not None:
             delivery_status = "en_cours"
             should_dispatch_bg = True
+        elif not commit:
+            delivery_status = "en_cours"
+            should_dispatch_post_commit = True
         else:
-            ok, ext_id, err_detail = _dispatch_to_provider(
-                channel,
-                target_recipient,
-                title,
-                outbound_message,
-                prefer_whatsapp_template=prefer_wa_template,
-            )
-            delivery_status = "envoye" if ok else "echec"
+            delivery_status = "en_cours"
+            should_dispatch_after_own_commit = True
 
     notif = Notification(
         customer_id=resolved_customer_id,
@@ -304,11 +337,12 @@ def send_notification(
     else:
         db.flush()
 
-    if should_dispatch_bg and target_recipient is not None and background_tasks is not None:
+    if target_recipient is not None and (
+        should_dispatch_bg or should_dispatch_post_commit or should_dispatch_after_own_commit
+    ):
         bind = db.get_bind()
         session_factory = sessionmaker(autocommit=False, autoflush=False, bind=bind)
-        background_tasks.add_task(
-            dispatch_notification_and_update_status,
+        job = (
             notif.id,
             channel,
             target_recipient,
@@ -317,6 +351,14 @@ def send_notification(
             session_factory,
             prefer_wa_template,
         )
+        if should_dispatch_bg and background_tasks is not None:
+            background_tasks.add_task(dispatch_notification_and_update_status, *job)
+        elif should_dispatch_post_commit:
+            _enqueue_post_commit_dispatch(db, job)
+        elif should_dispatch_after_own_commit:
+            _run_or_submit_dispatch(job)
+            if settings.ENVIRONMENT.lower() == "test":
+                db.refresh(notif)
 
     return notif
 

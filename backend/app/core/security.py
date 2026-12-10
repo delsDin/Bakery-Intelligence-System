@@ -49,9 +49,26 @@ def validate_safe_image_url(url: str | None) -> str | None:
 
 
 def normalize_phone(raw_phone: str) -> str:
-    """Normalise un numéro de téléphone en supprimant espaces et ponctuation."""
-    cleaned = _PHONE_STRIP_RE.sub("", raw_phone.strip())
-    return cleaned
+    """Normalise un numéro de téléphone au format canonique E.164 (+<indicatif><numéro>).
+
+    Utilise `settings.DEFAULT_COUNTRY_CODE` (ex. `229`) lorsqu'aucun indicatif international
+    n'est présent, tout en préservant les numéros internationaux déjà préfixés par `+` ou `00`.
+    """
+    cleaned = _PHONE_STRIP_RE.sub("", (raw_phone or "").strip())
+    if not cleaned:
+        return ""
+    if cleaned.startswith("00"):
+        cleaned = "+" + cleaned[2:]
+    if cleaned.startswith("+"):
+        digits = re.sub(r"\D", "", cleaned[1:])
+        return f"+{digits}" if digits else ""
+    digits = re.sub(r"\D", "", cleaned)
+    if not digits:
+        return ""
+    cc = re.sub(r"\D", "", settings.DEFAULT_COUNTRY_CODE or "229") or "229"
+    if digits.startswith(cc) and len(digits) >= len(cc) + 6:
+        return f"+{digits}"
+    return f"+{cc}{digits}"
 
 
 def hash_password(password: str) -> str:

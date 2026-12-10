@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, require_permission
 from app.core.database import get_db
-from app.models import Customer, Notification, NotificationChannel, User
+from app.models import AuditLog, Customer, Notification, NotificationChannel, User
 from app.modules.customers import notification_service
 from app.modules.customers.permissions import NOTIFICATIONS_SEND
 from app.modules.customers.schemas import NotificationCreate, NotificationOut
@@ -88,10 +88,10 @@ def create_notification(
     payload: NotificationCreate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(NOTIFICATIONS_SEND)),
+    staff: User = Depends(require_permission(NOTIFICATIONS_SEND)),
 ):
-    """Crée et distribue une notification via le dispatcher multi-canaux."""
-    return notification_service.send_notification(
+    """Crée et distribue une notification via le dispatcher multi-canaux avec journalisation AuditLog."""
+    notif = notification_service.send_notification(
         db=db,
         channel=payload.channel,
         title=payload.title,
@@ -100,6 +100,18 @@ def create_notification(
         order_id=payload.order_id,
         background_tasks=background_tasks,
     )
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="send_notification_manual",
+            entity_type="notification",
+            entity_id=str(notif.id),
+            details=f"channel={notif.channel.value}, customer_id={notif.customer_id}",
+        )
+    )
+    db.commit()
+    db.refresh(notif)
+    return notif
 
 
 @router.post("/{notification_id}/retry", response_model=NotificationOut)
@@ -107,11 +119,23 @@ def retry_notification(
     notification_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(NOTIFICATIONS_SEND)),
+    staff: User = Depends(require_permission(NOTIFICATIONS_SEND)),
 ):
-    """Relance l'envoi d'une notification marquée en échec."""
-    return notification_service.retry_failed_notification(
+    """Relance l'envoi d'une notification marquée en échec avec journalisation AuditLog."""
+    notif = notification_service.retry_failed_notification(
         db=db,
         notification_id=notification_id,
         background_tasks=background_tasks,
     )
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="retry_notification",
+            entity_type="notification",
+            entity_id=str(notif.id),
+            details=f"channel={notif.channel.value}, status={notif.status}",
+        )
+    )
+    db.commit()
+    db.refresh(notif)
+    return notif

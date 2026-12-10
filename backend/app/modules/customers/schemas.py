@@ -2,10 +2,23 @@
 
 from datetime import datetime
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.core.security import normalize_phone
 from app.modules.customers.models import NotificationChannel
+
+
+def _strip_non_empty(value: str, *, min_len: int = 1) -> str:
+    cleaned = value.strip()
+    if len(cleaned) < min_len:
+        raise ValueError(f"Ce champ doit contenir au moins {min_len} caractère(s) non vide(s).")
+    return cleaned
+
+
+def _reject_explicit_nulls(model: BaseModel, non_nullable_fields: tuple[str, ...]) -> None:
+    for field_name in non_nullable_fields:
+        if field_name in model.model_fields_set and getattr(model, field_name) is None:
+            raise ValueError(f"Le champ '{field_name}' ne peut pas être null.")
 
 class CustomerAddressCreate(BaseModel):
     """Données de création d'une adresse de livraison client."""
@@ -35,31 +48,73 @@ class CustomerCreate(BaseModel):
     preferences: str | None = None
     notes: str | None = None
 
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def clean_names(cls, value: str) -> str:
+        """Supprime les espaces superflus et rejette les noms vides."""
+        return _strip_non_empty(value, min_len=1)
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: EmailStr | None) -> str | None:
+        """Normalise l'adresse e-mail en minuscules."""
+        return str(value).strip().lower() if value is not None else None
+
     @field_validator("phone")
     @classmethod
     def clean_phone(cls, value: str) -> str:
-        """Normalise le numéro de téléphone lors de la saisie manuelle."""
+        """Normalise le numéro de téléphone au format E.164."""
         return normalize_phone(value)
 
 
 class CustomerUpdate(BaseModel):
     """Données de mise à jour d'une fiche client par le personnel."""
 
-    first_name: str | None = None
-    last_name: str | None = None
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
     email: EmailStr | None = None
     preferences: str | None = None
     notes: str | None = None
     is_active: bool | None = None
 
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def clean_names(cls, value: str | None) -> str | None:
+        return _strip_non_empty(value, min_len=1) if value is not None else None
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: EmailStr | None) -> str | None:
+        return str(value).strip().lower() if value is not None else None
+
+    @model_validator(mode="after")
+    def check_no_explicit_nulls(self) -> "CustomerUpdate":
+        _reject_explicit_nulls(self, ("first_name", "last_name", "is_active"))
+        return self
+
 
 class CustomerSelfUpdate(BaseModel):
     """Données de mise à jour de son propre profil par un client."""
 
-    first_name: str | None = None
-    last_name: str | None = None
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
     email: EmailStr | None = None
     preferences: str | None = None
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def clean_names(cls, value: str | None) -> str | None:
+        return _strip_non_empty(value, min_len=1) if value is not None else None
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: EmailStr | None) -> str | None:
+        return str(value).strip().lower() if value is not None else None
+
+    @model_validator(mode="after")
+    def check_no_explicit_nulls(self) -> "CustomerSelfUpdate":
+        _reject_explicit_nulls(self, ("first_name", "last_name"))
+        return self
 
 
 class CustomerSelfOut(BaseModel):

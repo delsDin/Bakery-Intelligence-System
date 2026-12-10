@@ -2,12 +2,13 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, require_permission
-from app.modules.customers.permissions import CUSTOMERS_READ, CUSTOMERS_WRITE
 from app.core.database import get_db
-from app.models import Customer, CustomerAddress, Order, OrderStatus, User
+from app.models import AuditLog, Customer, CustomerAddress, Order, OrderStatus, User
+from app.modules.customers.permissions import CUSTOMERS_READ, CUSTOMERS_WRITE
 from app.modules.customers.schemas import (
     CustomerAddressCreate,
     CustomerAddressOut,
@@ -50,17 +51,44 @@ def list_customers(
 def create_customer(
     payload: CustomerCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(CUSTOMERS_WRITE)),
+    staff: User = Depends(require_permission(CUSTOMERS_WRITE)),
 ):
+    """Crée une fiche client avec contrôle d'unicité téléphone/e-mail et journalisation AuditLog."""
     existing = db.scalar(select(Customer).where(Customer.phone == payload.phone))
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Un client existe déjà avec ce numéro (id={existing.id})",
         )
+    if payload.email is not None:
+        existing_email = db.scalar(
+            select(Customer).where(func.lower(Customer.email) == str(payload.email).lower())
+        )
+        if existing_email is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cette adresse e-mail est déjà utilisée",
+            )
     customer = Customer(**payload.model_dump())
     db.add(customer)
-    db.commit()
+    try:
+        db.flush()
+        db.add(
+            AuditLog(
+                user_id=staff.id,
+                action="create_customer",
+                entity_type="customer",
+                entity_id=str(customer.id),
+                details=f"phone={customer.phone}",
+            )
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité sur la fiche client (téléphone ou e-mail déjà utilisé).",
+        ) from exc
     db.refresh(customer)
     return customer
 
@@ -71,16 +99,27 @@ def update_my_profile(
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
+    """Met à jour le profil du client connecté avec contrôle d'unicité e-mail."""
     data = payload.model_dump(exclude_unset=True)
     if "email" in data and data["email"] is not None:
         existing_email = db.scalar(
-            select(Customer).where(Customer.email == data["email"], Customer.id != customer.id)
+            select(Customer).where(
+                func.lower(Customer.email) == str(data["email"]).lower(),
+                Customer.id != customer.id,
+            )
         )
         if existing_email is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette adresse e-mail est déjà utilisée")
     for field, value in data.items():
         setattr(customer, field, value)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cette adresse e-mail est déjà utilisée",
+        ) from exc
     db.refresh(customer)
     return customer
 
@@ -168,20 +207,40 @@ def update_customer(
     customer_id: int,
     payload: CustomerUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(CUSTOMERS_WRITE)),
+    staff: User = Depends(require_permission(CUSTOMERS_WRITE)),
 ):
+    """Met à jour une fiche client depuis le back-office avec journalisation AuditLog."""
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
     data = payload.model_dump(exclude_unset=True)
     if "email" in data and data["email"] is not None:
         existing_email = db.scalar(
-            select(Customer).where(Customer.email == data["email"], Customer.id != customer.id)
+            select(Customer).where(
+                func.lower(Customer.email) == str(data["email"]).lower(),
+                Customer.id != customer.id,
+            )
         )
         if existing_email is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette adresse e-mail est déjà utilisée")
     for field, value in data.items():
         setattr(customer, field, value)
-    db.commit()
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="update_customer",
+            entity_type="customer",
+            entity_id=str(customer.id),
+            details=f"fields={sorted(data.keys())}",
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cette adresse e-mail est déjà utilisée",
+        ) from exc
     db.refresh(customer)
     return customer

@@ -11,7 +11,8 @@ import hmac
 import secrets
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, get_current_staff
@@ -247,23 +248,25 @@ def customer_register(payload: CustomerRegisterRequest, request: Request, db: Se
         login_rate_limiter.reset(otp_key)
 
         if payload.email:
+            norm_email = str(payload.email).strip().lower()
             email_conflict = db.scalar(
-                select(Customer).where(Customer.email == payload.email, Customer.id != existing.id)
+                select(Customer).where(func.lower(Customer.email) == norm_email, Customer.id != existing.id)
             )
             if email_conflict is not None:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Cette adresse e-mail est déjà utilisée",
                 )
-            existing.email = payload.email
+            existing.email = norm_email
         existing.first_name = payload.first_name
         existing.last_name = payload.last_name
         existing.password_hash = hash_password(payload.password)
         existing.phone_verified_at = datetime.now(timezone.utc)
         customer = existing
     else:
-        if payload.email:
-            email_conflict = db.scalar(select(Customer).where(Customer.email == payload.email))
+        norm_email = str(payload.email).strip().lower() if payload.email else None
+        if norm_email:
+            email_conflict = db.scalar(select(Customer).where(func.lower(Customer.email) == norm_email))
             if email_conflict is not None:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -273,15 +276,22 @@ def customer_register(payload: CustomerRegisterRequest, request: Request, db: Se
             first_name=payload.first_name,
             last_name=payload.last_name,
             phone=payload.phone,
-            email=payload.email,
+            email=norm_email,
             password_hash=hash_password(payload.password),
         )
         db.add(customer)
-    db.flush()
-    referral_service.ensure_customer_referral_code(db, customer)
-    if payload.referral_code:
-        referral_service.attach_referral(db, referred=customer, referral_code=payload.referral_code)
-    db.commit()
+    try:
+        db.flush()
+        referral_service.ensure_customer_referral_code(db, customer)
+        if payload.referral_code:
+            referral_service.attach_referral(db, referred=customer, referral_code=payload.referral_code)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité lors de l'inscription (téléphone ou e-mail déjà utilisé).",
+        ) from exc
     db.refresh(customer)
     return _issue_customer_tokens(customer)
 
