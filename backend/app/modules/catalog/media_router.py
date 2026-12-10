@@ -410,14 +410,17 @@ def delete_media_image(
 
     if safe_folder == "products":
         affected_product_ids: set[int] = set()
-        gallery_rows = list(
-            db.scalars(select(ProductImage).where(ProductImage.url.like(f"%/{filename}"))).all()
-        )
+        gallery_rows = [
+            row
+            for row in db.scalars(select(ProductImage).where(ProductImage.url.like(f"%/{filename}"))).all()
+            if media_service.extract_managed_product_filename(row.url) == filename
+        ]
         for row in gallery_rows:
             affected_product_ids.add(row.product_id)
             db.delete(row)
         for prod in db.scalars(select(Product).where(Product.image_url.like(f"%/{filename}"))).all():
-            affected_product_ids.add(prod.id)
+            if media_service.extract_managed_product_filename(prod.image_url) == filename:
+                affected_product_ids.add(prod.id)
         db.flush()
         for pid in affected_product_ids:
             prod = db.get(Product, pid)
