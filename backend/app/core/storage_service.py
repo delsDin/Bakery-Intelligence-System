@@ -173,6 +173,36 @@ def get_bytes(key: str, *, private: bool = False) -> bytes | None:
     return target.read_bytes()
 
 
+def object_exists(url_or_key: str, *, private: bool = False) -> bool:
+    """Vérifie si un objet existe dans Cloudflare R2 (via head_object) ou sur disque local."""
+    clean_k = extract_key_from_url(url_or_key)
+    if not clean_k:
+        return False
+
+    if is_r2_configured():
+        bucket = _resolve_bucket(private=private)
+        try:
+            client = _get_r2_client()
+            client.head_object(Bucket=bucket, Key=clean_k)
+            return True
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            if isinstance(response, dict):
+                err = response.get("Error") or {}
+                code = str(err.get("Code", ""))
+                http_status = int((response.get("ResponseMetadata") or {}).get("HTTPStatusCode") or 0)
+                if code in {"404", "NoSuchKey", "NotFound"} or http_status == 404:
+                    return False
+            logger.warning(
+                "r2_head_object_failed",
+                extra={"key": clean_k, "private": private, "error": type(exc).__name__},
+            )
+            return False
+
+    target = _local_root(private=private) / clean_k
+    return target.is_file()
+
+
 def delete_object(url_or_key: str, *, private: bool = False) -> bool:
     """Supprime un objet dans Cloudflare R2 (public ou privé) ou sur disque local."""
     clean_k = extract_key_from_url(url_or_key)

@@ -1,5 +1,6 @@
 from decimal import Decimal
 import re
+from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.security import validate_safe_image_url
@@ -239,6 +240,29 @@ class ProductPublicOut(BaseModel):
     is_active: bool
     options: list[ProductOptionOut] = []
     images: list[ProductImageOut] = []
+
+    @classmethod
+    def from_product(cls, product: Any) -> "ProductPublicOut":
+        """Sérialise un produit ORM pour les clients (sans packaging_cost, options actives uniquement)."""
+        active_options = [ProductOptionOut.model_validate(opt) for opt in product.options if opt.is_active]
+        images = [ProductImageOut.model_validate(img) for img in getattr(product, "images", [])]
+        return cls(
+            id=product.id,
+            category_id=product.category_id,
+            name=product.name,
+            slug=product.slug,
+            description=product.description,
+            image_url=product.image_url,
+            base_price=product.base_price,
+            min_prep_hours=product.min_prep_hours,
+            special_conditions=product.special_conditions,
+            is_featured=product.is_featured,
+            is_new=product.is_new,
+            is_available=product.is_available,
+            is_active=product.is_active,
+            options=active_options,
+            images=images,
+        )
 
 
 class ProductOut(ProductPublicOut):

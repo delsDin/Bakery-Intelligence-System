@@ -190,18 +190,15 @@ def list_folder_images(folder: str) -> list[GalleryImageItem]:
 
 
 def image_exists(folder: str, filename: str) -> bool:
-    """Vérifie si une image WebP existe avant suppression (en mode local)."""
+    """Vérifie si une image WebP existe avant suppression (R2 via head_object ou mode local)."""
     safe_folder = validate_folder(folder)
     if not SAFE_FILENAME_PATTERN.match(filename):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nom de fichier invalide.",
         )
-    if storage_service.is_r2_configured():
-        return True
     is_private = safe_folder == "proofs"
-    target_path = (storage_service._local_root(private=is_private) / safe_folder / filename).resolve()
-    return target_path.exists() and target_path.is_file()
+    return storage_service.object_exists(f"{safe_folder}/{filename}", private=is_private)
 
 
 def delete_image(folder: str, filename: str) -> None:

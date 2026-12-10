@@ -28,7 +28,6 @@ from app.modules.catalog.schemas import (
     CategoryOut,
     CategoryUpdate,
     ProductCreate,
-    ProductImageOut,
     ProductOptionCreate,
     ProductOptionOut,
     ProductOptionUpdate,
@@ -63,24 +62,7 @@ def _get_optional_catalog_admin(
 
 def _to_public_product(product: Product) -> ProductPublicOut:
     """Sérialise un produit pour l'API publique (sans packaging_cost, options actives uniquement)."""
-    active_options = [ProductOptionOut.model_validate(opt) for opt in product.options if opt.is_active]
-    return ProductPublicOut(
-        id=product.id,
-        category_id=product.category_id,
-        name=product.name,
-        slug=product.slug,
-        description=product.description,
-        image_url=product.image_url,
-        base_price=product.base_price,
-        min_prep_hours=product.min_prep_hours,
-        special_conditions=product.special_conditions,
-        is_featured=product.is_featured,
-        is_new=product.is_new,
-        is_available=product.is_available,
-        is_active=product.is_active,
-        options=active_options,
-        images=[ProductImageOut.model_validate(img) for img in product.images],
-    )
+    return ProductPublicOut.from_product(product)
 
 
 @router.get("/api/categories", response_model=list[CategoryOut])
@@ -391,6 +373,47 @@ def update_product(
     old_url = product.image_url
     for field, value in updates.items():
         setattr(product, field, value)
+
+    # Synchronise la galerie product_images lorsque image_url est modifié ou effacé via PATCH
+    if "image_url" in updates and product.image_url != old_url:
+        existing_images = list(
+            db.scalars(
+                select(ProductImage)
+                .where(ProductImage.product_id == product.id)
+                .order_by(ProductImage.is_primary.desc(), ProductImage.display_order.asc(), ProductImage.id.asc())
+            ).all()
+        )
+        primary_img = next((img for img in existing_images if img.is_primary), None)
+        if product.image_url is None:
+            if primary_img is not None:
+                db.delete(primary_img)
+            elif old_url:
+                for img in existing_images:
+                    if img.url == old_url:
+                        db.delete(img)
+            db.flush()
+        else:
+            new_url = product.image_url
+            matching_img = next((img for img in existing_images if img.url == new_url), None)
+            if matching_img is not None:
+                for img in existing_images:
+                    if img.id != matching_img.id and img.is_primary:
+                        img.is_primary = False
+                db.flush()
+                matching_img.is_primary = True
+            elif primary_img is not None:
+                primary_img.url = new_url
+            else:
+                db.add(
+                    ProductImage(
+                        product_id=product.id,
+                        url=new_url,
+                        display_order=0,
+                        is_primary=True,
+                    )
+                )
+            db.flush()
+
     db.add(
         AuditLog(
             user_id=admin.id,

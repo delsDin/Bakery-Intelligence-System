@@ -14,6 +14,7 @@ from typing import Any, cast
 from sqlalchemy import CursorResult, delete, func, select
 from sqlalchemy.orm import Session
 
+from app.core import storage_service
 from app.core.config import settings
 from app.models import (
     AssistantConversationMessage,
@@ -51,18 +52,24 @@ def _archive_audit_logs(logs: list[AuditLog], archive_dir: Path) -> str | None:
 
 def _cleanup_expired_delivery_proofs(cutoff: datetime, dry_run: bool) -> int:
     """Supprime les fichiers de preuve photo de livraison plus anciens que la date limite."""
-    proofs_dir = Path(settings.MEDIA_DIR).resolve() / "proofs"
-    if not proofs_dir.exists() or not proofs_dir.is_dir():
-        return 0
+    candidate_dirs = [
+        (storage_service._local_root(private=True) / "proofs").resolve(),
+        (Path(settings.MEDIA_DIR).resolve() / "proofs").resolve(),
+    ]
+    seen_dirs: set[Path] = set()
     cutoff_ts = cutoff.timestamp()
     removed = 0
-    for path in proofs_dir.iterdir():
-        if not path.is_file() or not path.name.endswith(".webp"):
+    for proofs_dir in candidate_dirs:
+        if proofs_dir in seen_dirs or not proofs_dir.exists() or not proofs_dir.is_dir():
             continue
-        if path.stat().st_mtime < cutoff_ts:
-            removed += 1
-            if not dry_run:
-                path.unlink(missing_ok=True)
+        seen_dirs.add(proofs_dir)
+        for path in proofs_dir.iterdir():
+            if not path.is_file() or not path.name.endswith(".webp"):
+                continue
+            if path.stat().st_mtime < cutoff_ts:
+                removed += 1
+                if not dry_run:
+                    path.unlink(missing_ok=True)
     return removed
 
 

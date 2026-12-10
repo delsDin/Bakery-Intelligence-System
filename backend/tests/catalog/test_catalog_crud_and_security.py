@@ -536,4 +536,116 @@ def test_catalog_media_delivery_proof_r2_gallery_and_edge_cases(client, tmp_path
     assert r2_gallery.json()[0]["url"] == "https://pub-cov.r2.dev/gallery/aaaaaaaaaaaaaaaaaaaaaaaa.webp"
 
 
+def test_pr_review_second_round_fixes(client, monkeypatch, tmp_path):
+    """Vérifie les 5 correctifs de la 2e passe de revue PR #1 (favoris, rétention, PATCH image_url, R2 head_object)."""
+    import os
+    from datetime import datetime, timedelta, timezone
+    from app.core import retention, storage_service
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: False)
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # 1. GET /api/engagement/favorites ne doit pas exposer packaging_cost ni les options inactives
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Favoris Test", "slug": "favoris-test"}).json()["id"]
+    prod = client.post(
+        "/api/products",
+        headers=admin,
+        json={
+            "category_id": cat_id,
+            "name": "Éclair Pistache",
+            "slug": "eclair-pistache",
+            "base_price": "3500.00",
+            "packaging_cost": "750.00",
+        },
+    ).json()
+    prod_id = prod["id"]
+    client.post(
+        f"/api/products/{prod_id}/options",
+        headers=admin,
+        json={"option_type": "taille", "name": "Standard", "price_delta": "0.00", "is_active": True},
+    )
+    client.post(
+        f"/api/products/{prod_id}/options",
+        headers=admin,
+        json={"option_type": "taille", "name": "Archive", "price_delta": "500.00", "is_active": False},
+    )
+    reg = client.post(
+        "/api/auth/customer/register",
+        json={
+            "first_name": "Client",
+            "last_name": "Fav",
+            "phone": "+22997009911",
+            "password": "Password123!",
+        },
+    )
+    assert reg.status_code == 201
+    cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    assert client.post(f"/api/engagement/favorites/{prod_id}", headers=cust_headers).status_code == 201
+    favs = client.get("/api/engagement/favorites", headers=cust_headers)
+    assert favs.status_code == 200
+    assert len(favs.json()) == 1
+    fav_item = favs.json()[0]
+    assert "packaging_cost" not in fav_item
+    assert [opt["name"] for opt in fav_item["options"]] == ["Standard"]
+
+    # 2. Rétention locale des preuves de livraison dans <MEDIA_DIR>_private/proofs
+    priv_proofs_dir = storage_service._local_root(private=True) / "proofs"
+    priv_proofs_dir.mkdir(parents=True, exist_ok=True)
+    old_proof = priv_proofs_dir / "aaaaaaaaaaaaaaaaaaaaaaaa.webp"
+    old_proof.write_bytes(b"RIFFold")
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=120)).timestamp()
+    os.utime(old_proof, (old_ts, old_ts))
+    removed = retention._cleanup_expired_delivery_proofs(
+        datetime.now(timezone.utc) - timedelta(days=30),
+        dry_run=False,
+    )
+    assert removed == 1
+    assert not old_proof.exists()
+
+    # 3. PATCH /api/products/{id} synchronise product_images lors du remplacement et du retrait de image_url
+    up = client.post(
+        f"/api/media/products/{prod_id}/image",
+        headers=admin,
+        files={"file": ("p1.png", _make_png(), "image/png")},
+    )
+    assert up.status_code == 201
+    old_url = up.json()["url"]
+    old_file = tmp_path / "products" / old_url.rsplit("/", 1)[-1]
+    assert old_file.exists()
+
+    # Remplacement de image_url via PATCH
+    patch_replace = client.patch(
+        f"/api/products/{prod_id}",
+        headers=admin,
+        json={"image_url": "https://cdn.example.com/custom.webp"},
+    )
+    assert patch_replace.status_code == 200
+    assert patch_replace.json()["image_url"] == "https://cdn.example.com/custom.webp"
+    assert len(patch_replace.json()["images"]) == 1
+    assert patch_replace.json()["images"][0]["url"] == "https://cdn.example.com/custom.webp"
+    assert not old_file.exists()
+
+    # Suppression de image_url via PATCH (image_url: null)
+    patch_clear = client.patch(f"/api/products/{prod_id}", headers=admin, json={"image_url": None})
+    assert patch_clear.status_code == 200
+    assert patch_clear.json()["image_url"] is None
+    assert patch_clear.json()["images"] == []
+
+    # 4. DELETE /api/media/{folder}/{filename} en mode R2 vérifie head_object et retourne 404 si absent
+    class _FakeR2Client:
+        def head_object(self, Bucket, Key):
+            exc = Exception("Not Found")
+            exc.response = {"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}  # type: ignore[attr-defined]
+            raise exc
+
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: True)
+    monkeypatch.setattr(settings, "R2_BUCKET_NAME", "bakery-media")
+    monkeypatch.setattr(storage_service, "_get_r2_client", lambda: _FakeR2Client())
+    del_missing = client.delete("/api/media/gallery/bbbbbbbbbbbbbbbbbbbbbbbb.webp", headers=admin)
+    assert del_missing.status_code == 404
+
+
+
 

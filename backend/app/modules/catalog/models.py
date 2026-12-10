@@ -66,7 +66,7 @@ class Product(Base, TimestampMixin):
         back_populates="product",
         cascade="all, delete-orphan",
         lazy="selectin",
-        order_by="desc(ProductImage.is_primary), ProductImage.display_order, ProductImage.id",
+        order_by="ProductImage.is_primary.desc(), ProductImage.display_order, ProductImage.id",
     )
     recipe: Mapped["Recipe | None"] = relationship(
         "Recipe", back_populates="product", uselist=False, cascade="all, delete-orphan"

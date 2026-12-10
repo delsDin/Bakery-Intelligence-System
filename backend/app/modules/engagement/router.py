@@ -26,7 +26,7 @@ from app.models import (
     ShopSettings,
     User,
 )
-from app.modules.catalog.schemas import ProductOut
+from app.modules.catalog.schemas import ProductPublicOut
 
 router = APIRouter(prefix="/api/engagement", tags=["Engagement et Fidélité"], dependencies=[Depends(require_module("engagement"))])
 
@@ -85,14 +85,14 @@ class FavoriteActionOut(BaseModel):
     message: str
 
 
-@router.get("/favorites", response_model=list[ProductOut])
+@router.get("/favorites", response_model=list[ProductPublicOut])
 def list_my_favorites(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
-    """Retourne les produits enregistrés en favoris par le client connecté."""
+    """Retourne les produits enregistrés en favoris par le client connecté (sans coûts internes)."""
     stmt = (
         select(Product)
         .join(CustomerFavorite, CustomerFavorite.product_id == Product.id)
@@ -101,7 +101,7 @@ def list_my_favorites(
         .offset(skip)
         .limit(limit)
     )
-    return list(db.scalars(stmt).all())
+    return [ProductPublicOut.from_product(p) for p in db.scalars(stmt).all()]
 
 
 @router.post("/favorites/{product_id}", response_model=FavoriteActionOut, status_code=status.HTTP_201_CREATED)
