@@ -106,6 +106,26 @@ class ProductUpdate(BaseModel):
         return validate_safe_image_url(value)
 
 
+class ProductImageOut(BaseModel):
+    """Photo appartenant à la galerie optionnelle d'un produit."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    product_id: int
+    url: str
+    alt_text: str | None = None
+    display_order: int = 0
+    is_primary: bool = False
+
+
+class ProductImageUpdate(BaseModel):
+    """Mise à jour de l'ordre, du texte alternatif ou du statut principal d'une photo produit."""
+
+    alt_text: str | None = Field(default=None, max_length=200)
+    display_order: int | None = Field(default=None, ge=0)
+    is_primary: bool | None = None
+
+
 class ProductPublicOut(BaseModel):
     """Fiche produit publique sans exposition des coûts internes (packaging_cost)."""
 
@@ -124,6 +144,7 @@ class ProductPublicOut(BaseModel):
     is_available: bool
     is_active: bool
     options: list[ProductOptionOut] = []
+    images: list[ProductImageOut] = []
 
 
 class ProductOut(ProductPublicOut):

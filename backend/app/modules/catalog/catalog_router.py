@@ -27,6 +27,7 @@ from app.modules.catalog.schemas import (
     CategoryOut,
     CategoryUpdate,
     ProductCreate,
+    ProductImageOut,
     ProductOptionCreate,
     ProductOptionOut,
     ProductOptionUpdate,
@@ -77,6 +78,7 @@ def _to_public_product(product: Product) -> ProductPublicOut:
         is_available=product.is_available,
         is_active=product.is_active,
         options=active_options,
+        images=[ProductImageOut.model_validate(img) for img in product.images],
     )
 
 
@@ -242,6 +244,54 @@ def list_products(
 
     products = list(db.scalars(stmt.offset(skip).limit(limit)).all())
     return [_to_public_product(p) for p in products]
+
+
+@router.get("/api/catalog/admin/products", response_model=list[ProductOut])
+def admin_list_products(
+    category_id: int | None = None,
+    include_inactive: bool = True,
+    q: str | None = None,
+    sort_by: Literal["newest", "price_asc", "price_desc", "name_asc", "featured"] = "newest",
+    skip: int = 0,
+    limit: int = Query(default=50, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(CATALOG_MANAGE)),
+):
+    """Liste complète back-office des produits (inclut packaging_cost, produits et options inactifs, et multi-photos)."""
+    stmt = select(Product)
+    if not include_inactive:
+        stmt = stmt.where(Product.is_active.is_(True))
+    if category_id is not None:
+        stmt = stmt.where(Product.category_id == category_id)
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Product.name.ilike(pattern), Product.description.ilike(pattern)))
+
+    if sort_by == "price_asc":
+        stmt = stmt.order_by(Product.base_price.asc(), Product.id.desc())
+    elif sort_by == "price_desc":
+        stmt = stmt.order_by(Product.base_price.desc(), Product.id.desc())
+    elif sort_by == "name_asc":
+        stmt = stmt.order_by(Product.name.asc(), Product.id.desc())
+    elif sort_by == "featured":
+        stmt = stmt.order_by(Product.is_featured.desc(), Product.id.desc())
+    else:
+        stmt = stmt.order_by(Product.id.desc())
+
+    return list(db.scalars(stmt.offset(skip).limit(limit)).all())
+
+
+@router.get("/api/catalog/admin/products/{product_id}", response_model=ProductOut)
+def admin_get_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(CATALOG_MANAGE)),
+):
+    """Retourne la fiche produit complète pour le formulaire d'édition admin (packaging_cost, options inactives, images)."""
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
+    return product
 
 
 @router.get("/api/products/by-slug/{slug}", response_model=ProductPublicOut)

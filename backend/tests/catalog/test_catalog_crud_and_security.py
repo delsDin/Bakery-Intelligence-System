@@ -193,3 +193,91 @@ def test_catalog_private_media_rbac_and_orphan_image_cleanup(client, tmp_path, m
 
     assert client.delete(f"/api/media/products/{filename}", headers=admin).status_code == 204
     assert client.get(f"/api/products/{prod_id}").json()["image_url"] is None
+
+
+def test_catalog_admin_read_and_optional_multi_images(client, tmp_path, monkeypatch):
+    """Vérifie la lecture admin complète (packaging_cost + options inactives) et le multi-photos optionnel."""
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Brioches", "slug": "brioches"}).json()["id"]
+
+    # Produit créé avec 0 photo (valide : multi-photos strictement optionnel) et 1 option inactive
+    prod_resp = client.post(
+        "/api/products",
+        headers=admin,
+        json={
+            "category_id": cat_id,
+            "name": "Brioche Royale",
+            "slug": "brioche-royale",
+            "base_price": "4500.00",
+            "packaging_cost": "350.00",
+            "options": [
+                {"option_type": "parfum", "name": "Vanille", "price_delta": "0.00", "is_active": True},
+                {"option_type": "parfum", "name": "Ancien parfum", "price_delta": "500.00", "is_active": False},
+            ],
+        },
+    )
+    assert prod_resp.status_code == 201
+    prod_id = prod_resp.json()["id"]
+    assert prod_resp.json()["images"] == []
+
+    # 1. Accès refusé sans auth sur /api/catalog/admin/products
+    assert client.get(f"/api/catalog/admin/products/{prod_id}").status_code == 401
+
+    # 2. Lecture admin complète : inclut packaging_cost ET les 2 options (active + inactive)
+    admin_detail = client.get(f"/api/catalog/admin/products/{prod_id}", headers=admin)
+    assert admin_detail.status_code == 200
+    assert admin_detail.json()["packaging_cost"] == "350.00"
+    assert len(admin_detail.json()["options"]) == 2
+
+    # 3. Ajout de 2 photos sur le produit -> la 1re devient principale automatiquement
+    img1 = client.post(
+        f"/api/media/products/{prod_id}/images?alt_text=Vue%20face",
+        headers=admin,
+        files={"file": ("b1.png", _make_png(), "image/png")},
+    )
+    assert img1.status_code == 201
+    assert img1.json()["is_primary"] is True
+    img1_id = img1.json()["id"]
+    img1_url = img1.json()["url"]
+
+    img2 = client.post(
+        f"/api/media/products/{prod_id}/images?alt_text=Vue%20coupe&display_order=1",
+        headers=admin,
+        files={"file": ("b2.png", _make_png(), "image/png")},
+    )
+    assert img2.status_code == 201
+    assert img2.json()["is_primary"] is False
+    img2_id = img2.json()["id"]
+    img2_url = img2.json()["url"]
+
+    # product.image_url synchronisé sur img1, et les 2 photos visibles sur le produit public + admin
+    pub = client.get(f"/api/products/{prod_id}").json()
+    assert pub["image_url"] == img1_url
+    assert len(pub["images"]) == 2
+
+    # 4. Promotion de img2 en principale via PATCH -> synchronise product.image_url
+    promo = client.patch(
+        f"/api/media/products/{prod_id}/images/{img2_id}",
+        headers=admin,
+        json={"is_primary": True},
+    )
+    assert promo.status_code == 200
+    assert promo.json()["is_primary"] is True
+    assert client.get(f"/api/products/{prod_id}").json()["image_url"] == img2_url
+
+    # 5. Suppression de img2 (principale) -> img1 redevient automatiquement principale !
+    assert client.delete(f"/api/media/products/{prod_id}/images/{img2_id}", headers=admin).status_code == 204
+    after_del = client.get(f"/api/products/{prod_id}").json()
+    assert after_del["image_url"] == img1_url
+    assert len(after_del["images"]) == 1
+    assert after_del["images"][0]["id"] == img1_id
+    assert after_del["images"][0]["is_primary"] is True
+
+    # 6. Même après soft delete du produit, l'admin peut encore le lire sur /api/catalog/admin/products/{id}
+    assert client.delete(f"/api/products/{prod_id}", headers=admin).status_code == 204
+    assert client.get(f"/api/products/{prod_id}").status_code == 404
+    admin_inactive = client.get(f"/api/catalog/admin/products/{prod_id}", headers=admin)
+    assert admin_inactive.status_code == 200
+    assert admin_inactive.json()["is_active"] is False
+

@@ -15,7 +15,7 @@ from app.modules.assistants_whatsapp.models import (
     PendingActionStatus,
     WhatsAppInboundMessage,
 )
-from app.modules.catalog.models import Category, Product, ProductOption
+from app.modules.catalog.models import Category, Product, ProductImage, ProductOption
 from app.modules.core_auth.models import AuditLog, Role, ShopSettings, User, user_roles
 from app.modules.customers.models import Customer, CustomerAddress, Notification, NotificationChannel
 from app.modules.deliveries.models import Courier, Delivery, DeliveryStatus, DeliveryZone
@@ -55,6 +55,7 @@ __all__ = [
     "CustomerAddress",
     "Category",
     "Product",
+    "ProductImage",
     "ProductOption",
     "Ingredient",
     "Recipe",

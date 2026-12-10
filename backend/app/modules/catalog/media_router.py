@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_staff, require_permission
 from app.core import storage_service
 from app.core.database import get_db
-from app.models import AuditLog, Product, User
+from app.models import AuditLog, Product, ProductImage, User
 from app.modules.catalog import service as media_service
 from app.modules.catalog.permissions import MEDIA_DELETE, MEDIA_DELIVERY_PROOF, MEDIA_UPLOAD
+from app.modules.catalog.schemas import ProductImageOut, ProductImageUpdate
 
 router = APIRouter(prefix="/api/media", tags=["Médias et Galerie"])
 
@@ -124,6 +125,158 @@ async def upload_product_image(
                 pass
 
     return MediaUploadOut(**result)
+
+
+@router.post(
+    "/products/{product_id}/images",
+    response_model=ProductImageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_product_gallery_image(
+    product_id: int,
+    file: UploadFile = File(...),
+    alt_text: str | None = Query(default=None, max_length=200),
+    display_order: int = Query(default=0, ge=0),
+    is_primary: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(MEDIA_UPLOAD)),
+):
+    """Ajoute une photo à la galerie multi-photos d'un produit (0, 1 ou N photos possibles)."""
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
+
+    result = await media_service.process_and_save_image(file=file, folder="products")
+    url = str(result["url"])
+    existing_images = list(
+        db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
+    )
+    should_be_primary = is_primary or (len(existing_images) == 0 and not product.image_url)
+    if should_be_primary:
+        for img in existing_images:
+            img.is_primary = False
+        product.image_url = url
+
+    new_img = ProductImage(
+        product_id=product_id,
+        url=url,
+        alt_text=alt_text.strip() if alt_text else None,
+        display_order=display_order,
+        is_primary=should_be_primary,
+    )
+    db.add(new_img)
+    db.flush()
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="add_product_image",
+            entity_type="product_image",
+            entity_id=str(new_img.id),
+            details=f"product_id={product_id}, primary={should_be_primary}, url={url}",
+        )
+    )
+    db.commit()
+    db.refresh(new_img)
+    return new_img
+
+
+@router.patch("/products/{product_id}/images/{image_id}", response_model=ProductImageOut)
+def update_product_gallery_image(
+    product_id: int,
+    image_id: int,
+    payload: ProductImageUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(MEDIA_UPLOAD)),
+):
+    """Met à jour l'ordre, le texte alternatif ou promeut une photo en image principale du produit."""
+    img = db.scalar(
+        select(ProductImage).where(ProductImage.id == image_id, ProductImage.product_id == product_id)
+    )
+    if img is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo produit introuvable")
+
+    updates = payload.model_dump(exclude_unset=True)
+    if updates.get("is_primary") is True:
+        others = list(
+            db.scalars(
+                select(ProductImage).where(
+                    ProductImage.product_id == product_id,
+                    ProductImage.id != image_id,
+                )
+            ).all()
+        )
+        for other in others:
+            other.is_primary = False
+        product = db.get(Product, product_id)
+        if product is not None:
+            product.image_url = img.url
+
+    for field, value in updates.items():
+        setattr(img, field, value)
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="update_product_image",
+            entity_type="product_image",
+            entity_id=str(img.id),
+            details=f"product_id={product_id}, fields={sorted(updates.keys())}",
+        )
+    )
+    db.commit()
+    db.refresh(img)
+    return img
+
+
+@router.delete("/products/{product_id}/images/{image_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_product_gallery_image(
+    product_id: int,
+    image_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(MEDIA_DELETE)),
+):
+    """Supprime une photo d'un produit et promeut automatiquement la photo suivante si c'était la principale."""
+    img = db.scalar(
+        select(ProductImage).where(ProductImage.id == image_id, ProductImage.product_id == product_id)
+    )
+    if img is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo produit introuvable")
+
+    was_primary = img.is_primary
+    img_url = img.url
+    filename = img_url.rsplit("/", 1)[-1]
+    if media_service.SAFE_FILENAME_PATTERN.match(filename):
+        try:
+            media_service.delete_image(folder="products", filename=filename)
+        except HTTPException:
+            pass
+
+    db.delete(img)
+    db.flush()
+
+    product = db.get(Product, product_id)
+    if product is not None and (was_primary or product.image_url == img_url):
+        next_img = db.scalar(
+            select(ProductImage)
+            .where(ProductImage.product_id == product_id)
+            .order_by(ProductImage.display_order.asc(), ProductImage.id.asc())
+            .limit(1)
+        )
+        if next_img is not None:
+            next_img.is_primary = True
+            product.image_url = next_img.url
+        else:
+            product.image_url = None
+
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="delete_product_image",
+            entity_type="product_image",
+            entity_id=str(image_id),
+            details=f"product_id={product_id}, url={img_url}",
+        )
+    )
+    db.commit()
 
 
 @router.get("/gallery", response_model=list[GalleryItemOut])

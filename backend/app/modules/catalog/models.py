@@ -61,6 +61,13 @@ class Product(Base, TimestampMixin):
     options: Mapped[list["ProductOption"]] = relationship(
         "ProductOption", back_populates="product", cascade="all, delete-orphan", lazy="selectin"
     )
+    images: Mapped[list["ProductImage"]] = relationship(
+        "ProductImage",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="desc(ProductImage.is_primary), ProductImage.display_order, ProductImage.id",
+    )
     recipe: Mapped["Recipe | None"] = relationship(
         "Recipe", back_populates="product", uselist=False, cascade="all, delete-orphan"
     )
@@ -84,3 +91,20 @@ class ProductOption(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     product: Mapped[Product] = relationship("Product", back_populates="options")
+
+
+class ProductImage(Base, TimestampMixin):
+    """Photo associée à un produit (galerie multi-photos optionnelle, 0 à N photos par produit)."""
+
+    __tablename__ = "product_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    alt_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    display_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    product: Mapped[Product] = relationship("Product", back_populates="images")
