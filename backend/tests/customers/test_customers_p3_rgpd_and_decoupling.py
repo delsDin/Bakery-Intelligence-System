@@ -122,3 +122,54 @@ def test_p3_x_total_count_headers_and_analytics_ml_decoupling(client, monkeypatc
     rec_resp = client.get("/api/customers/me/recommendations", headers=cust_headers)
     assert rec_resp.status_code in (403, 404, 503)
 
+
+def test_p3_audit_fixes_anti_enumeration_inactive_register_and_masked_retry_blocked(client, monkeypatch):
+    """Vérifie l'anti-énumération sur claim/request, le blocage register sur compte inactif et le blocage retry masqué."""
+    admin_headers = _admin_headers(client)
+
+    # 1. Anti-énumération : un numéro inconnu reçoit quand même un claim_token opaque (et debug_otp=None)
+    unknown_claim = client.post("/api/auth/customer/claim/request", json={"phone": "97889977"})
+    assert unknown_claim.status_code == 200
+    assert unknown_claim.json()["claim_token"] is not None
+    assert unknown_claim.json()["debug_otp"] is None
+
+    # 2. Compte client désactivé -> register bloqué explicitement (403 "désactivé")
+    c = client.post(
+        "/api/customers",
+        headers=admin_headers,
+        json={"first_name": "Inactif", "last_name": "Test", "phone": "97889966"},
+    ).json()
+    assert client.patch(f"/api/customers/{c['id']}", headers=admin_headers, json={"is_active": False}).status_code == 200
+    reg_inactive = client.post(
+        "/api/auth/customer/register",
+        json={"first_name": "Inactif", "last_name": "Test", "phone": "97889966", "password": "Password123!"},
+    )
+    assert reg_inactive.status_code == 403
+    assert "désactivé" in reg_inactive.json()["detail"].lower()
+
+    # 3. Retry d'une notification de reset mot de passe en échec (message masqué) -> 400 Bad Request
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "EMAIL_ENABLED", False)
+    c_mail = client.post(
+        "/api/customers",
+        headers=admin_headers,
+        json={"first_name": "Reset", "last_name": "Fail", "phone": "97889955", "email": "reset.fail@example.com"},
+    ).json()
+    assert (
+        client.post(
+            "/api/auth/password-reset/request",
+            json={"account_type": "customer", "identifier": "97889955"},
+        ).status_code
+        == 200
+    )
+    notifs = client.get(
+        f"/api/notifications?customer_id={c_mail['id']}&status=echec",
+        headers=admin_headers,
+    ).json()
+    assert len(notifs) == 1
+    retry_masked = client.post(f"/api/notifications/{notifs[0]['id']}/retry", headers=admin_headers)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+    assert retry_masked.status_code == 400
+    assert "masqué" in retry_masked.json()["detail"].lower()
+
+

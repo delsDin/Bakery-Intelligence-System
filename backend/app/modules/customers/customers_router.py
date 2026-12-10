@@ -24,6 +24,8 @@ from app.models import (
     AuditLog,
     Customer,
     CustomerAddress,
+    CustomerFavorite,
+    CustomerSegment,
     Notification,
     Order,
     OrderStatus,
@@ -79,6 +81,8 @@ def _anonymize_customer(
         .where(UserBehaviorEvent.customer_id == customer_id)
         .values(customer_id=None)
     )
+    db.execute(delete(CustomerFavorite).where(CustomerFavorite.customer_id == customer_id))
+    db.execute(delete(CustomerSegment).where(CustomerSegment.customer_id == customer_id))
     db.execute(delete(AssistantConversationMessage).where(AssistantConversationMessage.customer_id == customer_id))
     db.execute(delete(AssistantSession).where(AssistantSession.customer_id == customer_id))
     db.execute(delete(AssistantHumanHandoff).where(AssistantHumanHandoff.customer_id == customer_id))

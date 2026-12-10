@@ -31,6 +31,19 @@ def upgrade() -> None:
 
     op.add_column("customer_addresses", sa.Column("latitude", sa.Float(), nullable=True))
     op.add_column("customer_addresses", sa.Column("longitude", sa.Float(), nullable=True))
+    # Normalise d'éventuelles adresses par défaut multiples préexistantes avant création de l'index unique
+    op.execute(
+        sa.text(
+            """
+            UPDATE customer_addresses
+            SET is_default = FALSE
+            WHERE is_default = TRUE
+              AND id NOT IN (
+                  SELECT MAX(id) FROM customer_addresses WHERE is_default = TRUE GROUP BY customer_id
+              )
+            """
+        )
+    )
     op.create_index(
         "uq_customer_addresses_one_default",
         "customer_addresses",

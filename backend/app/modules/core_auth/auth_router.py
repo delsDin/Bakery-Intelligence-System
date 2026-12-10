@@ -189,6 +189,13 @@ def request_customer_phone_claim(
             otp=otp_code,
         )
         notification_service.notify_phone_claim_otp(db, customer=existing, otp_code=otp_code)
+    else:
+        # Jeton opaque factice pour empêcher toute énumération de numéros existants
+        claim_token = create_phone_claim_token(
+            customer_id=0,
+            phone=payload.phone,
+            otp=secrets.token_hex(6),
+        )
 
     expose_debug = settings.ENVIRONMENT.lower() in ("development", "test")
     return CustomerClaimRequestOut(
@@ -207,6 +214,11 @@ def customer_register(payload: CustomerRegisterRequest, request: Request, db: Se
 
     existing = db.scalar(select(Customer).where(Customer.phone == payload.phone))
     if existing is not None:
+        if not existing.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Ce compte client est désactivé",
+            )
         if existing.password_hash is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

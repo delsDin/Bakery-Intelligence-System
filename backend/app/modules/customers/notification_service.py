@@ -370,12 +370,18 @@ def send_notification(
     return notif
 
 
+_MASKED_SECRET_MARKERS: tuple[str, ...] = (
+    "masqué pour sécurité",
+    "masqué dans l'historique",
+)
+
+
 def retry_failed_notification(
     db: Session,
     notification_id: int,
     background_tasks: Any = None,
 ) -> Notification:
-    """Relance l'envoi d'une notification précédemment marquée en échec."""
+    """Relance l'envoi d'une notification précédemment marquée en échec (sauf secrets masqués)."""
     notif = db.get(Notification, notification_id)
     if notif is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification introuvable")
@@ -383,6 +389,11 @@ def retry_failed_notification(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Seule une notification en échec peut être relancée",
+        )
+    if any(marker in (notif.message or "") for marker in _MASKED_SECRET_MARKERS):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de relancer une notification contenant un code temporaire masqué ; générez une nouvelle demande.",
         )
     if notif.channel == NotificationChannel.IN_APP:
         notif.status = "envoye"
@@ -441,13 +452,16 @@ def retry_failed_notification(
         )
         return notif
 
-    ok, ext_id, err_detail = _dispatch_to_provider(
-        notif.channel,
-        recipient,
-        notif.title,
-        notif.message,
-        prefer_whatsapp_template=prefer_wa_template,
-    )
+    try:
+        ok, ext_id, err_detail = _dispatch_to_provider(
+            notif.channel,
+            recipient,
+            notif.title,
+            notif.message,
+            prefer_whatsapp_template=prefer_wa_template,
+        )
+    except Exception as exc:
+        ok, ext_id, err_detail = False, None, f"{type(exc).__name__}: {exc}"[:500]
     notif.status = "envoye" if ok else "echec"
     notif.error_detail = err_detail
     if ext_id and not notif.external_message_id:
