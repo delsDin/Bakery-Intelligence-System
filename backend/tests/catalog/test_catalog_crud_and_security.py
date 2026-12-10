@@ -346,3 +346,191 @@ def test_catalog_stabilization_nulls_pagination_and_single_multi_sync(client, tm
     ).status_code == 422
 
 
+def test_catalog_routes_filters_sorting_admin_list_options_and_404s(client, tmp_path, monkeypatch):
+    """Couvre les filtres, tris, listes admin/catégories, CRUD options, recommandations et erreurs 404/409."""
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # Catégories : liste, mise à jour réussie, doublon slug, 404
+    c1_id = client.post("/api/categories", headers=admin, json={"name": "Choux", "slug": "choux"}).json()["id"]
+    assert client.post("/api/categories", headers=admin, json={"name": "Autre", "slug": "choux"}).status_code == 409
+    assert client.patch("/api/categories/99999", headers=admin, json={"name": "XY"}).status_code == 404
+    assert client.delete("/api/categories/99999", headers=admin).status_code == 404
+    upd_c = client.patch(f"/api/categories/{c1_id}", headers=admin, json={"name": "Choux Crème", "is_active": True})
+    assert upd_c.status_code == 200
+    assert len(client.get("/api/categories?active_only=true").json()) >= 1
+    assert len(client.get("/api/categories?active_only=false").json()) >= 1
+
+    # Produits : 404 catégorie, doublon slug, filtres et tous les tris
+    assert (
+        client.post(
+            "/api/products",
+            headers=admin,
+            json={"category_id": 99999, "name": "Invalide", "slug": "invalide", "base_price": "1000.00"},
+        ).status_code
+        == 404
+    )
+    p1_id = client.post(
+        "/api/products",
+        headers=admin,
+        json={
+            "category_id": c1_id,
+            "name": "Chou Vanille",
+            "slug": "chou-vanille",
+            "base_price": "2000.00",
+            "is_featured": True,
+            "is_new": True,
+        },
+    ).json()["id"]
+    assert (
+        client.post(
+            "/api/products",
+            headers=admin,
+            json={"category_id": c1_id, "name": "Doublon", "slug": "chou-vanille", "base_price": "2000.00"},
+        ).status_code
+        == 409
+    )
+    client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": c1_id, "name": "Chou Chocolat", "slug": "chou-chocolat", "base_price": "3000.00"},
+    )
+
+    assert len(client.get(f"/api/products?category_id={c1_id}&featured=true&is_new=true").json()) == 1
+    for sort_key in ("price_asc", "price_desc", "name_asc", "featured", "newest"):
+        assert client.get(f"/api/products?sort_by={sort_key}").status_code == 200
+        assert client.get(
+            f"/api/catalog/admin/products?category_id={c1_id}&include_inactive=false&q=chou&sort_by={sort_key}",
+            headers=admin,
+        ).status_code == 200
+
+    assert client.get("/api/products/by-slug/slug-inexistant").status_code == 404
+    assert client.get("/api/products/99999").status_code == 404
+    assert client.get("/api/catalog/admin/products/99999", headers=admin).status_code == 404
+    assert client.patch("/api/products/99999", headers=admin, json={"name": "Nope"}).status_code == 404
+    assert client.delete("/api/products/99999", headers=admin).status_code == 404
+    assert client.get(f"/api/products/{p1_id}/recommendations").status_code == 200
+
+    # Nettoyage ancienne image lors d'un remplacement via PATCH /api/products/{id}
+    up = client.post(
+        f"/api/media/products/{p1_id}/image",
+        headers=admin,
+        files={"file": ("c.png", _make_png(), "image/png")},
+    )
+    assert up.status_code == 201
+    assert client.patch(f"/api/products/{p1_id}", headers=admin, json={"image_url": None}).status_code == 200
+
+    # Options produit : POST + 404 sur produit/option inexistants
+    opt_resp = client.post(
+        f"/api/products/{p1_id}/options",
+        headers=admin,
+        json={"option_type": "garniture", "name": "Crème pâtissière", "price_delta": "500.00"},
+    )
+    assert opt_resp.status_code == 201
+    assert (
+        client.post(
+            "/api/products/99999/options",
+            headers=admin,
+            json={"option_type": "taille", "name": "XL", "price_delta": "0.00"},
+        ).status_code
+        == 404
+    )
+    assert client.patch(f"/api/products/{p1_id}/options/99999", headers=admin, json={"name": "X"}).status_code == 404
+    assert client.delete(f"/api/products/{p1_id}/options/99999", headers=admin).status_code == 404
+
+
+def test_catalog_media_delivery_proof_r2_gallery_and_edge_cases(client, tmp_path, monkeypatch):
+    """Couvre delivery-proof, erreurs 400/404 médias, is_primary=False, DecompressionBomb et galerie R2."""
+    from datetime import datetime, timezone
+
+    from app.modules.catalog import service as media_service
+
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # 1. Preuve de livraison (/api/media/delivery-proof)
+    proof = client.post(
+        "/api/media/delivery-proof",
+        headers=admin,
+        files={"file": ("proof.png", _make_png(), "image/png")},
+    )
+    assert proof.status_code == 201
+    assert proof.json()["folder"] == "proofs"
+
+    # 2. Fichier vide (400) + DecompressionBombError (400) + 404 produits/images
+    empty = client.post("/api/media/upload?folder=gallery", headers=admin, files={"file": ("e.png", b"", "image/png")})
+    assert empty.status_code == 400
+
+    monkeypatch.setattr(media_service, "MAX_IMAGE_PIXELS", 50)
+    bomb = client.post(
+        "/api/media/upload?folder=gallery",
+        headers=admin,
+        files={"file": ("big.png", _make_png(), "image/png")},
+    )
+    assert bomb.status_code == 400
+    monkeypatch.setattr(media_service, "MAX_IMAGE_PIXELS", 25_000_000)
+
+    assert (
+        client.post(
+            "/api/media/products/99999/image",
+            headers=admin,
+            files={"file": ("x.png", _make_png(), "image/png")},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/media/products/99999/images",
+            headers=admin,
+            files={"file": ("x.png", _make_png(), "image/png")},
+        ).status_code
+        == 404
+    )
+    assert client.patch("/api/media/products/99999/images/1", headers=admin, json={"alt_text": "x"}).status_code == 404
+    assert client.delete("/api/media/products/99999/images/1", headers=admin).status_code == 404
+    assert client.delete("/api/media/gallery/invalid.txt", headers=admin).status_code == 400
+    assert client.delete("/api/media/gallery/aaaaaaaaaaaaaaaaaaaaaaaa.webp", headers=admin).status_code == 404
+    assert client.get("/api/media/private/forbidden_dir/x.png", headers=admin).status_code == 403
+    assert client.get("/api/media/private/proofs/inexistant.png", headers=admin).status_code == 404
+
+    # 3. PATCH is_primary=False sur unique photo + alt_text espaces -> None
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Sablés", "slug": "sables"}).json()["id"]
+    prod_id = client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Sablé Beurre", "slug": "sable-beurre", "base_price": "2500.00"},
+    ).json()["id"]
+    img = client.post(
+        f"/api/media/products/{prod_id}/images",
+        headers=admin,
+        files={"file": ("s1.png", _make_png(), "image/png")},
+    ).json()
+    upd = client.patch(
+        f"/api/media/products/{prod_id}/images/{img['id']}",
+        headers=admin,
+        json={"is_primary": False, "alt_text": "   "},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["alt_text"] is None
+
+    # 4. Galerie en mode R2 (list_objects_meta avec vraie taille et tri chronologique)
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: True)
+    monkeypatch.setattr(settings, "R2_PUBLIC_BASE_URL", "https://pub-cov.r2.dev")
+    monkeypatch.setattr(
+        storage_service,
+        "list_objects_meta",
+        lambda prefix, private=False: [
+            {
+                "key": "gallery/aaaaaaaaaaaaaaaaaaaaaaaa.webp",
+                "size_bytes": 4321,
+                "last_modified": datetime.now(timezone.utc).timestamp(),
+            }
+        ],
+    )
+    r2_gallery = client.get("/api/media/gallery")
+    assert r2_gallery.status_code == 200
+    assert r2_gallery.json()[0]["size_bytes"] == 4321
+    assert r2_gallery.json()[0]["url"] == "https://pub-cov.r2.dev/gallery/aaaaaaaaaaaaaaaaaaaaaaaa.webp"
+
+
+
