@@ -14,6 +14,7 @@ from app.modules.customers.schemas import (
     CustomerCreate,
     CustomerDetailOut,
     CustomerOut,
+    CustomerSelfOut,
     CustomerSelfUpdate,
     CustomerUpdate,
 )
@@ -64,7 +65,7 @@ def create_customer(
     return customer
 
 
-@router.patch("/me", response_model=CustomerOut)
+@router.patch("/me", response_model=CustomerSelfOut)
 def update_my_profile(
     payload: CustomerSelfUpdate,
     db: Session = Depends(get_db),

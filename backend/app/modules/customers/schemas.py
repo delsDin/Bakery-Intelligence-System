@@ -62,8 +62,8 @@ class CustomerSelfUpdate(BaseModel):
     preferences: str | None = None
 
 
-class CustomerOut(BaseModel):
-    """Représentation standard d'un client."""
+class CustomerSelfOut(BaseModel):
+    """Représentation du profil client destinée au client lui-même (sans notes internes staff)."""
 
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -72,12 +72,18 @@ class CustomerOut(BaseModel):
     phone: str
     email: EmailStr | None
     preferences: str | None
-    notes: str | None
+    phone_verified_at: datetime | None = None
     referral_code: str | None = None
     wallet_balance: Decimal = Decimal("0.00")
     is_active: bool
     addresses: list[CustomerAddressOut] = []
     created_at: datetime
+
+
+class CustomerOut(CustomerSelfOut):
+    """Représentation complète d'un client destinée au personnel (inclut les notes internes)."""
+
+    notes: str | None = None
 
 
 class CustomerDetailOut(CustomerOut):

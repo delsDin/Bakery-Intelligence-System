@@ -6,6 +6,9 @@ la révocation globale de sessions, le changement de mot de passe et la
 réinitialisation par jeton temporaire à usage unique.
 """
 
+from datetime import datetime, timezone
+import hmac
+import secrets
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
@@ -18,18 +21,22 @@ from app.core.rate_limit import login_rate_limiter
 from app.core.security import (
     create_access_token,
     create_password_reset_token,
+    create_phone_claim_token,
     create_refresh_token,
     decode_access_token,
     hash_password,
+    hash_phone_claim_otp,
     normalize_phone,
     verify_password,
 )
 from app.models import AuditLog, Customer, User
 from app.modules.customers import notification_service
 from app.modules.referrals import service as referral_service
-from app.modules.customers.schemas import CustomerOut
+from app.modules.customers.schemas import CustomerSelfOut
 from app.modules.core_auth.schemas import (
     ChangePasswordRequest,
+    CustomerClaimRequest,
+    CustomerClaimRequestOut,
     CustomerLoginRequest,
     CustomerRegisterRequest,
     MessageOut,
@@ -149,9 +156,50 @@ def staff_change_password(
     return {"message": "Mot de passe mis à jour et sessions précédentes révoquées"}
 
 
+@router.post("/customer/claim/request", response_model=CustomerClaimRequestOut)
+def request_customer_phone_claim(
+    payload: CustomerClaimRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Envoie un code OTP temporaire pour vérifier la possession d'un numéro avant rattachement d'une fiche."""
+    key = _rate_key(request, f"customer_claim:{payload.phone}")
+    login_rate_limiter.check(key)
+    login_rate_limiter.record_failure(key)
+
+    generic_message = (
+        "Si une fiche client sans mot de passe correspond à ce numéro, un code de vérification OTP a été envoyé."
+    )
+    claim_token: str | None = None
+    otp_code: str | None = None
+
+    existing = db.scalar(
+        select(Customer).where(
+            Customer.phone == payload.phone,
+            Customer.password_hash.is_(None),
+            Customer.is_active.is_(True),
+        )
+    )
+    if existing is not None:
+        otp_code = f"{secrets.randbelow(1_000_000):06d}"
+        claim_token = create_phone_claim_token(
+            customer_id=existing.id,
+            phone=existing.phone,
+            otp=otp_code,
+        )
+        notification_service.notify_phone_claim_otp(db, customer=existing, otp_code=otp_code)
+
+    expose_debug = settings.ENVIRONMENT.lower() in ("development", "test")
+    return CustomerClaimRequestOut(
+        message=generic_message,
+        claim_token=claim_token,
+        debug_otp=otp_code if expose_debug else None,
+    )
+
+
 @router.post("/customer/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def customer_register(payload: CustomerRegisterRequest, request: Request, db: Session = Depends(get_db)):
-    """Crée un compte client ou rattache une fiche existante par numéro de téléphone."""
+    """Crée un compte client ou rattache une fiche existante après vérification OTP du téléphone."""
     key = _rate_key(request, "customer_register")
     login_rate_limiter.check(key)
     login_rate_limiter.record_failure(key)
@@ -163,13 +211,64 @@ def customer_register(payload: CustomerRegisterRequest, request: Request, db: Se
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Un compte client existe déjà avec ce numéro de téléphone",
             )
+        if not payload.claim_token or not payload.claim_otp:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Une fiche client existe déjà pour ce numéro. "
+                    "Vérifiez la possession du numéro par OTP via /api/auth/customer/claim/request "
+                    "avant de rattacher ce compte."
+                ),
+            )
+        otp_key = _rate_key(request, f"customer_claim_verify:{payload.phone}")
+        login_rate_limiter.check(otp_key)
+        try:
+            claims = decode_access_token(payload.claim_token, expected_type="phone_claim_otp")
+        except jwt.PyJWTError as exc:
+            login_rate_limiter.record_failure(otp_key)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Jeton ou code OTP de vérification invalide ou expiré.",
+            ) from exc
+
+        expected_hash = str(claims.get("otp_hash") or "")
+        provided_hash = hash_phone_claim_otp(payload.claim_otp)
+        if (
+            str(claims.get("sub")) != str(existing.id)
+            or claims.get("phone") != existing.phone
+            or not expected_hash
+            or not hmac.compare_digest(expected_hash, provided_hash)
+        ):
+            login_rate_limiter.record_failure(otp_key)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Jeton ou code OTP de vérification invalide ou expiré.",
+            )
+        login_rate_limiter.reset(otp_key)
+
+        if payload.email:
+            email_conflict = db.scalar(
+                select(Customer).where(Customer.email == payload.email, Customer.id != existing.id)
+            )
+            if email_conflict is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Cette adresse e-mail est déjà utilisée",
+                )
+            existing.email = payload.email
         existing.first_name = payload.first_name
         existing.last_name = payload.last_name
-        if payload.email:
-            existing.email = payload.email
         existing.password_hash = hash_password(payload.password)
+        existing.phone_verified_at = datetime.now(timezone.utc)
         customer = existing
     else:
+        if payload.email:
+            email_conflict = db.scalar(select(Customer).where(Customer.email == payload.email))
+            if email_conflict is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Cette adresse e-mail est déjà utilisée",
+                )
         customer = Customer(
             first_name=payload.first_name,
             last_name=payload.last_name,
@@ -209,9 +308,9 @@ def customer_login(payload: CustomerLoginRequest, request: Request, db: Session 
     return _issue_customer_tokens(customer)
 
 
-@router.get("/customer/me", response_model=CustomerOut)
+@router.get("/customer/me", response_model=CustomerSelfOut)
 def customer_me(current_customer: Customer = Depends(get_current_customer)):
-    """Retourne le profil du client connecté."""
+    """Retourne le profil du client connecté (sans notes internes du personnel)."""
     return current_customer
 
 

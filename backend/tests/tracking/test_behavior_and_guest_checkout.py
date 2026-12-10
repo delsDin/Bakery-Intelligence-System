@@ -313,7 +313,10 @@ def test_guest_checkout_with_coupon_and_promo_link(client):
     assert Decimal(order2["discount_amount"]) == Decimal("600.00")
     assert Decimal(order2["total_amount"]) == Decimal("5400.00")
 
-    # 6. Si l'invité crée plus tard un compte avec ce numéro, il retrouve ses 2 commandes
+    # 6. Si l'invité crée plus tard un compte avec ce numéro, il doit d'abord vérifier le numéro par OTP
+    claim_req = client.post("/api/auth/customer/claim/request", json={"phone": "+22997889900"})
+    assert claim_req.status_code == 200
+    claim_body = claim_req.json()
     reg_later = client.post(
         "/api/auth/customer/register",
         json={
@@ -321,6 +324,8 @@ def test_guest_checkout_with_coupon_and_promo_link(client):
             "last_name": "Mensah",
             "phone": "+22997889900",
             "password": "Password123!",
+            "claim_token": claim_body["claim_token"],
+            "claim_otp": claim_body["debug_otp"],
         },
     )
     assert reg_later.status_code == 201

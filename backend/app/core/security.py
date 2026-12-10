@@ -6,6 +6,8 @@ rafraîchissement et de réinitialisation de mot de passe liés à token_version
 """
 
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -115,6 +117,31 @@ def create_password_reset_token(
         token_type="password_reset",
         expires_delta=delta,
         extra_claims={"account_type": account_type, "tv": token_version},
+    )
+
+
+def hash_phone_claim_otp(otp: str) -> str:
+    """Calcule un HMAC-SHA256 du code OTP lié à SECRET_KEY pour vérification sans stockage en clair."""
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        otp.strip().encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def create_phone_claim_token(
+    customer_id: int,
+    phone: str,
+    otp: str,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Génère un jeton signé temporaire pour vérifier la possession d'un numéro par OTP."""
+    delta = expires_delta or timedelta(minutes=10)
+    return _build_token(
+        subject=customer_id,
+        token_type="phone_claim_otp",
+        expires_delta=delta,
+        extra_claims={"phone": phone, "otp_hash": hash_phone_claim_otp(otp)},
     )
 
 

@@ -233,6 +233,7 @@ def send_notification(
     channel: NotificationChannel,
     title: str,
     message: str,
+    sensitive_body: str | None = None,
     customer: Customer | None = None,
     customer_id: int | None = None,
     order_id: int | None = None,
@@ -241,11 +242,16 @@ def send_notification(
     background_tasks: Any = None,
     commit: bool = True,
 ) -> Notification:
-    """Enregistre et distribue une notification sur le canal demandé sans jamais lever d'erreur fournisseur."""
+    """Enregistre et distribue une notification sur le canal demandé sans jamais persister de secret.
+
+    Si `sensitive_body` est fourni, ce contenu est transmis au fournisseur externe mais seul `message`
+    (version masquée) est persisté en base dans `notifications.message`.
+    """
     if customer is None and customer_id is not None:
         customer = db.get(Customer, customer_id)
     resolved_customer_id = customer.id if customer is not None else customer_id
 
+    outbound_message = sensitive_body if sensitive_body is not None else message
     delivery_status = "envoye"
     ext_id: str | None = None
     err_detail: str | None = None
@@ -276,7 +282,7 @@ def send_notification(
                 channel,
                 target_recipient,
                 title,
-                message,
+                outbound_message,
                 prefer_whatsapp_template=prefer_wa_template,
             )
             delivery_status = "envoye" if ok else "echec"
@@ -307,7 +313,7 @@ def send_notification(
             channel,
             target_recipient,
             notif.title,
-            notif.message,
+            outbound_message,
             session_factory,
             prefer_wa_template,
         )
@@ -386,10 +392,11 @@ def _notify_customer_multichannel(
     order_id: int | None,
     title: str,
     message: str,
+    sensitive_body: str | None = None,
     commit: bool = False,
     skip_whatsapp: bool = False,
 ) -> None:
-    """Envoie la notification in-app et relaye sur le meilleur canal externe actif."""
+    """Envoie la notification in-app et relaye sur les canaux externes actifs (sans persister sensitive_body)."""
     if customer is None:
         return
     send_notification(
@@ -407,6 +414,7 @@ def _notify_customer_multichannel(
             channel=NotificationChannel.EMAIL,
             title=title,
             message=message,
+            sensitive_body=sensitive_body,
             customer=customer,
             order_id=order_id,
             commit=commit,
@@ -417,6 +425,7 @@ def _notify_customer_multichannel(
             channel=NotificationChannel.SMS,
             title=title,
             message=message,
+            sensitive_body=sensitive_body,
             customer=customer,
             order_id=order_id,
             commit=commit,
@@ -433,6 +442,7 @@ def _notify_customer_multichannel(
             channel=NotificationChannel.WHATSAPP,
             title=title,
             message=message,
+            sensitive_body=sensitive_body,
             customer=customer,
             order_id=order_id,
             commit=commit,
@@ -440,23 +450,30 @@ def _notify_customer_multichannel(
 
 
 def notify_order_created(db: Session, order: Order) -> None:
-    """Notifie le client de l'enregistrement de sa commande et lui transmet son code PIN si livraison."""
+    """Notifie le client de l'enregistrement de sa commande en transmettant le PIN sans le persister en clair."""
     customer = db.get(Customer, order.customer_id)
-    pin_info = (
-        f" Votre code PIN de réception à remettre au livreur est : {order.delivery.delivery_pin}."
-        if order.delivery is not None and order.delivery.delivery_pin
-        else ""
-    )
-    message = (
+    has_pin = order.delivery is not None and bool(order.delivery.delivery_pin)
+    safe_message = (
         f"Votre commande {order.reference} d'un montant de {order.total_amount} a bien été enregistrée."
-        f"{pin_info}"
+        + (
+            " Un code PIN de réception à remettre au livreur vous a été transmis (masqué dans l'historique)."
+            if has_pin
+            else ""
+        )
+    )
+    sensitive_message = (
+        f"Votre commande {order.reference} d'un montant de {order.total_amount} a bien été enregistrée."
+        f" Votre code PIN de réception à remettre au livreur est : {order.delivery.delivery_pin}."
+        if has_pin and order.delivery is not None
+        else None
     )
     _notify_customer_multichannel(
         db,
         customer=customer,
         order_id=order.id,
         title=f"Confirmation de commande {order.reference}",
-        message=message,
+        message=safe_message,
+        sensitive_body=sensitive_message,
         commit=False,
         skip_whatsapp=(order.channel == OrderChannel.WHATSAPP),
     )
@@ -494,9 +511,13 @@ def notify_password_reset(
     customer: Customer | None = None,
     recipient_email: str | None = None,
 ) -> None:
-    """Envoie le jeton de réinitialisation de mot de passe par e-mail ou SMS/WhatsApp."""
+    """Envoie le jeton de réinitialisation de mot de passe sans jamais le persister en clair en base."""
     title = "Réinitialisation de votre mot de passe"
-    message = (
+    safe_message = (
+        f"Demande de réinitialisation de mot de passe "
+        f"(jeton temporaire valable {settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES} min, masqué pour sécurité)."
+    )
+    secret_message = (
         f"Utilisez ce jeton temporaire (valable {settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES} min) "
         f"pour réinitialiser votre mot de passe : {reset_token}"
     )
@@ -505,7 +526,8 @@ def notify_password_reset(
             db,
             channel=NotificationChannel.EMAIL,
             title=title,
-            message=message,
+            message=safe_message,
+            sensitive_body=secret_message,
             customer=customer,
             recipient_email=recipient_email,
             commit=True,
@@ -516,8 +538,37 @@ def notify_password_reset(
             db,
             channel=channel,
             title=title,
-            message=message,
+            message=safe_message,
+            sensitive_body=secret_message,
             customer=customer,
             commit=True,
         )
+
+
+def notify_phone_claim_otp(
+    db: Session,
+    *,
+    customer: Customer,
+    otp_code: str,
+    expire_minutes: int = 10,
+) -> None:
+    """Envoie un code OTP de vérification de téléphone sans jamais persister le code en clair en base."""
+    title = "Vérification de votre numéro de téléphone"
+    safe_message = (
+        f"Code OTP de vérification de téléphone envoyé (valable {expire_minutes} min, masqué pour sécurité)."
+    )
+    secret_message = (
+        f"Votre code de vérification pour rattacher votre compte client est : {otp_code} "
+        f"(valable {expire_minutes} min)."
+    )
+    channel = NotificationChannel.SMS if settings.SMS_ENABLED else NotificationChannel.WHATSAPP
+    send_notification(
+        db,
+        channel=channel,
+        title=title,
+        message=safe_message,
+        sensitive_body=secret_message,
+        customer=customer,
+        commit=True,
+    )
 

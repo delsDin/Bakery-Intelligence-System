@@ -66,10 +66,12 @@ def list_notifications(
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(NOTIFICATIONS_SEND)),
+    current_user: User = Depends(require_permission(NOTIFICATIONS_SEND)),
 ):
-    """Liste paginée et filtrable des notifications pour le suivi back-office."""
+    """Liste paginée et filtrable des notifications (les notifications internes sans customer_id sont réservées aux admins)."""
     stmt = select(Notification)
+    if "admin" not in current_user.role_codes:
+        stmt = stmt.where(Notification.customer_id.is_not(None))
     if channel is not None:
         stmt = stmt.where(Notification.channel == channel)
     if status_filter is not None:
