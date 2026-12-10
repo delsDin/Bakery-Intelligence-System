@@ -52,7 +52,7 @@ Définies dans [permissions.py](../../backend/app/modules/catalog/permissions.py
 * `POST /api/products/{product_id}/options` (`catalog:manage`) : ajout d'une option de personnalisation à un produit existant.
 
 ### Gestion des médias et de la galerie (`media_router.py`)
-* `POST /api/media/upload` (`catalog:media:upload`) : téléversement d'une image dans un dossier autorisé (`products`, `gallery`, `promotions`, `proofs`), compression WebP et trace `AuditLog`.
+* `POST /api/media/upload` (`catalog:media:upload`) : téléversement d'une image dans un dossier public autorisé (`products`, `gallery`, `promotions`), compression WebP et trace `AuditLog`.
 * `POST /api/media/delivery-proof` (`catalog:media:delivery_proof`) : téléversement dédié aux livreurs et admins dans le dossier privé `proofs`.
 * `POST /api/media/products/{product_id}/image` (`catalog:media:upload`) : upload WebP, mise à jour automatique de `product.image_url` et suppression automatique de l'ancienne image pour éviter les fichiers orphelins.
 * `GET /api/media/gallery` (public) : liste paginée des réalisations dans le dossier `gallery`.
