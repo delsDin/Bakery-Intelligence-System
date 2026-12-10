@@ -8,15 +8,29 @@ les recommandations personnalisées et le CRUD complet du carnet d'adresses
 
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, require_permission
 from app.core.database import get_db
-from app.models import AuditLog, Customer, CustomerAddress, Order, OrderStatus, User
-from app.modules.analytics_ml import ml_service
+from app.core.modules import require_module
+from app.models import (
+    AssistantConversationMessage,
+    AssistantHumanHandoff,
+    AssistantSession,
+    AuditLog,
+    Customer,
+    CustomerAddress,
+    Notification,
+    Order,
+    OrderStatus,
+    User,
+    UserBehaviorEvent,
+    WhatsAppInboundMessage,
+)
 from app.modules.analytics_ml.schemas import ProductRecommendationOut
 from app.modules.customers.permissions import CUSTOMERS_READ, CUSTOMERS_WRITE
 from app.modules.customers.schemas import (
@@ -34,6 +48,72 @@ from app.modules.customers.schemas import (
 router = APIRouter(prefix="/api/customers", tags=["Clients"])
 
 MAX_CUSTOMER_ADDRESSES = 20
+
+
+class CustomerAnonymizeOut(BaseModel):
+    """Résumé de l'anonymisation RGPD d'une fiche client."""
+
+    customer_id: int
+    anonymized: bool = True
+    addresses_deleted: int = 0
+    notifications_deleted: int = 0
+
+
+def _anonymize_customer(
+    db: Session,
+    customer: Customer,
+    *,
+    actor_user_id: int | None = None,
+) -> CustomerAnonymizeOut:
+    """Anonymise définitivement les données personnelles d'un client tout en préservant l'intégrité comptable."""
+    customer_id = customer.id
+    addresses_deleted = int(
+        db.execute(delete(CustomerAddress).where(CustomerAddress.customer_id == customer_id)).rowcount or 0  # type: ignore[attr-defined]
+    )
+    notifications_deleted = int(
+        db.execute(delete(Notification).where(Notification.customer_id == customer_id)).rowcount or 0  # type: ignore[attr-defined]
+    )
+    # Nettoyage des traces comportementales et conversationnelles liées à ce client
+    db.execute(
+        update(UserBehaviorEvent)
+        .where(UserBehaviorEvent.customer_id == customer_id)
+        .values(customer_id=None)
+    )
+    db.execute(delete(AssistantConversationMessage).where(AssistantConversationMessage.customer_id == customer_id))
+    db.execute(delete(AssistantSession).where(AssistantSession.customer_id == customer_id))
+    db.execute(delete(AssistantHumanHandoff).where(AssistantHumanHandoff.customer_id == customer_id))
+    db.execute(delete(WhatsAppInboundMessage).where(WhatsAppInboundMessage.customer_id == customer_id))
+
+    customer.first_name = "Client"
+    customer.last_name = f"Anonymisé #{customer_id}"
+    customer.phone = f"+000000{customer_id:08d}"
+    customer.email = None
+    customer.password_hash = None
+    customer.preferences = None
+    customer.notes = None
+    customer.preferred_channel = None
+    customer.marketing_opt_in = False
+    customer.whatsapp_opt_in = False
+    customer.phone_verified_at = None
+    customer.is_active = False
+    customer.token_version += 1
+
+    db.add(
+        AuditLog(
+            user_id=actor_user_id,
+            action="anonymize_customer",
+            entity_type="customer",
+            entity_id=str(customer_id),
+            details=f"addresses_deleted={addresses_deleted}, notifications_deleted={notifications_deleted}",
+        )
+    )
+    db.commit()
+    return CustomerAnonymizeOut(
+        customer_id=customer_id,
+        anonymized=True,
+        addresses_deleted=addresses_deleted,
+        notifications_deleted=notifications_deleted,
+    )
 
 
 def _escape_like(term: str) -> str:
@@ -159,24 +239,27 @@ def _delete_address_for_customer(
 
 @router.get("", response_model=list[CustomerOut])
 def list_customers(
+    response: Response,
     q: str | None = Query(default=None, description="Recherche par nom ou téléphone"),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(CUSTOMERS_READ)),
 ):
-    """Liste paginée et filtrable des clients pour le back-office (jokers LIKE échappés)."""
-    stmt = select(Customer)
+    """Liste paginée et filtrable des clients pour le back-office (jokers LIKE échappés, en-tête X-Total-Count)."""
+    base_stmt = select(Customer)
     if q and q.strip():
         pattern = f"%{_escape_like(q.strip())}%"
-        stmt = stmt.where(
+        base_stmt = base_stmt.where(
             or_(
                 Customer.first_name.ilike(pattern, escape="\\"),
                 Customer.last_name.ilike(pattern, escape="\\"),
                 Customer.phone.ilike(pattern, escape="\\"),
             )
         )
-    stmt = stmt.order_by(Customer.id.desc()).offset(skip).limit(limit)
+    total = int(db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
+    stmt = base_stmt.order_by(Customer.id.desc()).offset(skip).limit(limit)
     return list(db.scalars(stmt).all())
 
 
@@ -262,13 +345,28 @@ def update_my_profile(
     return customer
 
 
-@router.get("/me/recommendations", response_model=list[ProductRecommendationOut])
+@router.delete("/me", response_model=CustomerAnonymizeOut)
+def anonymize_my_account(
+    db: Session = Depends(get_db),
+    customer: Customer = Depends(get_current_customer),
+):
+    """Droit à l'oubli RGPD : anonymise le compte du client connecté et révoque toutes ses sessions."""
+    return _anonymize_customer(db, customer, actor_user_id=None)
+
+
+@router.get(
+    "/me/recommendations",
+    response_model=list[ProductRecommendationOut],
+    dependencies=[Depends(require_module("analytics_ml"))],
+)
 def get_my_recommendations(
     limit: int = Query(default=5, ge=1, le=20),
     db: Session = Depends(get_db),
     customer: Customer = Depends(get_current_customer),
 ):
-    """Retourne des recommandations personnalisées pour le client connecté."""
+    """Retourne des recommandations personnalisées pour le client connecté (requiert le module analytics_ml)."""
+    from app.modules.analytics_ml import ml_service
+
     return ml_service.recommend_for_customer(db=db, customer_id=customer.id, limit=limit)
 
 
@@ -426,6 +524,19 @@ def staff_update_customer_address(
     if db.get(Customer, customer_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
     return _update_address_for_customer(db, customer_id, address_id, payload, staff_user_id=staff.id)
+
+
+@router.delete("/{customer_id}/anonymize", response_model=CustomerAnonymizeOut)
+def staff_anonymize_customer(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_permission(CUSTOMERS_WRITE)),
+):
+    """Anonymise définitivement une fiche client depuis le back-office (droit à l'oubli RGPD + AuditLog)."""
+    customer = db.get(Customer, customer_id)
+    if customer is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    return _anonymize_customer(db, customer, actor_user_id=staff.id)
 
 
 @router.delete("/{customer_id}/addresses/{address_id}", status_code=status.HTTP_204_NO_CONTENT)

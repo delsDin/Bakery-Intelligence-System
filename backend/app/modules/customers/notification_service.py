@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.http_client import post_json
+from app.core.modules import module_registry
 from app.models import Customer, Notification, NotificationChannel, Order, OrderChannel, OrderStatus
 
 _NOTIFICATION_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="notif-dispatch")
@@ -179,6 +180,8 @@ def _dispatch_to_provider(
     if channel == NotificationChannel.SMS:
         return dispatch_sms_http(recipient, message)
     if channel == NotificationChannel.WHATSAPP:
+        if not module_registry.is_enabled("assistants_whatsapp"):
+            return False, None, "Module assistants_whatsapp désactivé"
         from app.modules.assistants_whatsapp import whatsapp_service
 
         template_name = settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip()
@@ -297,7 +300,11 @@ def send_notification(
 
     if channel != NotificationChannel.IN_APP:
         target_recipient = _resolve_recipient(channel, customer, recipient_email, recipient_phone)
-        if channel == NotificationChannel.WHATSAPP and settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip():
+        if (
+            channel == NotificationChannel.WHATSAPP
+            and settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip()
+            and module_registry.is_enabled("assistants_whatsapp")
+        ):
             from app.modules.assistants_whatsapp import whatsapp_service
 
             prefer_wa_template = not whatsapp_service.has_recent_whatsapp_session(db, resolved_customer_id)
@@ -405,7 +412,11 @@ def retry_failed_notification(
         return notif
 
     prefer_wa_template = False
-    if notif.channel == NotificationChannel.WHATSAPP and settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip():
+    if (
+        notif.channel == NotificationChannel.WHATSAPP
+        and settings.WHATSAPP_TEMPLATE_ORDER_UPDATE.strip()
+        and module_registry.is_enabled("assistants_whatsapp")
+    ):
         from app.modules.assistants_whatsapp import whatsapp_service
 
         prefer_wa_template = not whatsapp_service.has_recent_whatsapp_session(db, notif.customer_id)
@@ -459,6 +470,7 @@ def _select_best_external_channel(
     available: list[NotificationChannel] = []
     if (
         not skip_whatsapp
+        and module_registry.is_enabled("assistants_whatsapp")
         and bool(getattr(customer, "whatsapp_opt_in", True))
         and settings.WHATSAPP_ENABLED
         and settings.WHATSAPP_ACCESS_TOKEN

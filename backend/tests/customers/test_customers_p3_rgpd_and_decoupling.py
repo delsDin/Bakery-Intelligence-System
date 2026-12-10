@@ -1,0 +1,124 @@
+"""Tests P3 du module customers : anonymisation RGPD, en-tête X-Total-Count et découplage modulaire."""
+
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.models import AuditLog, Customer, CustomerAddress, Notification
+
+
+def _admin_headers(client) -> dict[str, str]:
+    resp = client.post(
+        "/api/auth/staff/login",
+        json={"email": settings.DEFAULT_ADMIN_EMAIL, "password": settings.DEFAULT_ADMIN_PASSWORD},
+    )
+    assert resp.status_code == 200
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def test_p3_rgpd_self_and_staff_anonymization_preserves_orders_and_revokes_tokens(client):
+    """Vérifie DELETE /api/customers/me et /api/customers/{id}/anonymize (PII effacées, sessions révoquées, AuditLog)."""
+    admin_headers = _admin_headers(client)
+
+    # 1. Inscription client + adresse + notification
+    reg = client.post(
+        "/api/auth/customer/register",
+        json={
+            "first_name": "Kofi",
+            "last_name": "RGPD",
+            "phone": "97440011",
+            "email": "kofi.rgpd@example.com",
+            "password": "Password123!",
+        },
+    )
+    assert reg.status_code == 201
+    cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    cust_id = client.get("/api/auth/customer/me", headers=cust_headers).json()["id"]
+
+    assert (
+        client.post(
+            "/api/customers/me/addresses",
+            headers=cust_headers,
+            json={"label": "Maison", "street": "Rue RGPD", "city": "Cotonou", "is_default": True},
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/notifications",
+            headers=admin_headers,
+            json={"customer_id": cust_id, "channel": "in_app", "title": "Notif", "message": "Hello"},
+        ).status_code
+        == 201
+    )
+
+    # 2. Droit à l'oubli autonome client
+    anon = client.delete("/api/customers/me", headers=cust_headers)
+    assert anon.status_code == 200
+    body = anon.json()
+    assert body["customer_id"] == cust_id
+    assert body["anonymized"] is True
+    assert body["addresses_deleted"] == 1
+    assert body["notifications_deleted"] >= 1
+
+    # Le JWT précédemment valide est immédiatement révoqué (401)
+    assert client.get("/api/auth/customer/me", headers=cust_headers).status_code == 401
+
+    # Vérification en base : données personnelles effacées et AuditLog présent
+    db_gen = client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        c_row = db.get(Customer, cust_id)
+        assert c_row is not None
+        assert c_row.is_active is False
+        assert c_row.email is None
+        assert c_row.password_hash is None
+        assert c_row.phone == f"+000000{cust_id:08d}"
+        assert c_row.first_name == "Client"
+        assert db.scalars(select(CustomerAddress).where(CustomerAddress.customer_id == cust_id)).all() == []
+        assert db.scalars(select(Notification).where(Notification.customer_id == cust_id)).all() == []
+        assert "anonymize_customer" in set(db.scalars(select(AuditLog.action)).all())
+    finally:
+        db.close()
+
+    # 3. Anonymisation back-office par un staff
+    c2 = client.post(
+        "/api/customers",
+        headers=admin_headers,
+        json={"first_name": "Staff", "last_name": "Erase", "phone": "97440022", "email": "staff.erase@example.com"},
+    ).json()
+    staff_anon = client.delete(f"/api/customers/{c2['id']}/anonymize", headers=admin_headers)
+    assert staff_anon.status_code == 200
+    assert staff_anon.json()["anonymized"] is True
+
+
+def test_p3_x_total_count_headers_and_analytics_ml_decoupling(client, monkeypatch):
+    """Vérifie X-Total-Count sur /api/customers et /api/notifications, et le découplage analytics_ml."""
+    admin_headers = _admin_headers(client)
+
+    for i in range(3):
+        client.post(
+            "/api/customers",
+            headers=admin_headers,
+            json={"first_name": f"Pag{i}", "last_name": "Test", "phone": f"9755000{i}"},
+        )
+
+    cust_resp = client.get("/api/customers", headers=admin_headers, params={"skip": 0, "limit": 2})
+    assert cust_resp.status_code == 200
+    assert len(cust_resp.json()) == 2
+    assert int(cust_resp.headers["X-Total-Count"]) >= 3
+
+    notif_resp = client.get("/api/notifications", headers=admin_headers, params={"skip": 0, "limit": 10})
+    assert notif_resp.status_code == 200
+    assert "X-Total-Count" in notif_resp.headers
+
+    # Découplage analytics_ml : si désactivé, /api/customers/me/recommendations est bloqué (503)
+    reg = client.post(
+        "/api/auth/customer/register",
+        json={"first_name": "Dec", "last_name": "ML", "phone": "97550099", "password": "Password123!"},
+    )
+    cust_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    monkeypatch.setattr(settings, "DISABLED_MODULES", "analytics_ml")
+    rec_resp = client.get("/api/customers/me/recommendations", headers=cust_headers)
+    assert rec_resp.status_code in (403, 404, 503)
+

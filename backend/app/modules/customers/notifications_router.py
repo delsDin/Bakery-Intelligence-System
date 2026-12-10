@@ -8,9 +8,9 @@ FK et la relance des notifications en échec.
 
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_customer, require_permission
@@ -62,6 +62,7 @@ def get_notification_channels_status(
 
 @router.get("", response_model=list[NotificationOut])
 def list_notifications(
+    response: Response,
     channel: NotificationChannel | None = None,
     status_filter: NotificationStatus | None = Query(default=None, alias="status"),
     customer_id: int | None = None,
@@ -71,7 +72,7 @@ def list_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission(NOTIFICATIONS_READ)),
 ):
-    """Liste paginée et filtrable des notifications (notifications internes sans customer_id réservées aux admins)."""
+    """Liste paginée et filtrable des notifications (en-tête X-Total-Count ; notifications staff réservées aux admins)."""
     stmt = select(Notification)
     if "admin" not in current_user.role_codes:
         stmt = stmt.where(Notification.customer_id.is_not(None))
@@ -83,6 +84,8 @@ def list_notifications(
         stmt = stmt.where(Notification.customer_id == customer_id)
     if order_id is not None:
         stmt = stmt.where(Notification.order_id == order_id)
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
     return list(db.scalars(stmt.order_by(Notification.id.desc()).offset(skip).limit(limit)).all())
 
 
