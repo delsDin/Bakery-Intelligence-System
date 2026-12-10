@@ -205,6 +205,53 @@ def list_keys(prefix: str = "", *, private: bool = False) -> list[str]:
     return [str(p.relative_to(root)).replace("\\", "/") for p in sorted(base_dir.rglob("*")) if p.is_file()]
 
 
+def list_objects_meta(prefix: str = "", *, private: bool = False) -> list[dict[str, Any]]:
+    """Liste les objets avec leur taille et date de modification (triés du plus récent au plus ancien)."""
+    clean_prefix = _clean_key(prefix)
+    if is_r2_configured():
+        try:
+            client = _get_r2_client()
+            resp = client.list_objects_v2(
+                Bucket=_resolve_bucket(private=private),
+                Prefix=f"{clean_prefix}/" if clean_prefix else "",
+            )
+            contents = resp.get("Contents") or []
+            items: list[dict[str, Any]] = []
+            for item in contents:
+                k = item.get("Key")
+                if not k:
+                    continue
+                lm = item.get("LastModified")
+                items.append(
+                    {
+                        "key": str(k),
+                        "size_bytes": int(item.get("Size") or 0),
+                        "last_modified": lm.timestamp() if hasattr(lm, "timestamp") else 0.0,
+                    }
+                )
+            items.sort(key=lambda x: (-float(x["last_modified"]), str(x["key"])))
+            return items
+        except Exception as exc:
+            logger.warning("r2_list_objects_meta_failed", extra={"prefix": clean_prefix, "private": private, "error": type(exc).__name__})
+            return []
+
+    root = Path(settings.MEDIA_DIR).resolve()
+    base_dir = root / clean_prefix if clean_prefix else root
+    if not base_dir.is_dir():
+        return []
+    local_items = [
+        {
+            "key": str(p.relative_to(root)).replace("\\", "/"),
+            "size_bytes": p.stat().st_size,
+            "last_modified": p.stat().st_mtime,
+        }
+        for p in base_dir.rglob("*")
+        if p.is_file()
+    ]
+    local_items.sort(key=lambda x: (-float(x["last_modified"]), str(x["key"])))
+    return local_items
+
+
 def generate_presigned_url(key: str, *, private: bool = True, expires_in: int = 300) -> str | None:
     """Génère une URL signée temporaire (par défaut 5 min) pour un objet du bucket R2."""
     clean_k = extract_key_from_url(key)

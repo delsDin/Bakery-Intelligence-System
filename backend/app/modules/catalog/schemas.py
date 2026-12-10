@@ -1,7 +1,17 @@
 from decimal import Decimal
+import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.security import validate_safe_image_url
+
+SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+def _validate_slug(value: str) -> str:
+    cleaned = value.strip().lower()
+    if not SLUG_PATTERN.match(cleaned):
+        raise ValueError("Le slug doit contenir uniquement des lettres minuscules, chiffres et tirets (ex. tarte-citron).")
+    return cleaned
 
 
 class CategoryCreate(BaseModel):
@@ -10,23 +20,39 @@ class CategoryCreate(BaseModel):
     description: str | None = None
     is_active: bool = True
 
+    @field_validator("slug")
+    @classmethod
+    def check_slug(cls, value: str) -> str:
+        return _validate_slug(value)
+
 
 class CategoryUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = None
     is_active: bool | None = None
 
 
-class CategoryOut(CategoryCreate):
+class CategoryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    name: str
+    slug: str
+    description: str | None = None
+    is_active: bool = True
 
 
 class ProductOptionCreate(BaseModel):
     option_type: str = Field(min_length=2, max_length=50)
     name: str = Field(min_length=1, max_length=120)
-    price_delta: Decimal = Decimal("0.00")
+    price_delta: Decimal = Field(default=Decimal("0.00"), ge=0)
     is_active: bool = True
+
+
+class ProductOptionUpdate(BaseModel):
+    option_type: str | None = Field(default=None, min_length=2, max_length=50)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    price_delta: Decimal | None = Field(default=None, ge=0)
+    is_active: bool | None = None
 
 
 class ProductOptionOut(ProductOptionCreate):
@@ -49,6 +75,11 @@ class ProductCreate(BaseModel):
     is_available: bool = True
     options: list[ProductOptionCreate] = []
 
+    @field_validator("slug")
+    @classmethod
+    def check_slug(cls, value: str) -> str:
+        return _validate_slug(value)
+
     @field_validator("image_url")
     @classmethod
     def check_image_url(cls, value: str | None) -> str | None:
@@ -57,7 +88,7 @@ class ProductCreate(BaseModel):
 
 class ProductUpdate(BaseModel):
     category_id: int | None = None
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=2, max_length=160)
     description: str | None = None
     image_url: str | None = None
     base_price: Decimal | None = Field(default=None, gt=0)
@@ -75,7 +106,9 @@ class ProductUpdate(BaseModel):
         return validate_safe_image_url(value)
 
 
-class ProductOut(BaseModel):
+class ProductPublicOut(BaseModel):
+    """Fiche produit publique sans exposition des coûts internes (packaging_cost)."""
+
     model_config = ConfigDict(from_attributes=True)
     id: int
     category_id: int
@@ -84,7 +117,6 @@ class ProductOut(BaseModel):
     description: str | None
     image_url: str | None
     base_price: Decimal
-    packaging_cost: Decimal
     min_prep_hours: int
     special_conditions: str | None
     is_featured: bool
@@ -93,3 +125,8 @@ class ProductOut(BaseModel):
     is_active: bool
     options: list[ProductOptionOut] = []
 
+
+class ProductOut(ProductPublicOut):
+    """Fiche produit complète destinée au back-office administrateur (inclut packaging_cost)."""
+
+    packaging_cost: Decimal

@@ -7,6 +7,7 @@ de consulter la galerie publique des réalisations.
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_staff, require_permission
@@ -135,7 +136,11 @@ def list_gallery_images(
     return [GalleryItemOut(**item) for item in items]
 
 
-PRIVATE_MEDIA_PREFIXES = ("custom_orders/", "proofs/", "invoices/")
+PRIVATE_MEDIA_RBAC: dict[str, frozenset[str]] = {
+    "custom_orders/": frozenset({"admin", "commercial", "production"}),
+    "proofs/": frozenset({"admin", "commercial", "livreur"}),
+    "invoices/": frozenset({"admin", "stocks_finances", "commercial"}),
+}
 PRIVATE_MIME_MAP = {
     ".webp": "image/webp",
     ".png": "image/png",
@@ -148,12 +153,21 @@ PRIVATE_MIME_MAP = {
 @router.get("/private/{key:path}")
 def get_private_media_object(
     key: str,
-    _: User = Depends(get_current_staff),
+    staff: User = Depends(get_current_staff),
 ):
-    """Sert un fichier privé (photo modèle sur mesure, preuve de livraison, facture) au personnel authentifié."""
+    """Sert un fichier privé au personnel authentifié selon la matrice RBAC par préfixe."""
     clean_k = storage_service._clean_key(key)
-    if not clean_k or not clean_k.startswith(PRIVATE_MEDIA_PREFIXES):
+    allowed_roles = next(
+        (roles for prefix, roles in PRIVATE_MEDIA_RBAC.items() if clean_k.startswith(prefix)),
+        None,
+    )
+    if not clean_k or allowed_roles is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès au fichier privé non autorisé")
+    if not (allowed_roles & set(staff.role_codes)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Votre rôle ne permet pas d'accéder à cette catégorie de fichier privé.",
+        )
     raw = storage_service.get_bytes(clean_k, private=True)
     if raw is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fichier privé introuvable")
@@ -169,8 +183,16 @@ def delete_media_image(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(MEDIA_DELETE)),
 ):
-    """Supprime une image précédemment enregistrée dans le stockage média."""
+    """Supprime une image enregistrée et nettoie les références Product.image_url associées."""
     media_service.delete_image(folder=folder, filename=filename)
+    if folder.strip().lower() == "products":
+        affected = list(
+            db.scalars(
+                select(Product).where(Product.image_url.like(f"%/{filename}"))
+            ).all()
+        )
+        for prod in affected:
+            prod.image_url = None
     db.add(
         AuditLog(
             user_id=admin.id,

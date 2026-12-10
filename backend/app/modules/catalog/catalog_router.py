@@ -1,17 +1,27 @@
 """Routeur REST du catalogue produits, des catégories, options et recommandations.
 
-Expose la consultation publique des catégories, produits et recommandations
-complémentaires ainsi que le CRUD administrateur du catalogue.
+Expose la consultation publique (sans coûts internes ni options inactives) des
+catégories, produits (par ID ou par slug) et recommandations complémentaires,
+ainsi que le CRUD administrateur complet journalisé dans AuditLog.
 """
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi.security import HTTPAuthorizationCredentials
+import jwt
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
-from app.modules.catalog.permissions import CATALOG_MANAGE
+from app.api.deps import bearer_scheme, require_permission
 from app.core.database import get_db
+from app.core.permissions import permission_registry
+from app.core.security import decode_access_token
 from app.models import AuditLog, Category, Product, ProductOption, User
+from app.modules.analytics_ml import ml_service
+from app.modules.analytics_ml.schemas import ProductRecommendationOut
+from app.modules.catalog import service as media_service
+from app.modules.catalog.permissions import CATALOG_MANAGE
 from app.modules.catalog.schemas import (
     CategoryCreate,
     CategoryOut,
@@ -19,13 +29,55 @@ from app.modules.catalog.schemas import (
     ProductCreate,
     ProductOptionCreate,
     ProductOptionOut,
+    ProductOptionUpdate,
     ProductOut,
+    ProductPublicOut,
     ProductUpdate,
 )
-from app.modules.analytics_ml import ml_service
-from app.modules.analytics_ml.schemas import ProductRecommendationOut
 
 router = APIRouter(tags=["Catalogue"])
+
+
+def _get_optional_catalog_admin(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    """Retourne l'utilisateur personnel s'il dispose de catalog:manage, sinon None."""
+    if credentials is None:
+        return None
+    try:
+        payload = decode_access_token(credentials.credentials, expected_type="access")
+    except jwt.PyJWTError:
+        return None
+    if payload.get("account_type") != "staff":
+        return None
+    user = db.get(User, int(payload["sub"]))
+    if user is None or not user.is_active or payload.get("tv") != user.token_version:
+        return None
+    if not permission_registry.has_permission(user.role_codes, CATALOG_MANAGE):
+        return None
+    return user
+
+
+def _to_public_product(product: Product) -> ProductPublicOut:
+    """Sérialise un produit pour l'API publique (sans packaging_cost, options actives uniquement)."""
+    active_options = [ProductOptionOut.model_validate(opt) for opt in product.options if opt.is_active]
+    return ProductPublicOut(
+        id=product.id,
+        category_id=product.category_id,
+        name=product.name,
+        slug=product.slug,
+        description=product.description,
+        image_url=product.image_url,
+        base_price=product.base_price,
+        min_prep_hours=product.min_prep_hours,
+        special_conditions=product.special_conditions,
+        is_featured=product.is_featured,
+        is_new=product.is_new,
+        is_available=product.is_available,
+        is_active=product.is_active,
+        options=active_options,
+    )
 
 
 @router.get("/api/categories", response_model=list[CategoryOut])
@@ -46,13 +98,26 @@ def list_categories(
 def create_category(
     payload: CategoryCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(CATALOG_MANAGE)),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
-    """Crée une nouvelle catégorie de produits."""
+    """Crée une nouvelle catégorie de produits avec vérification d'unicité nom/slug et audit."""
+    clean_name = payload.name.strip()
     if db.scalar(select(Category).where(Category.slug == payload.slug)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce slug de catégorie existe déjà")
-    category = Category(**payload.model_dump())
+    if db.scalar(select(Category).where(func.lower(Category.name) == clean_name.lower())) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Une catégorie portant ce nom existe déjà")
+    category = Category(**{**payload.model_dump(), "name": clean_name})
     db.add(category)
+    db.flush()
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="create_category",
+            entity_type="category",
+            entity_id=str(category.id),
+            details=f"name={category.name}, slug={category.slug}",
+        )
+    )
     db.commit()
     db.refresh(category)
     return category
@@ -63,33 +128,96 @@ def update_category(
     category_id: int,
     payload: CategoryUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(CATALOG_MANAGE)),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
-    """Met à jour une catégorie existante."""
+    """Met à jour une catégorie existante en contrôlant l'unicité du nom."""
     category = db.get(Category, category_id)
     if category is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates and updates["name"] is not None:
+        clean_name = str(updates["name"]).strip()
+        dup = db.scalar(
+            select(Category).where(
+                func.lower(Category.name) == clean_name.lower(),
+                Category.id != category_id,
+            )
+        )
+        if dup is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Une catégorie portant ce nom existe déjà")
+        updates["name"] = clean_name
+    for field, value in updates.items():
         setattr(category, field, value)
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="update_category",
+            entity_type="category",
+            entity_id=str(category.id),
+            details=f"fields={sorted(updates.keys())}",
+        )
+    )
     db.commit()
     db.refresh(category)
     return category
 
 
-@router.get("/api/products", response_model=list[ProductOut])
+@router.delete("/api/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_category(
+    category_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
+):
+    """Désactive logiquement une catégorie si aucun produit actif n'y est rattaché."""
+    category = db.get(Category, category_id)
+    if category is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
+    active_products_count = int(
+        db.scalar(
+            select(func.count(Product.id)).where(
+                Product.category_id == category_id,
+                Product.is_active.is_(True),
+            )
+        )
+        or 0
+    )
+    if active_products_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Impossible de désactiver cette catégorie : {active_products_count} produit(s) actif(s) y sont rattachés.",
+        )
+    category.is_active = False
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="delete_category",
+            entity_type="category",
+            entity_id=str(category.id),
+            details=f"name={category.name}",
+        )
+    )
+    db.commit()
+
+
+@router.get("/api/products", response_model=list[ProductPublicOut])
 def list_products(
     category_id: int | None = None,
     featured: bool | None = None,
     is_new: bool | None = None,
     available_only: bool = True,
+    include_inactive: bool = False,
     q: str | None = None,
+    sort_by: Literal["newest", "price_asc", "price_desc", "name_asc", "featured"] = "newest",
     skip: int = 0,
     limit: int = Query(default=50, le=200),
     db: Session = Depends(get_db),
+    admin: User | None = Depends(_get_optional_catalog_admin),
 ):
-    """Liste les produits du catalogue avec filtres et pagination."""
-    stmt = select(Product).where(Product.is_active.is_(True))
-    if available_only:
+    """Liste les produits du catalogue avec filtres, recherche étendue, tri et pagination."""
+    stmt = select(Product)
+    if not (include_inactive and admin is not None):
+        stmt = stmt.where(Product.is_active.is_(True))
+    if available_only and not (include_inactive and admin is not None):
         stmt = stmt.where(Product.is_available.is_(True))
     if category_id is not None:
         stmt = stmt.where(Product.category_id == category_id)
@@ -97,19 +225,43 @@ def list_products(
         stmt = stmt.where(Product.is_featured.is_(featured))
     if is_new is not None:
         stmt = stmt.where(Product.is_new.is_(is_new))
-    if q:
-        stmt = stmt.where(Product.name.ilike(f"%{q}%"))
-    stmt = stmt.order_by(Product.id.desc()).offset(skip).limit(limit)
-    return list(db.scalars(stmt).all())
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Product.name.ilike(pattern), Product.description.ilike(pattern)))
+
+    if sort_by == "price_asc":
+        stmt = stmt.order_by(Product.base_price.asc(), Product.id.desc())
+    elif sort_by == "price_desc":
+        stmt = stmt.order_by(Product.base_price.desc(), Product.id.desc())
+    elif sort_by == "name_asc":
+        stmt = stmt.order_by(Product.name.asc(), Product.id.desc())
+    elif sort_by == "featured":
+        stmt = stmt.order_by(Product.is_featured.desc(), Product.id.desc())
+    else:
+        stmt = stmt.order_by(Product.id.desc())
+
+    products = list(db.scalars(stmt.offset(skip).limit(limit)).all())
+    return [_to_public_product(p) for p in products]
 
 
-@router.get("/api/products/{product_id}", response_model=ProductOut)
+@router.get("/api/products/by-slug/{slug}", response_model=ProductPublicOut)
+def get_product_by_slug(slug: str, db: Session = Depends(get_db)):
+    """Retourne le détail public d'un produit actif à partir de son slug."""
+    product = db.scalar(
+        select(Product).where(Product.slug == slug.strip().lower(), Product.is_active.is_(True))
+    )
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
+    return _to_public_product(product)
+
+
+@router.get("/api/products/{product_id}", response_model=ProductPublicOut)
 def get_product(product_id: int, db: Session = Depends(get_db)):
-    """Retourne le détail d'un produit actif."""
+    """Retourne le détail public d'un produit actif (sans coût interne et options actives uniquement)."""
     product = db.get(Product, product_id)
     if product is None or not product.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
-    return product
+    return _to_public_product(product)
 
 
 @router.get("/api/products/{product_id}/recommendations", response_model=list[ProductRecommendationOut])
@@ -161,12 +313,17 @@ def update_product(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
-    """Met à jour partiellement une fiche produit et journalise les changements."""
+    """Met à jour partiellement une fiche produit, vérifie la catégorie et nettoie l'ancienne image."""
     product = db.get(Product, product_id)
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
-    old_price = product.base_price
     updates = payload.model_dump(exclude_unset=True)
+    if "category_id" in updates and updates["category_id"] is not None:
+        if db.get(Category, int(updates["category_id"])) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
+
+    old_price = product.base_price
+    old_url = product.image_url
     for field, value in updates.items():
         setattr(product, field, value)
     db.add(
@@ -180,7 +337,41 @@ def update_product(
     )
     db.commit()
     db.refresh(product)
+
+    # Si l'image gérée par le module a été remplacée ou retirée via PATCH, nettoyer l'ancien fichier
+    if "image_url" in updates and old_url and old_url != product.image_url:
+        old_filename = old_url.rsplit("/", 1)[-1]
+        if media_service.SAFE_FILENAME_PATTERN.match(old_filename):
+            try:
+                media_service.delete_image(folder="products", filename=old_filename)
+            except HTTPException:
+                pass
+
     return product
+
+
+@router.delete("/api/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
+):
+    """Désactive logiquement un produit du catalogue (soft delete) avec journalisation d'audit."""
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
+    product.is_active = False
+    product.is_available = False
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="delete_product",
+            entity_type="product",
+            entity_id=str(product.id),
+            details=f"name={product.name}",
+        )
+    )
+    db.commit()
 
 
 @router.post("/api/products/{product_id}/options", response_model=ProductOptionOut, status_code=status.HTTP_201_CREATED)
@@ -188,13 +379,86 @@ def add_product_option(
     product_id: int,
     payload: ProductOptionCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(CATALOG_MANAGE)),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Ajoute une option de personnalisation à un produit existant."""
     if db.get(Product, product_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
     option = ProductOption(product_id=product_id, **payload.model_dump())
     db.add(option)
+    db.flush()
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="create_product_option",
+            entity_type="product_option",
+            entity_id=str(option.id),
+            details=f"product_id={product_id}, name={option.name}, delta={option.price_delta}",
+        )
+    )
     db.commit()
     db.refresh(option)
     return option
+
+
+@router.patch("/api/products/{product_id}/options/{option_id}", response_model=ProductOptionOut)
+def update_product_option(
+    product_id: int,
+    option_id: int,
+    payload: ProductOptionUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
+):
+    """Met à jour une option de personnalisation existante d'un produit."""
+    option = db.scalar(
+        select(ProductOption).where(
+            ProductOption.id == option_id,
+            ProductOption.product_id == product_id,
+        )
+    )
+    if option is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Option produit introuvable")
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
+        setattr(option, field, value)
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="update_product_option",
+            entity_type="product_option",
+            entity_id=str(option.id),
+            details=f"product_id={product_id}, fields={sorted(updates.keys())}",
+        )
+    )
+    db.commit()
+    db.refresh(option)
+    return option
+
+
+@router.delete("/api/products/{product_id}/options/{option_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_product_option(
+    product_id: int,
+    option_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission(CATALOG_MANAGE)),
+):
+    """Supprime une option de personnalisation d'un produit."""
+    option = db.scalar(
+        select(ProductOption).where(
+            ProductOption.id == option_id,
+            ProductOption.product_id == product_id,
+        )
+    )
+    if option is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Option produit introuvable")
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="delete_product_option",
+            entity_type="product_option",
+            entity_id=str(option.id),
+            details=f"product_id={product_id}, name={option.name}",
+        )
+    )
+    db.delete(option)
+    db.commit()

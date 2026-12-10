@@ -20,6 +20,8 @@ from app.core.config import settings
 ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
 ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions", "proofs"})
 SAFE_FILENAME_PATTERN = re.compile(r"^[a-f0-9]{24}\.webp$")
+MAX_IMAGE_PIXELS = 25_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 class UploadedImageResult(TypedDict):
@@ -93,6 +95,11 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
 
     try:
         with Image.open(BytesIO(raw_bytes)) as img:
+            if img.width * img.height > MAX_IMAGE_PIXELS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Résolution d'image excessive (limite de sécurité dépassée).",
+                )
             # Corrige l'orientation EXIF des photos prises sur smartphone
             image = ImageOps.exif_transpose(img)
             # Préserve la transparence (RGBA) ou convertit en RGB standard
@@ -111,6 +118,11 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
                 method=6,
             )
             webp_bytes = output_buffer.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image rejetée : résolution excessive (protection anti-bombe de décompression).",
+        ) from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -149,17 +161,18 @@ def list_folder_images(folder: str) -> list[GalleryImageItem]:
     """Liste les images WebP présentes dans un dossier média autorisé."""
     safe_folder = validate_folder(folder)
     if storage_service.is_r2_configured():
-        keys = storage_service.list_keys(safe_folder)
+        meta_items = storage_service.list_objects_meta(safe_folder, private=(safe_folder == "proofs"))
         items: list[GalleryImageItem] = []
-        for k in keys:
+        for entry in meta_items:
+            k = str(entry["key"])
             name = k.rsplit("/", 1)[-1]
             if SAFE_FILENAME_PATTERN.match(name):
                 items.append(
                     {
                         "filename": name,
                         "folder": safe_folder,
-                        "url": storage_service._build_public_url(k),
-                        "size_bytes": 0,
+                        "url": storage_service._build_public_url(k, private=(safe_folder == "proofs")),
+                        "size_bytes": int(entry["size_bytes"]),
                     }
                 )
         return items

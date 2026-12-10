@@ -70,6 +70,9 @@ class ProductOption(Base, TimestampMixin):
     """Option de personnalisation associée à un produit (taille, parfum, décoration)."""
 
     __tablename__ = "product_options"
+    __table_args__ = (
+        CheckConstraint("price_delta >= 0", name="ck_product_options_price_delta_non_negative"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     product_id: Mapped[int] = mapped_column(
