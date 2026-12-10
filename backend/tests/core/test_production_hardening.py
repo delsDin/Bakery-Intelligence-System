@@ -387,7 +387,7 @@ def test_courier_can_upload_delivery_proof_only(client):
     assert proof_resp.status_code == 201
     body = proof_resp.json()
     assert body["folder"] == "proofs"
-    assert body["url"].startswith("/media/proofs/")
+    assert body["url"].startswith("/api/media/private/proofs/")
     assert body["url"].endswith(".webp")
 
     forbidden_catalog_upload = client.post(
