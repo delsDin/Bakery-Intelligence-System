@@ -789,6 +789,134 @@ def test_demote_primary_image_and_db_case_insensitive_category_index(client, mon
         db.close()
 
 
+def test_audit_bugs_1_to_6_category_visibility_gallery_sync_and_orphan_cleanup(client, monkeypatch, tmp_path):
+    """Vérifie les correctifs des bugs 1 à 6 (catégorie inactive, galerie création, 409 slug, anti-orphelin)."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    from app.core.database import get_db
+    from app.models import Category, Product, ProductImage
+
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage_service, "is_r2_configured", lambda: False)
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # Bug 1 & Bug 2 : catégorie avec produit actif bloquée en PATCH is_active=False
+    cat_a = client.post("/api/categories", headers=admin, json={"name": "Cat Active", "slug": "cat-active"}).json()["id"]
+    cat_b = client.post("/api/categories", headers=admin, json={"name": "Cat Inactive", "slug": "cat-inactive"}).json()["id"]
+    assert client.patch(f"/api/categories/{cat_b}", headers=admin, json={"is_active": False}).status_code == 200
+
+    # Bug 2 : création dans une catégorie inactive refusée (409)
+    bad_create = client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_b, "name": "Interdit", "slug": "interdit", "base_price": "2000.00"},
+    )
+    assert bad_create.status_code == 409
+
+    # Bug 3 : création avec image_url crée immédiatement la ligne ProductImage principale
+    created = client.post(
+        "/api/products",
+        headers=admin,
+        json={
+            "category_id": cat_a,
+            "name": "Paris Brest",
+            "slug": "paris-brest",
+            "base_price": "5000.00",
+            "image_url": "https://cdn.example.com/paris-brest.webp",
+        },
+    )
+    assert created.status_code == 201
+    prod_data = created.json()
+    prod_id = prod_data["id"]
+    assert len(prod_data["images"]) == 1
+    assert prod_data["images"][0]["url"] == "https://cdn.example.com/paris-brest.webp"
+    assert prod_data["images"][0]["is_primary"] is True
+
+    # Bug 1 : PATCH is_active=False sur cat_a bloqué (409) tant qu'un produit actif y est rattaché
+    assert client.patch(f"/api/categories/{cat_a}", headers=admin, json={"is_active": False}).status_code == 409
+
+    # Bug 2 : déplacement vers catégorie inactive bloqué (409)
+    assert client.patch(f"/api/products/{prod_id}", headers=admin, json={"category_id": cat_b}).status_code == 409
+
+    # Bug 2 : défense en profondeur si une catégorie est désactivée en base directement
+    db_gen = client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        cat_row = db.get(Category, cat_a)
+        assert cat_row is not None
+        cat_row.is_active = False
+        db.commit()
+    finally:
+        db.close()
+
+    assert client.get(f"/api/products/{prod_id}").status_code == 404
+    assert client.get("/api/products/by-slug/paris-brest").status_code == 404
+    assert all(item["id"] != prod_id for item in client.get("/api/products").json())
+
+    # Réactivation de cat_a pour les tests suivants
+    assert client.patch(f"/api/categories/{cat_a}", headers=admin, json={"is_active": True}).status_code == 200
+    assert client.get(f"/api/products/{prod_id}").status_code == 200
+
+    # Bug 4 : IntegrityError concurrent sur POST /api/products -> 409 (et non 500)
+    orig_commit = Session.commit
+
+    def _boom_integrity(self):
+        raise IntegrityError("INSERT INTO products ...", {}, Exception("UNIQUE constraint failed"))
+
+    monkeypatch.setattr(Session, "commit", _boom_integrity)
+    resp_conflict = client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_a, "name": "Course Slug", "slug": "course-slug", "base_price": "3000.00"},
+    )
+    monkeypatch.setattr(Session, "commit", orig_commit)
+    assert resp_conflict.status_code == 409
+
+    # Bug 5 : si db.commit échoue après upload sur /images, aucun fichier orphelin ne reste sur disque
+    products_dir = tmp_path / "products"
+    before_files = set(products_dir.iterdir()) if products_dir.exists() else set()
+    monkeypatch.setattr(Session, "commit", _boom_integrity)
+    resp_orphan = client.post(
+        f"/api/media/products/{prod_id}/images",
+        headers=admin,
+        files={"file": ("fail.png", _make_png(), "image/png")},
+    )
+    monkeypatch.setattr(Session, "commit", orig_commit)
+    assert resp_orphan.status_code == 409
+    after_files = set(products_dir.iterdir()) if products_dir.exists() else set()
+    assert after_files == before_files
+
+    # Bug 6 : si product.image_url et la ligne ProductImage principale divergent, upload_product_image nettoie les 2 anciens fichiers
+    f_a = "111111111111111111111111.webp"
+    f_b = "222222222222222222222222.webp"
+    products_dir.mkdir(parents=True, exist_ok=True)
+    (products_dir / f_a).write_bytes(b"RIFFa")
+    (products_dir / f_b).write_bytes(b"RIFFb")
+
+    db_gen2 = client.app.dependency_overrides[get_db]()
+    db2 = next(db_gen2)
+    try:
+        p_row = db2.get(Product, prod_id)
+        assert p_row is not None
+        p_row.image_url = f"/media/products/{f_a}"
+        for im in p_row.images:
+            im.url = f"/media/products/{f_b}"
+            im.is_primary = True
+        db2.commit()
+    finally:
+        db2.close()
+
+    resp_replace = client.post(
+        f"/api/media/products/{prod_id}/image",
+        headers=admin,
+        files={"file": ("new.png", _make_png(), "image/png")},
+    )
+    assert resp_replace.status_code == 201
+    assert not (products_dir / f_a).exists()
+    assert not (products_dir / f_b).exists()
+
+
+
 
 
 

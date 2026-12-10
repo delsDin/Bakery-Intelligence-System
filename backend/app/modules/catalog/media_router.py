@@ -8,6 +8,7 @@ privés et le routage double bucket Cloudflare R2.
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_staff, require_permission
@@ -42,6 +43,14 @@ class GalleryItemOut(BaseModel):
     folder: str
     url: str
     size_bytes: int
+
+
+def _try_delete_uploaded_file(folder: str, filename: str) -> None:
+    """Nettoie un fichier fraîchement uploadé si le commit DB échoue afin d'éviter un fichier orphelin."""
+    try:
+        media_service.delete_image(folder=folder, filename=filename)
+    except Exception:
+        pass
 
 
 def _safe_delete_unreferenced_product_file(db: Session, url: str | None) -> None:
@@ -104,16 +113,21 @@ async def upload_image(
             detail="Dossier cible invalide. Valeurs autorisées : gallery, products, promotions.",
         )
     result = await media_service.process_and_save_image(file=file, folder=folder)
-    db.add(
-        AuditLog(
-            user_id=admin.id,
-            action="upload_media",
-            entity_type="media",
-            entity_id=str(result["filename"]),
-            details=f"folder={result['folder']}, size={result['size_bytes']}",
+    try:
+        db.add(
+            AuditLog(
+                user_id=admin.id,
+                action="upload_media",
+                entity_type="media",
+                entity_id=str(result["filename"]),
+                details=f"folder={result['folder']}, size={result['size_bytes']}",
+            )
         )
-    )
-    db.commit()
+        db.commit()
+    except Exception:
+        db.rollback()
+        _try_delete_uploaded_file(folder=str(result["folder"]), filename=str(result["filename"]))
+        raise
     return MediaUploadOut(**result)
 
 
@@ -125,16 +139,21 @@ async def upload_delivery_proof(
 ):
     """Téléverse une photo preuve de livraison (compressée en WebP) dans le dossier privé proofs."""
     result = await media_service.process_and_save_image(file=file, folder="proofs")
-    db.add(
-        AuditLog(
-            user_id=staff.id,
-            action="upload_delivery_proof",
-            entity_type="media",
-            entity_id=str(result["filename"]),
-            details=f"folder=proofs, size={result['size_bytes']}",
+    try:
+        db.add(
+            AuditLog(
+                user_id=staff.id,
+                action="upload_delivery_proof",
+                entity_type="media",
+                entity_id=str(result["filename"]),
+                details=f"folder=proofs, size={result['size_bytes']}",
+            )
         )
-    )
-    db.commit()
+        db.commit()
+    except Exception:
+        db.rollback()
+        _try_delete_uploaded_file(folder="proofs", filename=str(result["filename"]))
+        raise
     return MediaUploadOut(**result)
 
 
@@ -157,41 +176,57 @@ async def upload_product_image(
     old_url = product.image_url
     result = await media_service.process_and_save_image(file=file, folder="products")
     new_url = str(result["url"])
-    product.image_url = new_url
+    replaced_old_url: str | None = None
 
-    # Synchronise la galerie product_images (remplace l'ancienne image principale si présente)
-    existing_images = list(
-        db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
-    )
-    replaced_row = next((img for img in existing_images if img.is_primary or img.url == old_url), None)
-    for img in existing_images:
-        img.is_primary = False
-    if replaced_row is not None:
-        replaced_row.url = new_url
-        replaced_row.is_primary = True
-    else:
+    try:
+        product.image_url = new_url
+        # Synchronise la galerie product_images (remplace l'ancienne image principale si présente)
+        existing_images = list(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
+        )
+        replaced_row = next((img for img in existing_images if img.is_primary or img.url == old_url), None)
+        replaced_old_url = replaced_row.url if replaced_row is not None else None
+        for img in existing_images:
+            img.is_primary = False
+        db.flush()
+        if replaced_row is not None:
+            replaced_row.url = new_url
+            replaced_row.is_primary = True
+        else:
+            db.add(
+                ProductImage(
+                    product_id=product_id,
+                    url=new_url,
+                    display_order=0,
+                    is_primary=True,
+                )
+            )
+
         db.add(
-            ProductImage(
-                product_id=product_id,
-                url=new_url,
-                display_order=0,
-                is_primary=True,
+            AuditLog(
+                user_id=admin.id,
+                action="upload_product_image",
+                entity_type="product",
+                entity_id=str(product.id),
+                details=f"url={product.image_url}",
             )
         )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        _try_delete_uploaded_file(folder="products", filename=str(result["filename"]))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit concurrent lors de la mise à jour de la photo principale du produit.",
+        ) from exc
+    except Exception:
+        db.rollback()
+        _try_delete_uploaded_file(folder="products", filename=str(result["filename"]))
+        raise
 
-    db.add(
-        AuditLog(
-            user_id=admin.id,
-            action="upload_product_image",
-            entity_type="product",
-            entity_id=str(product.id),
-            details=f"url={product.image_url}",
-        )
-    )
-    db.commit()
-
-    if old_url and old_url != new_url:
-        _safe_delete_unreferenced_product_file(db, old_url)
+    for stale_url in {old_url, replaced_old_url}:
+        if stale_url and stale_url != new_url:
+            _safe_delete_unreferenced_product_file(db, stale_url)
 
     return MediaUploadOut(**result)
 
@@ -218,49 +253,63 @@ async def add_product_gallery_image(
     old_url = product.image_url
     result = await media_service.process_and_save_image(file=file, folder="products")
     url = str(result["url"])
-    existing_images = list(
-        db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
-    )
-    # Si le produit avait déjà une image_url sans ligne ProductImage, on l'importe pour garder la galerie cohérente
-    if len(existing_images) == 0 and product.image_url and not is_primary:
-        legacy_img = ProductImage(
+    should_be_primary = False
+
+    try:
+        existing_images = list(
+            db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
+        )
+        # Si le produit avait déjà une image_url sans ligne ProductImage, on l'importe pour garder la galerie cohérente
+        if len(existing_images) == 0 and product.image_url and not is_primary:
+            legacy_img = ProductImage(
+                product_id=product_id,
+                url=product.image_url,
+                display_order=0,
+                is_primary=True,
+            )
+            db.add(legacy_img)
+            db.flush()
+            existing_images.append(legacy_img)
+
+        should_be_primary = is_primary or len(existing_images) == 0
+        if should_be_primary:
+            for img in existing_images:
+                img.is_primary = False
+            db.flush()
+            product.image_url = url
+
+        clean_alt = alt_text.strip() if alt_text else None
+        new_img = ProductImage(
             product_id=product_id,
-            url=product.image_url,
-            display_order=0,
-            is_primary=True,
+            url=url,
+            alt_text=clean_alt or None,
+            display_order=display_order,
+            is_primary=should_be_primary,
         )
-        db.add(legacy_img)
+        db.add(new_img)
         db.flush()
-        existing_images.append(legacy_img)
-
-    should_be_primary = is_primary or len(existing_images) == 0
-    if should_be_primary:
-        for img in existing_images:
-            img.is_primary = False
-        db.flush()
-        product.image_url = url
-
-    clean_alt = alt_text.strip() if alt_text else None
-    new_img = ProductImage(
-        product_id=product_id,
-        url=url,
-        alt_text=clean_alt or None,
-        display_order=display_order,
-        is_primary=should_be_primary,
-    )
-    db.add(new_img)
-    db.flush()
-    db.add(
-        AuditLog(
-            user_id=admin.id,
-            action="add_product_image",
-            entity_type="product_image",
-            entity_id=str(new_img.id),
-            details=f"product_id={product_id}, primary={should_be_primary}, url={url}",
+        db.add(
+            AuditLog(
+                user_id=admin.id,
+                action="add_product_image",
+                entity_type="product_image",
+                entity_id=str(new_img.id),
+                details=f"product_id={product_id}, primary={should_be_primary}, url={url}",
+            )
         )
-    )
-    db.commit()
-    db.refresh(new_img)
+        db.commit()
+        db.refresh(new_img)
+    except IntegrityError as exc:
+        db.rollback()
+        _try_delete_uploaded_file(folder="products", filename=str(result["filename"]))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit concurrent lors de l'ajout de la photo produit.",
+        ) from exc
+    except Exception:
+        db.rollback()
+        _try_delete_uploaded_file(folder="products", filename=str(result["filename"]))
+        raise
 
     if should_be_primary and old_url and old_url != url:
         _safe_delete_unreferenced_product_file(db, old_url)

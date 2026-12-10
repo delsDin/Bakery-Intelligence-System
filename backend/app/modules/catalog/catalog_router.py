@@ -69,6 +69,24 @@ def _to_public_product(product: Product) -> ProductPublicOut:
     return ProductPublicOut.from_product(product)
 
 
+def _assert_no_active_products_in_category(db: Session, category_id: int) -> None:
+    """Lève 409 Conflict si au moins un produit actif est encore rattaché à la catégorie."""
+    active_products_count = int(
+        db.scalar(
+            select(func.count(Product.id)).where(
+                Product.category_id == category_id,
+                Product.is_active.is_(True),
+            )
+        )
+        or 0
+    )
+    if active_products_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Impossible de désactiver cette catégorie : {active_products_count} produit(s) actif(s) y sont rattachés.",
+        )
+
+
 @router.get("/api/categories", response_model=list[CategoryOut])
 def list_categories(
     active_only: bool = True,
@@ -131,6 +149,8 @@ def update_category(
     if category is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
     updates = payload.model_dump(exclude_unset=True)
+    if updates.get("is_active") is False and category.is_active:
+        _assert_no_active_products_in_category(db, category_id)
     if "name" in updates and updates["name"] is not None:
         clean_name = str(updates["name"]).strip()
         dup = db.scalar(
@@ -175,20 +195,7 @@ def delete_category(
     category = db.get(Category, category_id)
     if category is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
-    active_products_count = int(
-        db.scalar(
-            select(func.count(Product.id)).where(
-                Product.category_id == category_id,
-                Product.is_active.is_(True),
-            )
-        )
-        or 0
-    )
-    if active_products_count > 0:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Impossible de désactiver cette catégorie : {active_products_count} produit(s) actif(s) y sont rattachés.",
-        )
+    _assert_no_active_products_in_category(db, category_id)
     category.is_active = False
     db.add(
         AuditLog(
@@ -219,7 +226,10 @@ def list_products(
     """Liste les produits du catalogue avec filtres, recherche étendue, tri et pagination."""
     stmt = select(Product)
     if not (include_inactive and admin is not None):
-        stmt = stmt.where(Product.is_active.is_(True))
+        stmt = stmt.join(Category, Product.category_id == Category.id).where(
+            Product.is_active.is_(True),
+            Category.is_active.is_(True),
+        )
     if available_only and not (include_inactive and admin is not None):
         stmt = stmt.where(Product.is_available.is_(True))
     if category_id is not None:
@@ -299,7 +309,13 @@ def admin_get_product(
 def get_product_by_slug(slug: str, db: Session = Depends(get_db)):
     """Retourne le détail public d'un produit actif à partir de son slug."""
     product = db.scalar(
-        select(Product).where(Product.slug == slug.strip().lower(), Product.is_active.is_(True))
+        select(Product)
+        .join(Category, Product.category_id == Category.id)
+        .where(
+            Product.slug == slug.strip().lower(),
+            Product.is_active.is_(True),
+            Category.is_active.is_(True),
+        )
     )
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
@@ -310,7 +326,7 @@ def get_product_by_slug(slug: str, db: Session = Depends(get_db)):
 def get_product(product_id: int, db: Session = Depends(get_db)):
     """Retourne le détail public d'un produit actif (sans coût interne et options actives uniquement)."""
     product = db.get(Product, product_id)
-    if product is None or not product.is_active:
+    if product is None or not product.is_active or product.category is None or not product.category.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
     return _to_public_product(product)
 
@@ -332,8 +348,14 @@ def create_product(
     admin: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
     """Crée une fiche produit et ses options de personnalisation."""
-    if db.get(Category, payload.category_id) is None:
+    category = db.get(Category, payload.category_id)
+    if category is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
+    if not category.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Impossible de créer un produit dans une catégorie inactive.",
+        )
     if db.scalar(select(Product).where(Product.slug == payload.slug)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce slug de produit existe déjà")
 
@@ -341,18 +363,33 @@ def create_product(
     product = Product(**data)
     for opt in payload.options:
         product.options.append(ProductOption(**opt.model_dump()))
-    db.add(product)
-    db.flush()
-    db.add(
-        AuditLog(
-            user_id=admin.id,
-            action="create_product",
-            entity_type="product",
-            entity_id=str(product.id),
-            details=f"name={product.name}, base_price={product.base_price}",
+    if product.image_url:
+        product.images.append(
+            ProductImage(
+                url=product.image_url,
+                display_order=0,
+                is_primary=True,
+            )
         )
-    )
-    db.commit()
+    db.add(product)
+    try:
+        db.flush()
+        db.add(
+            AuditLog(
+                user_id=admin.id,
+                action="create_product",
+                entity_type="product",
+                entity_id=str(product.id),
+                details=f"name={product.name}, base_price={product.base_price}",
+            )
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité sur le produit (slug déjà utilisé).",
+        ) from exc
     db.refresh(product)
     return product
 
@@ -370,8 +407,22 @@ def update_product(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
     updates = payload.model_dump(exclude_unset=True)
     if "category_id" in updates and updates["category_id"] is not None:
-        if db.get(Category, int(updates["category_id"])) is None:
+        target_cat = db.get(Category, int(updates["category_id"]))
+        if target_cat is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catégorie introuvable")
+        if not target_cat.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Impossible d'associer un produit à une catégorie inactive.",
+            )
+    if updates.get("is_active") is True:
+        effective_cat_id = int(updates.get("category_id") or product.category_id)
+        effective_cat = db.get(Category, effective_cat_id)
+        if effective_cat is not None and not effective_cat.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Impossible de réactiver un produit rattaché à une catégorie inactive.",
+            )
 
     old_price = product.base_price
     old_url = product.image_url
