@@ -1,8 +1,8 @@
-"""Routeur REST pour l'upload, la consultation de la galerie et la suppression de médias.
+"""Routeur REST pour l'upload, la galerie, les multi-photos produits et la suppression de médias.
 
-Expose les endpoints permettant à l'administrateur de téléverser des photos
-produits, promotions ou réalisations (compressées en WebP) et aux visiteurs
-de consulter la galerie publique des réalisations.
+Garantit la synchronisation stricte entre Product.image_url et la table product_images,
+la suppression physique uniquement après commit DB, le RBAC par préfixe sur les médias
+privés et le routage double bucket Cloudflare R2.
 """
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
@@ -19,6 +19,8 @@ from app.modules.catalog.permissions import MEDIA_DELETE, MEDIA_DELIVERY_PROOF, 
 from app.modules.catalog.schemas import ProductImageOut, ProductImageUpdate
 
 router = APIRouter(prefix="/api/media", tags=["Médias et Galerie"])
+
+PUBLIC_UPLOAD_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions"})
 
 
 class MediaUploadOut(BaseModel):
@@ -42,6 +44,37 @@ class GalleryItemOut(BaseModel):
     size_bytes: int
 
 
+def _safe_delete_unreferenced_product_file(db: Session, url: str | None) -> None:
+    """Supprime un fichier WebP produit uniquement s'il n'est plus référencé en base."""
+    if not url:
+        return
+    filename = url.rsplit("/", 1)[-1]
+    if not media_service.SAFE_FILENAME_PATTERN.match(filename):
+        return
+    still_in_product = db.scalar(select(Product.id).where(Product.image_url == url).limit(1))
+    still_in_gallery = db.scalar(select(ProductImage.id).where(ProductImage.url == url).limit(1))
+    if still_in_product is None and still_in_gallery is None:
+        try:
+            media_service.delete_image(folder="products", filename=filename)
+        except HTTPException:
+            pass
+
+
+def _sync_primary_image_for_product(db: Session, product: Product) -> None:
+    """Garantit la cohérence entre product.image_url et l'image principale de product_images."""
+    next_img = db.scalar(
+        select(ProductImage)
+        .where(ProductImage.product_id == product.id)
+        .order_by(ProductImage.is_primary.desc(), ProductImage.display_order.asc(), ProductImage.id.asc())
+        .limit(1)
+    )
+    if next_img is not None:
+        next_img.is_primary = True
+        product.image_url = next_img.url
+    else:
+        product.image_url = None
+
+
 @router.post("/upload", response_model=MediaUploadOut, status_code=status.HTTP_201_CREATED)
 async def upload_image(
     folder: str = Query(default="gallery", description="Dossier cible : products, gallery ou promotions"),
@@ -49,7 +82,12 @@ async def upload_image(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(MEDIA_UPLOAD)),
 ):
-    """Téléverse et compresse une image en WebP dans le dossier demandé."""
+    """Téléverse et compresse une image en WebP dans un dossier public autorisé."""
+    if folder.strip().lower() not in PUBLIC_UPLOAD_FOLDERS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Dossier cible invalide. Valeurs autorisées : gallery, products, promotions.",
+        )
     result = await media_service.process_and_save_image(file=file, folder=folder)
     db.add(
         AuditLog(
@@ -70,7 +108,7 @@ async def upload_delivery_proof(
     db: Session = Depends(get_db),
     staff: User = Depends(require_permission(MEDIA_DELIVERY_PROOF)),
 ):
-    """Téléverse une photo preuve de livraison (compressée en WebP) dans le dossier proofs."""
+    """Téléverse une photo preuve de livraison (compressée en WebP) dans le dossier privé proofs."""
     result = await media_service.process_and_save_image(file=file, folder="proofs")
     db.add(
         AuditLog(
@@ -96,14 +134,36 @@ async def upload_product_image(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(MEDIA_UPLOAD)),
 ):
-    """Téléverse l'image d'un produit, la compresse en WebP et met à jour product.image_url."""
+    """Téléverse l'image principale d'un produit et maintient la cohérence avec product_images."""
     product = db.get(Product, product_id)
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
 
     old_url = product.image_url
     result = await media_service.process_and_save_image(file=file, folder="products")
-    product.image_url = str(result["url"])
+    new_url = str(result["url"])
+    product.image_url = new_url
+
+    # Synchronise la galerie product_images (remplace l'ancienne image principale si présente)
+    existing_images = list(
+        db.scalars(select(ProductImage).where(ProductImage.product_id == product_id)).all()
+    )
+    replaced_row = next((img for img in existing_images if img.is_primary or img.url == old_url), None)
+    for img in existing_images:
+        img.is_primary = False
+    if replaced_row is not None:
+        replaced_row.url = new_url
+        replaced_row.is_primary = True
+    else:
+        db.add(
+            ProductImage(
+                product_id=product_id,
+                url=new_url,
+                display_order=0,
+                is_primary=True,
+            )
+        )
+
     db.add(
         AuditLog(
             user_id=admin.id,
@@ -115,14 +175,8 @@ async def upload_product_image(
     )
     db.commit()
 
-    # Supprime l'ancienne image afin d'éviter l'accumulation de fichiers orphelins (local ou R2)
-    if old_url:
-        old_filename = old_url.rsplit("/", 1)[-1]
-        if old_filename != result["filename"] and media_service.SAFE_FILENAME_PATTERN.match(old_filename):
-            try:
-                media_service.delete_image(folder="products", filename=old_filename)
-            except HTTPException:
-                pass
+    if old_url and old_url != new_url:
+        _safe_delete_unreferenced_product_file(db, old_url)
 
     return MediaUploadOut(**result)
 
@@ -146,6 +200,7 @@ async def add_product_gallery_image(
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable")
 
+    old_url = product.image_url
     result = await media_service.process_and_save_image(file=file, folder="products")
     url = str(result["url"])
     existing_images = list(
@@ -157,10 +212,11 @@ async def add_product_gallery_image(
             img.is_primary = False
         product.image_url = url
 
+    clean_alt = alt_text.strip() if alt_text else None
     new_img = ProductImage(
         product_id=product_id,
         url=url,
-        alt_text=alt_text.strip() if alt_text else None,
+        alt_text=clean_alt or None,
         display_order=display_order,
         is_primary=should_be_primary,
     )
@@ -177,6 +233,10 @@ async def add_product_gallery_image(
     )
     db.commit()
     db.refresh(new_img)
+
+    if should_be_primary and old_url and old_url != url:
+        _safe_delete_unreferenced_product_file(db, old_url)
+
     return new_img
 
 
@@ -188,14 +248,17 @@ def update_product_gallery_image(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(MEDIA_UPLOAD)),
 ):
-    """Met à jour l'ordre, le texte alternatif ou promeut une photo en image principale du produit."""
+    """Met à jour l'ordre, le texte alternatif ou le statut principal d'une photo produit."""
     img = db.scalar(
         select(ProductImage).where(ProductImage.id == image_id, ProductImage.product_id == product_id)
     )
     if img is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo produit introuvable")
 
+    was_primary = img.is_primary
     updates = payload.model_dump(exclude_unset=True)
+    product = db.get(Product, product_id)
+
     if updates.get("is_primary") is True:
         others = list(
             db.scalars(
@@ -207,12 +270,16 @@ def update_product_gallery_image(
         )
         for other in others:
             other.is_primary = False
-        product = db.get(Product, product_id)
         if product is not None:
             product.image_url = img.url
 
     for field, value in updates.items():
         setattr(img, field, value)
+
+    if updates.get("is_primary") is False and was_primary and product is not None:
+        db.flush()
+        _sync_primary_image_for_product(db, product)
+
     db.add(
         AuditLog(
             user_id=admin.id,
@@ -234,7 +301,7 @@ def delete_product_gallery_image(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(MEDIA_DELETE)),
 ):
-    """Supprime une photo d'un produit et promeut automatiquement la photo suivante si c'était la principale."""
+    """Supprime une photo produit en base, promeut la suivante, puis supprime le fichier après commit."""
     img = db.scalar(
         select(ProductImage).where(ProductImage.id == image_id, ProductImage.product_id == product_id)
     )
@@ -243,29 +310,12 @@ def delete_product_gallery_image(
 
     was_primary = img.is_primary
     img_url = img.url
-    filename = img_url.rsplit("/", 1)[-1]
-    if media_service.SAFE_FILENAME_PATTERN.match(filename):
-        try:
-            media_service.delete_image(folder="products", filename=filename)
-        except HTTPException:
-            pass
-
     db.delete(img)
     db.flush()
 
     product = db.get(Product, product_id)
     if product is not None and (was_primary or product.image_url == img_url):
-        next_img = db.scalar(
-            select(ProductImage)
-            .where(ProductImage.product_id == product_id)
-            .order_by(ProductImage.display_order.asc(), ProductImage.id.asc())
-            .limit(1)
-        )
-        if next_img is not None:
-            next_img.is_primary = True
-            product.image_url = next_img.url
-        else:
-            product.image_url = None
+        _sync_primary_image_for_product(db, product)
 
     db.add(
         AuditLog(
@@ -277,12 +327,13 @@ def delete_product_gallery_image(
         )
     )
     db.commit()
+    _safe_delete_unreferenced_product_file(db, img_url)
 
 
 @router.get("/gallery", response_model=list[GalleryItemOut])
 def list_gallery_images(
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
 ):
     """Retourne la liste publique paginée des photos de réalisations disponibles dans la galerie."""
     items = media_service.list_folder_images("gallery")[skip : skip + limit]
@@ -336,24 +387,37 @@ def delete_media_image(
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission(MEDIA_DELETE)),
 ):
-    """Supprime une image enregistrée et nettoie les références Product.image_url associées."""
-    media_service.delete_image(folder=folder, filename=filename)
-    if folder.strip().lower() == "products":
-        affected = list(
-            db.scalars(
-                select(Product).where(Product.image_url.like(f"%/{filename}"))
-            ).all()
+    """Supprime une image enregistrée, nettoie product_images/image_url et promeut la photo suivante."""
+    safe_folder = media_service.validate_folder(folder)
+    if not media_service.SAFE_FILENAME_PATTERN.match(filename):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nom de fichier invalide.")
+
+    # Vérifier existence avant modification DB (en mode local)
+    media_service.delete_image(folder=safe_folder, filename=filename)
+
+    if safe_folder == "products":
+        affected_product_ids: set[int] = set()
+        gallery_rows = list(
+            db.scalars(select(ProductImage).where(ProductImage.url.like(f"%/{filename}"))).all()
         )
-        for prod in affected:
-            prod.image_url = None
+        for row in gallery_rows:
+            affected_product_ids.add(row.product_id)
+            db.delete(row)
+        for prod in db.scalars(select(Product).where(Product.image_url.like(f"%/{filename}"))).all():
+            affected_product_ids.add(prod.id)
+        db.flush()
+        for pid in affected_product_ids:
+            prod = db.get(Product, pid)
+            if prod is not None:
+                _sync_primary_image_for_product(db, prod)
+
     db.add(
         AuditLog(
             user_id=admin.id,
             action="delete_media",
             entity_type="media",
             entity_id=filename,
-            details=f"folder={folder}",
+            details=f"folder={safe_folder}",
         )
     )
     db.commit()
-

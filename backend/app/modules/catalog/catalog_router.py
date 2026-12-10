@@ -11,13 +11,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
 import jwt
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, require_permission
 from app.core.database import get_db
 from app.core.permissions import permission_registry
 from app.core.security import decode_access_token
-from app.models import AuditLog, Category, Product, ProductOption, User
+from app.models import AuditLog, Category, Product, ProductImage, ProductOption, User
 from app.modules.analytics_ml import ml_service
 from app.modules.analytics_ml.schemas import ProductRecommendationOut
 from app.modules.catalog import service as media_service
@@ -85,8 +86,8 @@ def _to_public_product(product: Product) -> ProductPublicOut:
 @router.get("/api/categories", response_model=list[CategoryOut])
 def list_categories(
     active_only: bool = True,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
     """Retourne les catégories du catalogue (paginées)."""
@@ -120,7 +121,14 @@ def create_category(
             details=f"name={category.name}, slug={category.slug}",
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité sur la catégorie (nom ou slug déjà utilisé).",
+        ) from exc
     db.refresh(category)
     return category
 
@@ -159,7 +167,14 @@ def update_category(
             details=f"fields={sorted(updates.keys())}",
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité sur la catégorie (nom ou slug déjà utilisé).",
+        ) from exc
     db.refresh(category)
     return category
 
@@ -210,8 +225,8 @@ def list_products(
     include_inactive: bool = False,
     q: str | None = None,
     sort_by: Literal["newest", "price_asc", "price_desc", "name_asc", "featured"] = "newest",
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     admin: User | None = Depends(_get_optional_catalog_admin),
 ):
@@ -252,8 +267,8 @@ def admin_list_products(
     include_inactive: bool = True,
     q: str | None = None,
     sort_by: Literal["newest", "price_asc", "price_desc", "name_asc", "featured"] = "newest",
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(CATALOG_MANAGE)),
 ):
@@ -388,14 +403,17 @@ def update_product(
     db.commit()
     db.refresh(product)
 
-    # Si l'image gérée par le module a été remplacée ou retirée via PATCH, nettoyer l'ancien fichier
+    # Si l'image gérée par le module a été remplacée ou retirée via PATCH, nettoyer uniquement si non référencée ailleurs
     if "image_url" in updates and old_url and old_url != product.image_url:
         old_filename = old_url.rsplit("/", 1)[-1]
         if media_service.SAFE_FILENAME_PATTERN.match(old_filename):
-            try:
-                media_service.delete_image(folder="products", filename=old_filename)
-            except HTTPException:
-                pass
+            still_in_product = db.scalar(select(Product.id).where(Product.image_url == old_url).limit(1))
+            still_in_gallery = db.scalar(select(ProductImage.id).where(ProductImage.url == old_url).limit(1))
+            if still_in_product is None and still_in_gallery is None:
+                try:
+                    media_service.delete_image(folder="products", filename=old_filename)
+                except HTTPException:
+                    pass
 
     return product
 

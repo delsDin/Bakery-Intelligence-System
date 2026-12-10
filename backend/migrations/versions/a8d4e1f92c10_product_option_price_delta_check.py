@@ -17,7 +17,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    """Ajoute la contrainte de non-négativité sur product_options.price_delta."""
+    """Assainit d'éventuelles valeurs négatives puis ajoute CHECK (price_delta >= 0)."""
+    op.execute("UPDATE product_options SET price_delta = 0 WHERE price_delta < 0")
     with op.batch_alter_table("product_options") as batch_op:
         batch_op.create_check_constraint(
             "ck_product_options_price_delta_non_negative",

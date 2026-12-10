@@ -281,3 +281,68 @@ def test_catalog_admin_read_and_optional_multi_images(client, tmp_path, monkeypa
     assert admin_inactive.status_code == 200
     assert admin_inactive.json()["is_active"] is False
 
+
+def test_catalog_stabilization_nulls_pagination_and_single_multi_sync(client, tmp_path, monkeypatch):
+    """Vérifie le rejet des null explicites, bornes skip/limit, espaces vides et synchro single/multi images."""
+    monkeypatch.setattr(settings, "MEDIA_DIR", str(tmp_path))
+    admin = _login(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+
+    # 1. Pagination négative -> 422 (et non 500 PostgreSQL)
+    assert client.get("/api/categories?skip=-1").status_code == 422
+    assert client.get("/api/products?limit=0").status_code == 422
+    assert client.get("/api/media/gallery?skip=-2").status_code == 422
+
+    # 2. Chaîne uniquement d'espaces refusée (422) + folder=proofs bloqué sur /api/media/upload (400)
+    assert client.post("/api/categories", headers=admin, json={"name": "   ", "slug": "espaces"}).status_code == 422
+    proof_via_upload = client.post(
+        "/api/media/upload?folder=proofs",
+        headers=admin,
+        files={"file": ("p.png", _make_png(), "image/png")},
+    )
+    assert proof_via_upload.status_code == 400
+
+    # 3. Null explicite sur champs NOT NULL dans PATCH -> 422 (et non 500 IntegrityError)
+    cat_id = client.post("/api/categories", headers=admin, json={"name": "Macarons", "slug": "macarons"}).json()["id"]
+    assert client.patch(f"/api/categories/{cat_id}", headers=admin, json={"name": None}).status_code == 422
+    prod_id = client.post(
+        "/api/products",
+        headers=admin,
+        json={"category_id": cat_id, "name": "Macaron Pistache", "slug": "macaron-pistache", "base_price": "1500.00"},
+    ).json()["id"]
+    assert client.patch(f"/api/products/{prod_id}", headers=admin, json={"base_price": None}).status_code == 422
+
+    # 4. Synchro stricte entre POST /image (single) et product_images (multi)
+    single1 = client.post(
+        f"/api/media/products/{prod_id}/image",
+        headers=admin,
+        files={"file": ("m1.png", _make_png(), "image/png")},
+    )
+    assert single1.status_code == 201
+    u1 = single1.json()["url"]
+    p_after_1 = client.get(f"/api/products/{prod_id}").json()
+    assert p_after_1["image_url"] == u1
+    assert len(p_after_1["images"]) == 1
+    assert p_after_1["images"][0]["url"] == u1
+
+    # Remplacement via POST /image -> met à jour la ligne ProductImage au lieu de laisser un lien 404
+    single2 = client.post(
+        f"/api/media/products/{prod_id}/image",
+        headers=admin,
+        files={"file": ("m2.png", _make_png(), "image/png")},
+    )
+    assert single2.status_code == 201
+    u2 = single2.json()["url"]
+    p_after_2 = client.get(f"/api/products/{prod_id}").json()
+    assert p_after_2["image_url"] == u2
+    assert len(p_after_2["images"]) == 1
+    assert p_after_2["images"][0]["url"] == u2
+    img_id = p_after_2["images"][0]["id"]
+
+    # Null explicite sur PATCH ProductImage -> 422
+    assert client.patch(
+        f"/api/media/products/{prod_id}/images/{img_id}",
+        headers=admin,
+        json={"display_order": None},
+    ).status_code == 422
+
+

@@ -26,9 +26,10 @@ def upgrade() -> None:
         sa.Column("url", sa.String(length=500), nullable=False),
         sa.Column("alt_text", sa.String(length=200), nullable=True),
         sa.Column("display_order", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("is_primary", sa.Boolean(), nullable=False, server_default=sa.text("false")),
+        sa.Column("is_primary", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.CheckConstraint("display_order >= 0", name="ck_product_images_display_order_non_negative"),
         sa.ForeignKeyConstraint(["product_id"], ["products.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )

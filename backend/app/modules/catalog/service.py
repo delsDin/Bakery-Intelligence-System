@@ -5,6 +5,7 @@ décodage réel via Pillow), leur redimensionnement proportionnel, leur conversi
 en WebP et leur stockage sécurisé dans un sous-dossier autorisé.
 """
 
+import asyncio
 from io import BytesIO
 from pathlib import Path
 import re
@@ -63,36 +64,8 @@ def validate_folder(folder: str) -> str:
     return normalized
 
 
-async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImageResult:
-    """Valide, redimensionne, compresse en WebP et enregistre une image uploadée.
-
-    Args:
-        file: Fichier multipart reçu par FastAPI.
-        folder: Sous-dossier de destination (products, gallery ou promotions).
-
-    Returns:
-        Dictionnaire contenant l'URL publique et les métadonnées du fichier enregistré.
-    """
-    safe_folder = validate_folder(folder)
-
-    if file.content_type not in ALLOWED_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Format d'image non supporté. Formats acceptés : JPEG, PNG, WebP.",
-        )
-
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Le fichier envoyé est vide.",
-        )
-    if len(raw_bytes) > settings.max_upload_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=f"Image trop volumineuse. Taille maximale autorisée : {settings.MAX_UPLOAD_SIZE_MB} Mo.",
-        )
-
+def _encode_and_store_webp(raw_bytes: bytes, safe_folder: str) -> UploadedImageResult:
+    """Exécute le décodage Pillow, la conversion WebP et le stockage (exécuté hors event loop)."""
     try:
         with Image.open(BytesIO(raw_bytes)) as img:
             if img.width * img.height > MAX_IMAGE_PIXELS:
@@ -155,6 +128,32 @@ async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImage
         "height": height,
         "size_bytes": len(webp_bytes),
     }
+
+
+async def process_and_save_image(file: UploadFile, folder: str) -> UploadedImageResult:
+    """Valide, redimensionne, compresse en WebP et enregistre une image uploadée sans bloquer l'event loop."""
+    safe_folder = validate_folder(folder)
+
+    if file.content_type not in ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Format d'image non supporté. Formats acceptés : JPEG, PNG, WebP.",
+        )
+
+    max_bytes = settings.max_upload_size_bytes
+    raw_bytes = await file.read(max_bytes + 1)
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le fichier envoyé est vide.",
+        )
+    if len(raw_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Image trop volumineuse. Taille maximale autorisée : {settings.MAX_UPLOAD_SIZE_MB} Mo.",
+        )
+
+    return await asyncio.to_thread(_encode_and_store_webp, raw_bytes, safe_folder)
 
 
 def list_folder_images(folder: str) -> list[GalleryImageItem]:
