@@ -47,7 +47,7 @@ from app.modules.customers import notification_service
 from app.modules.deliveries import service as tracking_service
 from app.modules.referrals import service as referral_service
 
-# Machine à états stricte du cycle de vie d'une commande (section 3.3)
+# Machine à états stricte du cycle de vie d'une commande
 ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
     OrderStatus.NEW: {OrderStatus.CONFIRMED, OrderStatus.CANCELLED, OrderStatus.REFUSED},
     OrderStatus.CONFIRMED: {OrderStatus.PENDING_PRODUCTION, OrderStatus.IN_PREPARATION, OrderStatus.CANCELLED},
