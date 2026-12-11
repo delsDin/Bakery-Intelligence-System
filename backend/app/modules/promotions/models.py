@@ -8,7 +8,21 @@ from datetime import datetime
 from decimal import Decimal
 import enum
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -30,6 +44,13 @@ class Promotion(Base, TimestampMixin):
         CheckConstraint("min_order_amount >= 0", name="ck_promotions_min_order_non_negative"),
         CheckConstraint("current_uses >= 0", name="ck_promotions_current_uses_non_negative"),
         CheckConstraint("end_date > start_date", name="ck_promotions_valid_period"),
+        Index(
+            "uq_promotions_code_lower",
+            text("lower(code)"),
+            unique=True,
+            postgresql_where=text("code IS NOT NULL"),
+            sqlite_where=text("code IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -48,16 +69,25 @@ class Promotion(Base, TimestampMixin):
     max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
     current_uses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False, index=True)
 
     products: Mapped[list["PromotionProduct"]] = relationship(
         "PromotionProduct", back_populates="promotion", cascade="all, delete-orphan", lazy="selectin"
     )
+
+    @property
+    def eligible_product_ids(self) -> list[int]:
+        """Retourne les identifiants uniques des produits ciblés par la promotion."""
+        return list(dict.fromkeys(pp.product_id for pp in self.products))
 
 
 class PromotionProduct(Base):
     """Association entre une promotion et les produits éligibles."""
 
     __tablename__ = "promotion_products"
+    __table_args__ = (
+        UniqueConstraint("promotion_id", "product_id", name="uq_promotion_products_pair"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     promotion_id: Mapped[int] = mapped_column(

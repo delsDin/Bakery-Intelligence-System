@@ -213,6 +213,7 @@ def process_referral_reward_on_order_completed(db: Session, order: Order) -> Ref
                 end_date=now + timedelta(days=90),
                 max_uses=1,
                 is_active=True,
+                is_public=False,
             )
         )
     elif reward_type == ReferralRewardType.GIFT:

@@ -14,10 +14,11 @@ from decimal import Decimal
 import unicodedata
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.modules import module_registry
 from app.models import (
     Customer,
     Delivery,
@@ -300,16 +301,22 @@ def answer_customer_info_or_operation(
     # 3. Promotions actives
     if _contains_any(norm, ("promo", "reduction", "remise", "offre", "code")):
         now = datetime.now(timezone.utc)
-        promos = list(
-            db.scalars(
-                select(Promotion)
-                .where(
-                    Promotion.is_active.is_(True),
-                    Promotion.start_date <= now,
-                    Promotion.end_date >= now,
-                )
-                .order_by(Promotion.end_date.asc())
-            ).all()
+        promos = (
+            list(
+                db.scalars(
+                    select(Promotion)
+                    .where(
+                        Promotion.is_public.is_(True),
+                        Promotion.is_active.is_(True),
+                        Promotion.start_date <= now,
+                        Promotion.end_date >= now,
+                        or_(Promotion.max_uses.is_(None), Promotion.current_uses < Promotion.max_uses),
+                    )
+                    .order_by(Promotion.end_date.asc())
+                ).all()
+            )
+            if module_registry.is_enabled("promotions")
+            else []
         )
         if not promos:
             return {

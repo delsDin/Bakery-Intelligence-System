@@ -4828,25 +4828,17 @@
         "tags": [
           "Promotions"
         ],
-        "summary": "List Promotions",
-        "operationId": "list_promotions_api_promotions_get",
+        "summary": "List Public Promotions",
+        "description": "Liste uniquement les offres promotionnelles publiques, actives et non épuisées.",
+        "operationId": "list_public_promotions_api_promotions_get",
         "parameters": [
-          {
-            "name": "active_only",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Active Only"
-            }
-          },
           {
             "name": "skip",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -4858,6 +4850,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -4871,9 +4864,9 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/PromotionOut"
+                    "$ref": "#/components/schemas/PromotionPublicOut"
                   },
-                  "title": "Response List Promotions Api Promotions Get"
+                  "title": "Response List Public Promotions Api Promotions Get"
                 }
               }
             }
@@ -4895,6 +4888,7 @@
           "Promotions"
         ],
         "summary": "Create Promotion",
+        "description": "Crée une campagne promotionnelle en garantissant l'unicité du code et des cibles produits.",
         "operationId": "create_promotion_api_promotions_post",
         "security": [
           {
@@ -4935,70 +4929,14 @@
         }
       }
     },
-    "/api/promotions/{promotion_id}": {
-      "patch": {
-        "tags": [
-          "Promotions"
-        ],
-        "summary": "Update Promotion",
-        "operationId": "update_promotion_api_promotions__promotion_id__patch",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "promotion_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Promotion Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PromotionUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PromotionOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/promotions/{promotion_id}/stats": {
+    "/api/promotions/admin": {
       "get": {
         "tags": [
           "Promotions"
         ],
-        "summary": "Get Promotion Stats",
-        "operationId": "get_promotion_stats_api_promotions__promotion_id__stats_get",
+        "summary": "List Admin Promotions",
+        "description": "Liste complète des campagnes promotionnelles réservée au personnel autorisé.",
+        "operationId": "list_admin_promotions_api_promotions_admin_get",
         "security": [
           {
             "HTTPBearer": []
@@ -5006,12 +4944,69 @@
         ],
         "parameters": [
           {
-            "name": "promotion_id",
-            "in": "path",
-            "required": true,
+            "name": "active_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Active Only"
+            }
+          },
+          {
+            "name": "is_public",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Is Public"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
             "schema": {
               "type": "integer",
-              "title": "Promotion Id"
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
             }
           }
         ],
@@ -5021,7 +5016,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PromotionStatsOut"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PromotionOut"
+                  },
+                  "title": "Response List Admin Promotions Api Promotions Admin Get"
                 }
               }
             }
@@ -5045,7 +5044,7 @@
           "Promotions"
         ],
         "summary": "Resolve Promotion Link",
-        "description": "Résout un lien de promotion public et journalise optionnellement la visite.",
+        "description": "Résout un lien de promotion public sous limitation de débit et journalise la visite si le suivi est actif.",
         "operationId": "resolve_promotion_link_api_promotions_link__token_or_code__get",
         "security": [
           {
@@ -5059,6 +5058,8 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
               "title": "Token Or Code"
             }
           },
@@ -5110,7 +5111,7 @@
           "Promotions"
         ],
         "summary": "Validate Promotion For Cart",
-        "description": "Valide un code promo ou un lien de promotion sur un panier et estime la remise.",
+        "description": "Valide un code promo ou un lien de promotion sur un panier avec options de personnalisation.",
         "operationId": "validate_promotion_for_cart_api_promotions_validate_post",
         "requestBody": {
           "content": {
@@ -5129,6 +5130,197 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromotionValidateOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/promotions/{promotion_id}": {
+      "get": {
+        "tags": [
+          "Promotions"
+        ],
+        "summary": "Get Promotion Detail",
+        "description": "Retourne le détail complet back-office d'une campagne promotionnelle.",
+        "operationId": "get_promotion_detail_api_promotions__promotion_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "promotion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Promotion Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Promotions"
+        ],
+        "summary": "Update Promotion",
+        "description": "Met à jour une campagne promotionnelle en vérifiant la période, le quota et les cibles.",
+        "operationId": "update_promotion_api_promotions__promotion_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "promotion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Promotion Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Promotions"
+        ],
+        "summary": "Delete Promotion",
+        "description": "Supprime une campagne promotionnelle inutilisée et nettoie sa bannière si elle est orpheline.",
+        "operationId": "delete_promotion_api_promotions__promotion_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "promotion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Promotion Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/promotions/{promotion_id}/stats": {
+      "get": {
+        "tags": [
+          "Promotions"
+        ],
+        "summary": "Get Promotion Stats",
+        "description": "Calcule les indicateurs de ventes, remises et marge brute estimée d'une promotion.",
+        "operationId": "get_promotion_stats_api_promotions__promotion_id__stats_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "promotion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Promotion Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionStatsOut"
                 }
               }
             }
@@ -18908,7 +19100,8 @@
           "code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 50
               },
               {
                 "type": "null"
@@ -18920,8 +19113,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 64,
-                "minLength": 4
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -18932,7 +19124,8 @@
           "description": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2000
               },
               {
                 "type": "null"
@@ -18943,7 +19136,8 @@
           "image_url": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -18958,6 +19152,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 10000000.0,
                 "exclusiveMinimum": 0.0
               },
               {
@@ -18970,6 +19165,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 10000000.0,
                 "minimum": 0.0
               },
               {
@@ -18993,6 +19189,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 1000000.0,
                 "minimum": 1.0
               },
               {
@@ -19006,13 +19203,18 @@
             "title": "Is Active",
             "default": true
           },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "default": true
+          },
           "product_ids": {
             "items": {
               "type": "integer"
             },
             "type": "array",
-            "title": "Product Ids",
-            "default": []
+            "maxItems": 200,
+            "title": "Product Ids"
           }
         },
         "type": "object",
@@ -19023,7 +19225,8 @@
           "start_date",
           "end_date"
         ],
-        "title": "PromotionCreate"
+        "title": "PromotionCreate",
+        "description": "Données de création d'une campagne promotionnelle ou d'un code coupon."
       },
       "PromotionLinkOut": {
         "properties": {
@@ -19068,6 +19271,17 @@
             ],
             "title": "Description"
           },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
           "discount_type": {
             "$ref": "#/components/schemas/DiscountType"
           },
@@ -19094,8 +19308,7 @@
               "type": "integer"
             },
             "type": "array",
-            "title": "Eligible Product Ids",
-            "default": []
+            "title": "Eligible Product Ids"
           },
           "share_path": {
             "type": "string",
@@ -19162,6 +19375,17 @@
             ],
             "title": "Description"
           },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
           "discount_type": {
             "$ref": "#/components/schemas/DiscountType"
           },
@@ -19201,6 +19425,18 @@
           "is_active": {
             "type": "boolean",
             "title": "Is Active"
+          },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "default": true
+          },
+          "eligible_product_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Eligible Product Ids"
           }
         },
         "type": "object",
@@ -19218,7 +19454,106 @@
           "current_uses",
           "is_active"
         ],
-        "title": "PromotionOut"
+        "title": "PromotionOut",
+        "description": "Représentation complète back-office d'une campagne promotionnelle."
+      },
+      "PromotionPublicOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "share_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Token"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "discount_type": {
+            "$ref": "#/components/schemas/DiscountType"
+          },
+          "discount_value": {
+            "type": "string",
+            "title": "Discount Value"
+          },
+          "min_order_amount": {
+            "type": "string",
+            "title": "Min Order Amount"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Date"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End Date"
+          },
+          "eligible_product_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Eligible Product Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "code",
+          "description",
+          "discount_type",
+          "discount_value",
+          "min_order_amount",
+          "start_date",
+          "end_date"
+        ],
+        "title": "PromotionPublicOut",
+        "description": "Vue publique d'une offre promotionnelle active sans compteurs internes."
       },
       "PromotionStatsOut": {
         "properties": {
@@ -19246,15 +19581,15 @@
             "title": "Orders Count"
           },
           "total_sales": {
-            "type": "number",
+            "type": "string",
             "title": "Total Sales"
           },
           "total_discount_given": {
-            "type": "number",
+            "type": "string",
             "title": "Total Discount Given"
           },
           "estimated_gross_margin": {
-            "type": "number",
+            "type": "string",
             "title": "Estimated Gross Margin"
           }
         },
@@ -19268,14 +19603,16 @@
           "total_discount_given",
           "estimated_gross_margin"
         ],
-        "title": "PromotionStatsOut"
+        "title": "PromotionStatsOut",
+        "description": "Indicateurs agrégés de performance commerciale d'une promotion en montants décimaux exacts."
       },
       "PromotionUpdate": {
         "properties": {
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 150
               },
               {
                 "type": "null"
@@ -19283,10 +19620,35 @@
             ],
             "title": "Name"
           },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "share_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Token"
+          },
           "description": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2000
               },
               {
                 "type": "null"
@@ -19297,7 +19659,8 @@
           "image_url": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -19305,10 +19668,37 @@
             ],
             "title": "Image Url"
           },
+          "discount_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiscountType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discount_value": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discount Value"
+          },
           "min_order_amount": {
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 10000000.0,
                 "minimum": 0.0
               },
               {
@@ -19348,6 +19738,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 1000000.0,
                 "minimum": 1.0
               },
               {
@@ -19367,13 +19758,25 @@
             ],
             "title": "Is Active"
           },
+          "is_public": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Public"
+          },
           "product_ids": {
             "anyOf": [
               {
                 "items": {
                   "type": "integer"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 200
               },
               {
                 "type": "null"
@@ -19383,19 +19786,30 @@
           }
         },
         "type": "object",
-        "title": "PromotionUpdate"
+        "title": "PromotionUpdate",
+        "description": "Données de mise à jour partielle d'une campagne promotionnelle."
       },
       "PromotionValidateItem": {
         "properties": {
           "product_id": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Product Id"
           },
           "quantity": {
             "type": "integer",
+            "maximum": 500.0,
             "minimum": 1.0,
             "title": "Quantity",
             "default": 1
+          },
+          "option_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Option Ids"
           }
         },
         "type": "object",
@@ -19473,7 +19887,8 @@
           "promotion_code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 50
               },
               {
                 "type": "null"
@@ -19484,7 +19899,8 @@
           "promotion_link_token": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -19497,6 +19913,7 @@
               "$ref": "#/components/schemas/PromotionValidateItem"
             },
             "type": "array",
+            "maxItems": 50,
             "minItems": 1,
             "title": "Items"
           }

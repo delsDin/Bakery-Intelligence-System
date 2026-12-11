@@ -214,7 +214,7 @@ def test_targeted_promotions_state_machine_payments_and_analytics(client):
     # Stats promotion & Dashboard filtré & Audit logs
     promo_stats = client.get(f"/api/promotions/{promo_id}/stats", headers=admin_headers).json()
     assert promo_stats["orders_count"] == 1
-    assert promo_stats["total_discount_given"] == 4000.0
+    assert promo_stats["total_discount_given"] == "4000.00"
 
     dash = client.get("/api/analytics/dashboard?channel=web", headers=admin_headers).json()
     assert dash["filtered_revenue"] == 18000.0
