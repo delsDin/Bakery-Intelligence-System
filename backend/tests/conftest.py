@@ -10,6 +10,7 @@ from app.core.rate_limit import (
     assistant_rate_limiter,
     guest_order_rate_limiter,
     login_rate_limiter,
+    notification_send_rate_limiter,
     tracking_rate_limiter,
 )
 from app.main import app
@@ -29,6 +30,7 @@ def client():
     assistant_rate_limiter.reset()
     tracking_rate_limiter.reset()
     guest_order_rate_limiter.reset()
+    notification_send_rate_limiter.reset()
 
     engine = create_engine(
         "sqlite:///:memory:",
@@ -56,3 +58,4 @@ def client():
     assistant_rate_limiter.reset()
     tracking_rate_limiter.reset()
     guest_order_rate_limiter.reset()
+    notification_send_rate_limiter.reset()

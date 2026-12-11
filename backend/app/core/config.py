@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 300
     ASSISTANT_RATE_LIMIT_MAX_REQUESTS: int = 30
     ASSISTANT_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    TRUSTED_PROXY_HOSTS: str = "127.0.0.1,::1,testclient"
 
     # Configuration du stockage local des médias compressés en WebP
     MEDIA_DIR: str = "media"
@@ -43,6 +44,9 @@ class Settings(BaseSettings):
     IMAGE_WEBP_QUALITY: int = 82
 
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+
+    # Normalisation téléphonique E.164 (indicatif pays par défaut sans le '+')
+    DEFAULT_COUNTRY_CODE: str = "229"
 
     # Activation modulaire des fonctionnalités (CSV de noms de modules désactivés)
     DISABLED_MODULES: str = ""

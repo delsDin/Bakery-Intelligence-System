@@ -209,7 +209,7 @@ def test_targeted_promotions_state_machine_payments_and_analytics(client):
     # Fiche client enrichie côté staff
     cust_detail = client.get(f"/api/customers/{order['customer_id']}", headers=admin_headers).json()
     assert cust_detail["orders_count"] == 1
-    assert cust_detail["total_spent"] == 18000.0
+    assert cust_detail["total_spent"] == "18000.00"
 
     # Stats promotion & Dashboard filtré & Audit logs
     promo_stats = client.get(f"/api/promotions/{promo_id}/stats", headers=admin_headers).json()

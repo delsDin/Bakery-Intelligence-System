@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.core.security import normalize_phone
+from app.core.security import validate_e164_phone
 
 
 class MessageOut(BaseModel):
@@ -69,8 +69,28 @@ class StaffLoginRequest(BaseModel):
     password: str = Field(min_length=6)
 
 
+class CustomerClaimRequest(BaseModel):
+    """Demande d'envoi d'un code OTP avant rattachement d'une fiche client existante."""
+
+    phone: str = Field(min_length=6, max_length=30)
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        """Normalise et valide le numéro de téléphone au format E.164."""
+        return validate_e164_phone(value)
+
+
+class CustomerClaimRequestOut(BaseModel):
+    """Réponse après demande de vérification OTP d'une fiche client existante."""
+
+    message: str
+    claim_token: str | None = None
+    debug_otp: str | None = None
+
+
 class CustomerRegisterRequest(BaseModel):
-    """Données d'inscription d'un nouveau compte client."""
+    """Données d'inscription d'un nouveau compte client (ou rattachement vérifié par OTP)."""
 
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field(min_length=1, max_length=100)
@@ -78,12 +98,23 @@ class CustomerRegisterRequest(BaseModel):
     email: EmailStr | None = None
     password: str = Field(min_length=8)
     referral_code: str | None = Field(default=None, max_length=24)
+    claim_token: str | None = Field(default=None, min_length=10)
+    claim_otp: str | None = Field(default=None, min_length=6, max_length=6)
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def clean_names(cls, value: str) -> str:
+        """Supprime les espaces superflus et rejette un nom ou prénom vide."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Ce champ ne peut pas être vide.")
+        return cleaned
 
     @field_validator("phone")
     @classmethod
     def clean_phone(cls, value: str) -> str:
-        """Normalise le numéro de téléphone pour éviter les doublons."""
-        return normalize_phone(value)
+        """Normalise et valide le numéro de téléphone au format E.164."""
+        return validate_e164_phone(value)
 
 
 class CustomerLoginRequest(BaseModel):
@@ -95,8 +126,8 @@ class CustomerLoginRequest(BaseModel):
     @field_validator("phone")
     @classmethod
     def clean_phone(cls, value: str) -> str:
-        """Normalise le numéro de téléphone avant recherche."""
-        return normalize_phone(value)
+        """Normalise et valide le numéro de téléphone avant recherche."""
+        return validate_e164_phone(value)
 
 
 class RoleOut(BaseModel):

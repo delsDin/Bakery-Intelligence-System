@@ -50,6 +50,9 @@ async def lifespan(_: FastAPI):
         with SessionLocal() as db:
             seed_roles_and_admin(db)
     yield
+    from app.modules.customers.notification_service import shutdown_notification_executor
+
+    shutdown_notification_executor()
 
 
 is_prod = settings.ENVIRONMENT.lower() == "production" and not settings.DEBUG
@@ -78,6 +81,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count"],
 )
 
 
