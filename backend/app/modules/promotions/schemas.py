@@ -125,8 +125,12 @@ class PromotionUpdate(BaseModel):
     """Données de mise à jour partielle d'une campagne promotionnelle."""
 
     name: str | None = Field(default=None, max_length=150)
+    code: str | None = Field(default=None, max_length=50)
+    share_token: str | None = Field(default=None, max_length=64)
     description: str | None = Field(default=None, max_length=2000)
     image_url: str | None = Field(default=None, max_length=500)
+    discount_type: DiscountType | None = None
+    discount_value: Decimal | None = Field(default=None, gt=0, le=MAX_PROMOTION_AMOUNT)
     min_order_amount: Decimal | None = Field(default=None, ge=0, le=MAX_PROMOTION_AMOUNT)
     start_date: datetime | None = None
     end_date: datetime | None = None
@@ -144,6 +148,32 @@ class PromotionUpdate(BaseModel):
         cleaned = value.strip()
         if len(cleaned) < 2:
             raise ValueError("Le nom de la promotion doit contenir au moins 2 caractères")
+        return cleaned
+
+    @field_validator("code")
+    @classmethod
+    def clean_code(cls, value: str | None) -> str | None:
+        """Normalise le code promo en majuscules sans espaces superflus."""
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if not cleaned:
+            return None
+        if len(cleaned) > 50:
+            raise ValueError("Le code promo ne peut pas dépasser 50 caractères")
+        return cleaned
+
+    @field_validator("share_token")
+    @classmethod
+    def clean_share_token(cls, value: str | None) -> str | None:
+        """Nettoie le jeton de partage et vérifie sa longueur lorsqu'il est renseigné."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) < 4 or len(cleaned) > 64:
+            raise ValueError("Le jeton de partage doit contenir entre 4 et 64 caractères")
         return cleaned
 
     @field_validator("description")
@@ -179,8 +209,17 @@ class PromotionUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_non_null_fields_and_period(self) -> "PromotionUpdate":
-        """Rejette les valeurs null explicites sur les champs obligatoires et vérifie la période."""
-        non_nullable = ("name", "min_order_amount", "start_date", "end_date", "is_active", "is_public")
+        """Rejette les valeurs null explicites sur les champs obligatoires et vérifie la cohérence."""
+        non_nullable = (
+            "name",
+            "discount_type",
+            "discount_value",
+            "min_order_amount",
+            "start_date",
+            "end_date",
+            "is_active",
+            "is_public",
+        )
         for field_name in non_nullable:
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être null")
@@ -188,6 +227,12 @@ class PromotionUpdate(BaseModel):
             raise ValueError("Utilisez une liste vide [] pour retirer le ciblage produit")
         if self.start_date is not None and self.end_date is not None and self.end_date <= self.start_date:
             raise ValueError("La date de fin doit être postérieure à la date de début")
+        if (
+            self.discount_type == DiscountType.PERCENTAGE
+            and self.discount_value is not None
+            and self.discount_value > Decimal("100")
+        ):
+            raise ValueError("Une réduction en pourcentage ne peut pas dépasser 100 %")
         return self
 
 
@@ -285,12 +330,12 @@ class PromotionValidateOut(BaseModel):
 
 
 class PromotionStatsOut(BaseModel):
-    """Indicateurs agrégés de performance commerciale d'une promotion."""
+    """Indicateurs agrégés de performance commerciale d'une promotion en montants décimaux exacts."""
 
     promotion_id: int
     name: str
     code: str | None
     orders_count: int
-    total_sales: float
-    total_discount_given: float
-    estimated_gross_margin: float
+    total_sales: Decimal
+    total_discount_given: Decimal
+    estimated_gross_margin: Decimal
