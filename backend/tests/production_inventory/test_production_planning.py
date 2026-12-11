@@ -6,6 +6,8 @@ la clôture avec pertes, la génération idempotente depuis commandes et la
 synthèse journalière par opérateur.
 """
 
+from datetime import date, timedelta
+
 from app.core.config import settings
 
 
@@ -289,7 +291,7 @@ def test_generate_batches_from_active_orders_is_idempotent(client):
     admin_headers = _admin_headers(client)
     prod1 = _seed_product(client, admin_headers, "gen1")
     prod2 = _seed_product(client, admin_headers, "gen2")
-    target_date = "2026-12-12"
+    target_date = (date.today() + timedelta(days=5)).isoformat()
 
     # Création d'une commande invitée confirmée pour la date cible
     order_resp = client.post(

@@ -8,7 +8,21 @@ from datetime import datetime
 from decimal import Decimal
 import enum
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, true
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -30,6 +44,13 @@ class Promotion(Base, TimestampMixin):
         CheckConstraint("min_order_amount >= 0", name="ck_promotions_min_order_non_negative"),
         CheckConstraint("current_uses >= 0", name="ck_promotions_current_uses_non_negative"),
         CheckConstraint("end_date > start_date", name="ck_promotions_valid_period"),
+        Index(
+            "uq_promotions_code_lower",
+            text("lower(code)"),
+            unique=True,
+            postgresql_where=text("code IS NOT NULL"),
+            sqlite_where=text("code IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -64,6 +85,9 @@ class PromotionProduct(Base):
     """Association entre une promotion et les produits éligibles."""
 
     __tablename__ = "promotion_products"
+    __table_args__ = (
+        UniqueConstraint("promotion_id", "product_id", name="uq_promotion_products_pair"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     promotion_id: Mapped[int] = mapped_column(

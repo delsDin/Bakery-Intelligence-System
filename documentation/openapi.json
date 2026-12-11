@@ -4888,6 +4888,7 @@
           "Promotions"
         ],
         "summary": "Create Promotion",
+        "description": "Crée une campagne promotionnelle en garantissant l'unicité du code et des cibles produits.",
         "operationId": "create_promotion_api_promotions_post",
         "security": [
           {
@@ -5026,6 +5027,7 @@
           "Promotions"
         ],
         "summary": "Update Promotion",
+        "description": "Met à jour une campagne promotionnelle en vérifiant la période, le quota et les cibles.",
         "operationId": "update_promotion_api_promotions__promotion_id__patch",
         "security": [
           {
@@ -5083,6 +5085,7 @@
           "Promotions"
         ],
         "summary": "Get Promotion Stats",
+        "description": "Calcule les indicateurs de ventes, remises et marge brute estimée d'une promotion.",
         "operationId": "get_promotion_stats_api_promotions__promotion_id__stats_get",
         "security": [
           {
@@ -5195,7 +5198,7 @@
           "Promotions"
         ],
         "summary": "Validate Promotion For Cart",
-        "description": "Valide un code promo ou un lien de promotion sur un panier sous limitation de débit.",
+        "description": "Valide un code promo ou un lien de promotion sur un panier avec options de personnalisation.",
         "operationId": "validate_promotion_for_cart_api_promotions_validate_post",
         "requestBody": {
           "content": {
@@ -18993,7 +18996,8 @@
           "code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 50
               },
               {
                 "type": "null"
@@ -19005,8 +19009,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 64,
-                "minLength": 4
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -19017,7 +19020,8 @@
           "description": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2000
               },
               {
                 "type": "null"
@@ -19028,7 +19032,8 @@
           "image_url": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -19043,6 +19048,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 10000000.0,
                 "exclusiveMinimum": 0.0
               },
               {
@@ -19055,6 +19061,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 10000000.0,
                 "minimum": 0.0
               },
               {
@@ -19078,6 +19085,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 1000000.0,
                 "minimum": 1.0
               },
               {
@@ -19101,6 +19109,7 @@
               "type": "integer"
             },
             "type": "array",
+            "maxItems": 200,
             "title": "Product Ids"
           }
         },
@@ -19112,7 +19121,8 @@
           "start_date",
           "end_date"
         ],
-        "title": "PromotionCreate"
+        "title": "PromotionCreate",
+        "description": "Données de création d'une campagne promotionnelle ou d'un code coupon."
       },
       "PromotionLinkOut": {
         "properties": {
@@ -19489,14 +19499,16 @@
           "total_discount_given",
           "estimated_gross_margin"
         ],
-        "title": "PromotionStatsOut"
+        "title": "PromotionStatsOut",
+        "description": "Indicateurs agrégés de performance commerciale d'une promotion."
       },
       "PromotionUpdate": {
         "properties": {
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 150
               },
               {
                 "type": "null"
@@ -19507,7 +19519,8 @@
           "description": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2000
               },
               {
                 "type": "null"
@@ -19518,7 +19531,8 @@
           "image_url": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -19530,6 +19544,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 10000000.0,
                 "minimum": 0.0
               },
               {
@@ -19569,6 +19584,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 1000000.0,
                 "minimum": 1.0
               },
               {
@@ -19605,7 +19621,8 @@
                 "items": {
                   "type": "integer"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 200
               },
               {
                 "type": "null"
@@ -19615,19 +19632,30 @@
           }
         },
         "type": "object",
-        "title": "PromotionUpdate"
+        "title": "PromotionUpdate",
+        "description": "Données de mise à jour partielle d'une campagne promotionnelle."
       },
       "PromotionValidateItem": {
         "properties": {
           "product_id": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Product Id"
           },
           "quantity": {
             "type": "integer",
+            "maximum": 500.0,
             "minimum": 1.0,
             "title": "Quantity",
             "default": 1
+          },
+          "option_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Option Ids"
           }
         },
         "type": "object",
@@ -19705,7 +19733,8 @@
           "promotion_code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 50
               },
               {
                 "type": "null"
@@ -19716,7 +19745,8 @@
           "promotion_link_token": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -19729,6 +19759,7 @@
               "$ref": "#/components/schemas/PromotionValidateItem"
             },
             "type": "array",
+            "maxItems": 50,
             "minItems": 1,
             "title": "Items"
           }
