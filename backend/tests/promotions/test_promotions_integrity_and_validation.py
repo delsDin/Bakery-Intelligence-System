@@ -9,11 +9,15 @@ l'alignement de POST /api/promotions/validate avec la création de commande
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
+import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.models import Category, DiscountType, Product, Promotion, PromotionProduct
+from app.modules.promotions import service as promotion_service
 
 
 def _login_staff(client, email: str, password: str) -> dict[str, str]:
@@ -503,4 +507,202 @@ def test_promotion_postgresql_bounds_and_input_validation(client):
         ).status_code
         == 422
     )
+
+
+def test_promotion_edge_cases_cleanup_filters_and_conflict_handling(client, monkeypatch):
+    """Couvre les cas limites des schémas, filtres admin, quotas, ciblage et IntegrityError."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    _, prod1 = _seed_category_and_product(client, admin_headers, "edge1")
+    _, prod2 = _seed_category_and_product(client, admin_headers, "edge2")
+    now = datetime.now(timezone.utc)
+
+    # Création avec code/share_token/description blancs -> nettoyés en None + token auto-généré
+    created = client.post(
+        "/api/promotions",
+        headers=admin_headers,
+        json={
+            "name": "Offre Sans Code",
+            "code": "   ",
+            "share_token": "   ",
+            "description": "   ",
+            "discount_type": "fixed",
+            "discount_value": "500.00",
+            "start_date": (now - timedelta(hours=1)).isoformat(),
+            "end_date": (now + timedelta(days=3)).isoformat(),
+            "max_uses": 1,
+            "product_ids": [prod1],
+        },
+    )
+    assert created.status_code == 201
+    promo = created.json()
+    promo_id = promo["id"]
+    assert promo["code"] is None
+    assert promo["description"] is None
+    assert promo["share_token"] is not None
+
+    # share_token trop court sur POST (422) et doublon de share_token (409)
+    assert (
+        client.post(
+            "/api/promotions",
+            headers=admin_headers,
+            json={
+                "name": "Token Court",
+                "share_token": "abc",
+                "discount_type": "fixed",
+                "discount_value": "500.00",
+                "start_date": (now - timedelta(hours=1)).isoformat(),
+                "end_date": (now + timedelta(days=2)).isoformat(),
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/promotions",
+            headers=admin_headers,
+            json={
+                "name": "Token Doublon",
+                "share_token": promo["share_token"],
+                "discount_type": "fixed",
+                "discount_value": "500.00",
+                "start_date": (now - timedelta(hours=1)).isoformat(),
+                "end_date": (now + timedelta(days=2)).isoformat(),
+            },
+        ).status_code
+        == 409
+    )
+
+    # PATCH cas limites schémas : code/share_token/description blancs ou invalides, dates inversées, % > 100
+    assert (
+        client.patch(
+            f"/api/promotions/{promo_id}",
+            headers=admin_headers,
+            json={"share_token": "ab"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.patch(
+            f"/api/promotions/{promo_id}",
+            headers=admin_headers,
+            json={
+                "start_date": (now + timedelta(days=5)).isoformat(),
+                "end_date": (now + timedelta(days=2)).isoformat(),
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.patch(
+            f"/api/promotions/{promo_id}",
+            headers=admin_headers,
+            json={"discount_type": "percentage", "discount_value": "120.00"},
+        ).status_code
+        == 422
+    )
+    patch_blank = client.patch(
+        f"/api/promotions/{promo_id}",
+        headers=admin_headers,
+        json={"code": "   ", "share_token": "   ", "description": "  Offre nettoyee  "},
+    )
+    assert patch_blank.status_code == 200
+    assert patch_blank.json()["code"] is None
+    assert patch_blank.json()["share_token"] is None
+    assert patch_blank.json()["description"] == "Offre nettoyee"
+
+    # Remettre un code pour tester /validate ciblé non éligible, sans code, et quota atteint
+    assert (
+        client.patch(
+            f"/api/promotions/{promo_id}",
+            headers=admin_headers,
+            json={"code": "EDGEONLY"},
+        ).status_code
+        == 200
+    )
+
+    # Filtre /admin?active_only=true
+    adm_active = client.get("/api/promotions/admin", headers=admin_headers, params={"active_only": "true"})
+    assert adm_active.status_code == 200
+    assert any(row["id"] == promo_id for row in adm_active.json())
+
+    # /validate sans code ni token -> 400
+    assert (
+        client.post(
+            "/api/promotions/validate",
+            json={"promotion_code": "   ", "items": [{"product_id": prod1, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+
+    # /validate sur produit non éligible au ciblage -> 400
+    assert (
+        client.post(
+            "/api/promotions/validate",
+            json={"promotion_code": "EDGEONLY", "items": [{"product_id": prod2, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+
+    # /validate lorsque max_uses est atteint -> 400
+    gen = client.app.dependency_overrides[get_db]()
+    db = next(gen)
+    try:
+        p_obj = db.get(Promotion, promo_id)
+        assert p_obj is not None
+        p_obj.current_uses = 1
+        db.commit()
+    finally:
+        gen.close()
+    assert (
+        client.post(
+            "/api/promotions/validate",
+            json={"promotion_code": "EDGEONLY", "items": [{"product_id": prod1, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+
+    # Utilitaires internes : _to_money(None) et garde-fous d'extraction d'URL bannière
+    assert promotion_service._to_money(None) == Decimal("0.00")
+    assert promotion_service.extract_managed_promotion_image_filename(None) is None
+    assert promotion_service.extract_managed_promotion_image_filename("https://cdn.example.com/banner.webp") is None
+    assert promotion_service.extract_managed_promotion_image_filename("/media/products/aaaaaaaaaaaaaaaa.webp") is None
+    assert promotion_service.extract_managed_promotion_image_filename("/media/promotions/not-valid-hex.webp") is None
+
+    # Capture IntegrityError -> 409 sur create_promotion et update_promotion
+    gen2 = client.app.dependency_overrides[get_db]()
+    db2 = next(gen2)
+    try:
+        assert promotion_service.cleanup_unreferenced_promotion_image(db2, None) is False
+
+        def _raise_integrity(*args, **kwargs):
+            raise IntegrityError("INSERT", {}, Exception("unique violation"))
+
+        monkeypatch.setattr(db2, "commit", _raise_integrity)
+        from app.modules.promotions.schemas import PromotionCreate, PromotionUpdate
+
+        with pytest.raises(HTTPException) as exc_create:
+            promotion_service.create_promotion(
+                db2,
+                PromotionCreate(
+                    name="Conflit Create",
+                    code="CONFLIT1",
+                    discount_type=DiscountType.FIXED,
+                    discount_value=Decimal("500.00"),
+                    start_date=now - timedelta(hours=1),
+                    end_date=now + timedelta(days=1),
+                ),
+                admin_user_id=1,
+            )
+        assert exc_create.value.status_code == 409
+
+        with pytest.raises(HTTPException) as exc_update:
+            promotion_service.update_promotion(
+                db2,
+                promo_id,
+                PromotionUpdate(name="Conflit Update"),
+                admin_user_id=1,
+            )
+        assert exc_update.value.status_code == 409
+    finally:
+        gen2.close()
 
