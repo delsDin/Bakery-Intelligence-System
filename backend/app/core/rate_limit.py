@@ -1,9 +1,24 @@
 from collections import defaultdict, deque
 import time
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 
 from app.core.config import settings
+
+
+def get_client_ip(request: Request) -> str:
+    """Extrait l'IP client sans faire confiance à X-Forwarded-For hors proxies de confiance."""
+    direct_host = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("X-Forwarded-For")
+    trusted = {h.strip() for h in (settings.TRUSTED_PROXY_HOSTS or "").split(",") if h.strip()}
+    if forwarded and direct_host in trusted:
+        hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+        for hop in reversed(hops):
+            if hop not in trusted:
+                return hop
+        if hops:
+            return hops[0]
+    return direct_host
 
 
 class SlidingWindowRateLimiter:

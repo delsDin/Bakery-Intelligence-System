@@ -10,7 +10,7 @@ from decimal import Decimal
 import enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -94,7 +94,7 @@ class Order(Base, TimestampMixin):
     requested_datetime: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     requested_slot: Mapped[str | None] = mapped_column(String(80), nullable=True)
     special_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
-    is_guest_order: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    is_guest_order: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     guest_access_token: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
 
     # Historisation des prix et conditions commerciales au moment de la commande

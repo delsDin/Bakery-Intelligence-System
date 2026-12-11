@@ -9,10 +9,12 @@ production.
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 import secrets
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import normalize_phone
@@ -21,6 +23,7 @@ from app.models import (
     BehaviorEventType,
     Customer,
     Delivery,
+    DeliveryStatus,
     DeliveryZone,
     DiscountType,
     Ingredient,
@@ -57,6 +60,15 @@ ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
     OrderStatus.REFUSED: set(),
 }
 
+_FULL_TRANSITION_ROLES: frozenset[str] = frozenset({"admin", "commercial"})
+_PRODUCTION_ALLOWED_TARGET_STATUSES: frozenset[OrderStatus] = frozenset(
+    {
+        OrderStatus.PENDING_PRODUCTION,
+        OrderStatus.IN_PREPARATION,
+        OrderStatus.READY,
+    }
+)
+
 
 def compute_product_production_cost(product: Product) -> tuple[Decimal, Decimal, Decimal]:
     """Calcule le coût unitaire des ingrédients, de l'emballage et le coût total."""
@@ -75,7 +87,7 @@ def compute_product_production_cost(product: Product) -> tuple[Decimal, Decimal,
 def _generate_order_ref() -> str:
     """Génère une référence unique horodatée pour une nouvelle commande."""
     now = datetime.now(timezone.utc)
-    return f"CMD-{now.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+    return f"CMD-{now.strftime('%Y%m%d')}-{secrets.token_hex(4).upper()}"
 
 
 def _ensure_aware(dt: datetime) -> datetime:
@@ -90,11 +102,18 @@ def create_order(
     created_by_user_id: int | None,
     *,
     is_guest_order: bool = False,
+    require_delivery_zone_if_configured: bool = False,
+    link_anonymous_session: bool = True,
 ) -> Order:
     """Crée une commande complète en validant produits, options, promo/lien promo et livraison."""
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Client introuvable")
+    if not customer.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ce compte client est désactivé",
+        )
 
     if payload.reception_mode == ReceptionMode.DELIVERY and payload.delivery is None:
         raise HTTPException(
@@ -130,7 +149,13 @@ def create_order(
             continue
 
         product = db.get(Product, item_in.product_id)
-        if product is None or not product.is_active or not product.is_available:
+        if (
+            product is None
+            or not product.is_active
+            or not product.is_available
+            or product.category is None
+            or not product.category.is_active
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Produit {item_in.product_id} indisponible ou introuvable",
@@ -198,14 +223,15 @@ def create_order(
     promotion_id: int | None = None
     if payload.promotion_code or payload.promotion_link_token:
         if payload.promotion_code:
+            cleaned_code = payload.promotion_code.strip().upper()
             promo = db.scalar(
-                select(Promotion).where(Promotion.code == payload.promotion_code.strip()).with_for_update()
+                select(Promotion).where(func.upper(Promotion.code) == cleaned_code).with_for_update()
             )
         else:
             token = (payload.promotion_link_token or "").strip()
             promo = db.scalar(
                 select(Promotion)
-                .where(or_(Promotion.share_token == token, Promotion.code == token))
+                .where(or_(Promotion.share_token == token, func.upper(Promotion.code) == token.upper()))
                 .with_for_update()
             )
         now = datetime.now(timezone.utc)
@@ -240,11 +266,17 @@ def create_order(
                 )
         else:
             eligible_subtotal = subtotal
+            if eligible_subtotal <= Decimal("0.00"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cette promotion ne peut pas s'appliquer à une commande sans montant éligible",
+                )
 
         if promo.discount_type == DiscountType.PERCENTAGE:
-            discount_amount = (eligible_subtotal * promo.discount_value / Decimal("100")).quantize(
+            raw_discount = (eligible_subtotal * promo.discount_value / Decimal("100")).quantize(
                 Decimal("0.01")
             )
+            discount_amount = min(eligible_subtotal, max(Decimal("0.00"), raw_discount))
         else:
             discount_amount = min(eligible_subtotal, promo.discount_value).quantize(Decimal("0.01"))
 
@@ -268,6 +300,16 @@ def create_order(
             resolved_zone_name = zone_obj.name
             delivery_fee = zone_obj.fee
         else:
+            if require_delivery_zone_if_configured:
+                has_active_zone = (
+                    db.scalar(select(DeliveryZone.id).where(DeliveryZone.is_active.is_(True)).limit(1))
+                    is not None
+                )
+                if has_active_zone:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Veuillez sélectionner une zone de livraison valide",
+                    )
             resolved_zone_name = payload.delivery.zone
             delivery_fee = payload.delivery.fee
 
@@ -275,45 +317,58 @@ def create_order(
 
     guest_token = secrets.token_urlsafe(24) if is_guest_order else None
 
-    order = Order(
-        reference=_generate_order_ref(),
-        customer_id=customer_id,
-        created_by_user_id=created_by_user_id,
-        promotion_id=promotion_id,
-        channel=payload.channel,
-        status=OrderStatus.NEW,
-        reception_mode=payload.reception_mode,
-        requested_datetime=payload.requested_datetime,
-        requested_slot=payload.requested_slot,
-        special_instructions=payload.special_instructions,
-        is_guest_order=is_guest_order,
-        guest_access_token=guest_token,
-        subtotal_amount=subtotal,
-        discount_amount=discount_amount,
-        delivery_fee=delivery_fee,
-        total_amount=total_amount,
-        paid_amount=Decimal("0.00"),
-        balance_due=total_amount,
-        items=order_items,
-    )
-
-    if payload.reception_mode == ReceptionMode.DELIVERY and payload.delivery is not None:
-        order.delivery = Delivery(
-            zone_id=resolved_zone_id,
-            recipient_name=payload.delivery.recipient_name,
-            recipient_phone=payload.delivery.recipient_phone,
-            address=payload.delivery.address,
-            zone=resolved_zone_name,
-            destination_latitude=payload.delivery.destination_latitude,
-            destination_longitude=payload.delivery.destination_longitude,
-            instructions=payload.delivery.instructions,
-            fee=delivery_fee,
-            scheduled_at=payload.delivery.scheduled_at,
-            delivery_pin=tracking_service.generate_delivery_pin(),
+    order: Order | None = None
+    for _ in range(5):
+        candidate = Order(
+            reference=_generate_order_ref(),
+            customer_id=customer_id,
+            created_by_user_id=created_by_user_id,
+            promotion_id=promotion_id,
+            channel=payload.channel,
+            status=OrderStatus.NEW,
+            reception_mode=payload.reception_mode,
+            requested_datetime=payload.requested_datetime,
+            requested_slot=payload.requested_slot,
+            special_instructions=payload.special_instructions,
+            is_guest_order=is_guest_order,
+            guest_access_token=guest_token,
+            subtotal_amount=subtotal,
+            discount_amount=discount_amount,
+            delivery_fee=delivery_fee,
+            total_amount=total_amount,
+            paid_amount=Decimal("0.00"),
+            balance_due=total_amount,
+            items=order_items,
         )
+        if payload.reception_mode == ReceptionMode.DELIVERY and payload.delivery is not None:
+            safe_zone_label = resolved_zone_name[:100] if resolved_zone_name else None
+            candidate.delivery = Delivery(
+                zone_id=resolved_zone_id,
+                recipient_name=payload.delivery.recipient_name,
+                recipient_phone=payload.delivery.recipient_phone,
+                address=payload.delivery.address,
+                zone=safe_zone_label,
+                destination_latitude=payload.delivery.destination_latitude,
+                destination_longitude=payload.delivery.destination_longitude,
+                instructions=payload.delivery.instructions,
+                fee=delivery_fee,
+                scheduled_at=payload.delivery.scheduled_at,
+                delivery_pin=tracking_service.generate_delivery_pin(),
+            )
+        try:
+            with db.begin_nested():
+                db.add(candidate)
+                db.flush()
+            order = candidate
+            break
+        except IntegrityError:
+            continue
 
-    db.add(order)
-    db.flush()
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Impossible de générer une référence unique pour la commande, veuillez réessayer",
+        )
 
     # Déduction optionnelle du crédit portefeuille interne (interdite en mode invité)
     if payload.use_wallet_credit and not is_guest_order:
@@ -329,14 +384,15 @@ def create_order(
 
     if payload.session_id and payload.session_id.strip():
         cleaned_session = payload.session_id.strip()
-        db.execute(
-            update(UserBehaviorEvent)
-            .where(
-                UserBehaviorEvent.session_id == cleaned_session,
-                UserBehaviorEvent.customer_id.is_(None),
+        if link_anonymous_session:
+            db.execute(
+                update(UserBehaviorEvent)
+                .where(
+                    UserBehaviorEvent.session_id == cleaned_session,
+                    UserBehaviorEvent.customer_id.is_(None),
+                )
+                .values(customer_id=customer_id)
             )
-            .values(customer_id=customer_id)
-        )
         db.add(
             UserBehaviorEvent(
                 session_id=cleaned_session,
@@ -344,7 +400,7 @@ def create_order(
                 event_type=BehaviorEventType.ORDER_COMPLETED,
                 promotion_id=promotion_id,
                 page_path="/checkout",
-                metadata_json=f'{{"order_reference": "{order.reference}"}}',
+                metadata_json=json.dumps({"order_reference": order.reference}),
             )
         )
 
@@ -367,11 +423,23 @@ def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
     """Crée une commande web sans compte utilisateur et rattache ou crée une fiche client CRM."""
     normalized_phone = normalize_phone(payload.guest_phone)
     customer = db.scalar(select(Customer).where(Customer.phone == normalized_phone))
+    is_new_guest_customer = customer is None
+    if customer is not None:
+        if not customer.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Ce compte client est désactivé",
+            )
+        if customer.password_hash is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Un compte client existe déjà pour ce numéro. Veuillez vous connecter pour commander.",
+            )
     if customer is None:
         guest_email = str(payload.guest_email).strip().lower() if payload.guest_email else None
         if guest_email and db.scalar(select(Customer).where(func.lower(Customer.email) == guest_email)) is not None:
             guest_email = None
-        customer = Customer(
+        new_customer = Customer(
             first_name=payload.guest_first_name.strip(),
             last_name=payload.guest_last_name.strip(),
             phone=normalized_phone,
@@ -379,8 +447,29 @@ def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
             password_hash=None,
             is_active=True,
         )
-        db.add(customer)
-        db.flush()
+        try:
+            with db.begin_nested():
+                db.add(new_customer)
+                db.flush()
+            customer = new_customer
+        except IntegrityError:
+            customer = db.scalar(select(Customer).where(Customer.phone == normalized_phone))
+            is_new_guest_customer = False
+            if customer is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Conflit lors de la création de la fiche client invité, veuillez réessayer",
+                )
+            if not customer.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Ce compte client est désactivé",
+                )
+            if customer.password_hash is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Un compte client existe déjà pour ce numéro. Veuillez vous connecter pour commander.",
+                )
 
     order_payload = OrderCreate(
         customer_id=customer.id,
@@ -402,6 +491,8 @@ def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
         customer_id=customer.id,
         created_by_user_id=None,
         is_guest_order=True,
+        require_delivery_zone_if_configured=True,
+        link_anonymous_session=is_new_guest_customer,
     )
 
 
@@ -485,6 +576,10 @@ def _handle_order_cancellation_side_effects(
     order.paid_amount = Decimal("0.00")
     order.balance_due = Decimal("0.00")
 
+    # Clôture en échec de la livraison associée afin d'éviter toute tournée orpheline
+    if order.delivery is not None and order.delivery.status != DeliveryStatus.DELIVERED:
+        order.delivery.status = DeliveryStatus.FAILED
+
     # Réintégration optionnelle des matières premières si la commande avait déjà été déstockée
     if restock_on_cancel and old_status == OrderStatus.IN_PREPARATION:
         deduction_reason = f"Production commande {order.reference}"
@@ -521,6 +616,7 @@ def transition_order_status(
     staff_user_id: int | None,
     auto_deduct_stock: bool = False,
     restock_on_cancel: bool = False,
+    staff_role_codes: set[str] | frozenset[str] | None = None,
 ) -> Order:
     """Fait évoluer le statut d'une commande selon la machine à états et gère stock, promo et paiements."""
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
@@ -530,11 +626,34 @@ def transition_order_status(
     if new_status == order.status:
         return order
 
+    if staff_role_codes is not None and not (staff_role_codes & _FULL_TRANSITION_ROLES):
+        if new_status not in _PRODUCTION_ALLOWED_TARGET_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Votre rôle ne permet d'effectuer que les transitions d'atelier",
+            )
+
     allowed = ALLOWED_STATUS_TRANSITIONS.get(order.status, set())
     if new_status not in allowed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Transition de statut interdite : {order.status.value} vers {new_status.value}",
+        )
+
+    if (
+        order.status == OrderStatus.READY
+        and new_status == OrderStatus.DELIVERED_OR_PICKED_UP
+        and order.reception_mode == ReceptionMode.DELIVERY
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Une commande en livraison doit passer par le statut en livraison avant d'être marquée livrée",
+        )
+
+    if new_status == OrderStatus.COMPLETED and order.balance_due > Decimal("0.00"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de clôturer une commande tant que le solde restant dû n'est pas réglé",
         )
 
     if auto_deduct_stock and new_status == OrderStatus.IN_PREPARATION:

@@ -35,7 +35,7 @@ def validate_safe_image_url(url: str | None) -> str | None:
         return None
 
     media_prefix = settings.MEDIA_URL_PREFIX.rstrip("/") + "/"
-    if cleaned.startswith(media_prefix):
+    if cleaned.startswith(media_prefix) or cleaned.startswith("/api/media/private/"):
         if ".." in cleaned or "\\" in cleaned:
             raise ValueError("Chemin média invalide")
         return cleaned

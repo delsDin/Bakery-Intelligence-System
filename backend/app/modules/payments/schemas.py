@@ -26,7 +26,7 @@ class PaymentUpdate(BaseModel):
 
 
 class PaymentOut(BaseModel):
-    """Représentation complète d'un paiement enregistré."""
+    """Représentation complète d'un paiement enregistré (usage interne staff)."""
 
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -40,6 +40,23 @@ class PaymentOut(BaseModel):
     provider_transaction_id: str | None = None
     checkout_url: str | None = None
     provider_error: str | None = None
+    paid_at: datetime
+
+
+class PaymentPublicOut(BaseModel):
+    """Représentation publique d'un paiement sans diagnostics internes fournisseur."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    reference: str
+    order_id: int
+    amount: Decimal
+    method: PaymentMethod
+    status: PaymentStatus
+    external_reference: str | None
+    provider_name: str | None = None
+    provider_transaction_id: str | None = None
+    checkout_url: str | None = None
     paid_at: datetime
 
 
