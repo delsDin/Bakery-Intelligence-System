@@ -4032,6 +4032,54 @@
         }
       }
     },
+    "/api/orders/customer/mine/{order_id}/cancel": {
+      "post": {
+        "tags": [
+          "Commandes"
+        ],
+        "summary": "Cancel My Order",
+        "description": "Permet au client authentifié d'annuler sa commande tant qu'elle est nouvelle ou confirmée.",
+        "operationId": "cancel_my_order_api_orders_customer_mine__order_id__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderCustomerOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orders": {
       "post": {
         "tags": [
@@ -4083,7 +4131,7 @@
           "Commandes"
         ],
         "summary": "List Orders",
-        "description": "Liste les commandes pour le personnel avec filtres optionnels.",
+        "description": "Liste les commandes pour le personnel avec filtres combinables et en-tête X-Total-Count.",
         "operationId": "list_orders_api_orders_get",
         "security": [
           {
@@ -4137,6 +4185,83 @@
                 }
               ],
               "title": "Customer Id"
+            }
+          },
+          {
+            "name": "reception_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ReceptionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reception Mode"
+            }
+          },
+          {
+            "name": "unpaid_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Unpaid Only"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date From"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date To"
             }
           },
           {
@@ -4215,6 +4340,64 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orders/{order_id}/quote": {
+      "patch": {
+        "tags": [
+          "Commandes"
+        ],
+        "summary": "Quote Order",
+        "description": "Fixe le prix des articles sur mesure d'une commande et recalcule le solde dû.",
+        "operationId": "quote_order_api_orders__order_id__quote_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderQuoteUpdate"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -11633,6 +11816,63 @@
         "title": "CourierUpdate",
         "description": "Données de mise à jour partielle d'un livreur."
       },
+      "CustomItemQuoteInput": {
+        "properties": {
+          "order_item_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Order Item Id"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Unit Price"
+          },
+          "unit_cost_snapshot": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Cost Snapshot"
+          },
+          "options_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_item_id",
+          "unit_price"
+        ],
+        "title": "CustomItemQuoteInput",
+        "description": "Tarification unitaire d'une ligne de commande sur mesure avant production."
+      },
       "CustomerAddressCreate": {
         "properties": {
           "label": {
@@ -16351,6 +16591,25 @@
         ],
         "title": "OrderOut",
         "description": "Vue commande complète destinée au personnel autorisé."
+      },
+      "OrderQuoteUpdate": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CustomItemQuoteInput"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OrderQuoteUpdate",
+        "description": "Demande de chiffrage des lignes sur mesure d'une commande en attente."
       },
       "OrderStatus": {
         "type": "string",

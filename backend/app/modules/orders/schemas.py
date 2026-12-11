@@ -143,6 +143,30 @@ class OrderStatusUpdate(BaseModel):
     restock_on_cancel: bool = False
 
 
+class CustomItemQuoteInput(BaseModel):
+    """Tarification unitaire d'une ligne de commande sur mesure avant production."""
+
+    order_item_id: int = Field(gt=0)
+    unit_price: Decimal = Field(ge=0, le=Decimal("10000000.00"))
+    unit_cost_snapshot: Decimal | None = Field(default=None, ge=0, le=Decimal("10000000.00"))
+    options_summary: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("options_summary")
+    @classmethod
+    def clean_options_summary(cls, value: str | None) -> str | None:
+        """Nettoie les espaces superflus du résumé des spécifications sur mesure."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class OrderQuoteUpdate(BaseModel):
+    """Demande de chiffrage des lignes sur mesure d'une commande en attente."""
+
+    items: list[CustomItemQuoteInput] = Field(min_length=1, max_length=50)
+
+
 class OrderItemPublicOut(BaseModel):
     """Ligne de commande exposée au client ou visiteur sans coût interne de fabrication."""
 

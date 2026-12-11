@@ -7,7 +7,7 @@ production.
 """
 
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import secrets
@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.modules import module_registry
 from app.core.security import normalize_phone
 from app.models import (
     AuditLog,
@@ -41,7 +42,7 @@ from app.models import (
     StockMovementType,
     UserBehaviorEvent,
 )
-from app.modules.orders.schemas import GuestOrderCreate, OrderCreate
+from app.modules.orders.schemas import GuestOrderCreate, OrderCreate, OrderQuoteUpdate
 from app.modules.customers import notification_service
 from app.modules.deliveries import service as tracking_service
 from app.modules.referrals import service as referral_service
@@ -95,6 +96,29 @@ def _ensure_aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _parse_shop_closures(shop_cfg: ShopSettings) -> tuple[set[int], set[date]]:
+    """Extrait les jours de fermeture hebdomadaires (0..6) et dates exceptionnelles configurés."""
+    closed_weekdays: set[int] = set()
+    if shop_cfg.closed_weekdays:
+        for token in shop_cfg.closed_weekdays.split(","):
+            raw = token.strip()
+            if raw.isdigit():
+                val = int(raw)
+                if 0 <= val <= 6:
+                    closed_weekdays.add(val)
+    closed_dates: set[date] = set()
+    if shop_cfg.closed_dates:
+        for token in shop_cfg.closed_dates.split(","):
+            raw = token.strip()
+            if not raw:
+                continue
+            try:
+                closed_dates.add(date.fromisoformat(raw))
+            except ValueError:
+                continue
+    return closed_weekdays, closed_dates
+
+
 def create_order(
     db: Session,
     payload: OrderCreate,
@@ -115,10 +139,28 @@ def create_order(
             detail="Ce compte client est désactivé",
         )
 
-    if payload.reception_mode == ReceptionMode.DELIVERY and payload.delivery is None:
+    if payload.reception_mode == ReceptionMode.DELIVERY:
+        if not module_registry.is_enabled("deliveries"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le module livraisons est actuellement désactivé",
+            )
+        if payload.delivery is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Les informations de livraison sont obligatoires pour le mode livraison",
+            )
+
+    if (payload.promotion_code or payload.promotion_link_token) and not module_registry.is_enabled("promotions"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Les informations de livraison sont obligatoires pour le mode livraison",
+            detail="Le module promotions est actuellement désactivé",
+        )
+
+    if payload.use_wallet_credit and not is_guest_order and not module_registry.is_enabled("referrals"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le module parrainage et portefeuille est actuellement désactivé",
         )
 
     order_items: list[OrderItem] = []
@@ -179,7 +221,16 @@ def create_order(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Une ou plusieurs options de personnalisation sont invalides",
                 )
+            seen_option_types: set[str] = set()
             for opt in options:
+                norm_opt_type = (opt.option_type or "").strip().lower()
+                if norm_opt_type and norm_opt_type in seen_option_types:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Impossible de sélectionner plusieurs options de même type ({opt.option_type})",
+                    )
+                if norm_opt_type:
+                    seen_option_types.add(norm_opt_type)
                 unit_price += opt.price_delta
                 options_labels.append(f"{opt.option_type}: {opt.name}")
 
@@ -201,9 +252,24 @@ def create_order(
             )
         )
 
-    # Vérification du délai minimum de préparation si une date souhaitée est fournie
+    # Vérification de la date souhaitée : interdiction du passé, jours de fermeture et délai minimum
     if payload.requested_datetime is not None:
+        requested_aware = _ensure_aware(payload.requested_datetime)
+        now_utc = datetime.now(timezone.utc)
+        if requested_aware < now_utc - timedelta(minutes=5):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="La date souhaitée ne peut pas être dans le passé",
+            )
         shop_cfg = db.get(ShopSettings, 1)
+        if shop_cfg is not None:
+            closed_weekdays, closed_dates = _parse_shop_closures(shop_cfg)
+            target_day = requested_aware.date()
+            if target_day.weekday() in closed_weekdays or target_day in closed_dates:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="L'atelier est fermé à la date souhaitée",
+                )
         enforce_delay = (
             (bool(shop_cfg.whatsapp_enforce_min_delay) if shop_cfg is not None else False)
             if payload.channel in (OrderChannel.WHATSAPP, OrderChannel.ATELIER)
@@ -212,8 +278,8 @@ def create_order(
         if enforce_delay:
             shop_min_hours = shop_cfg.min_order_hours if shop_cfg else 0
             required_hours = max(max_product_prep_hours, shop_min_hours)
-            earliest_allowed = datetime.now(timezone.utc) + timedelta(hours=required_hours)
-            if _ensure_aware(payload.requested_datetime) < earliest_allowed:
+            earliest_allowed = now_utc + timedelta(hours=required_hours)
+            if requested_aware < earliest_allowed:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Délai minimum de préparation non respecté ({required_hours} heures requises)",
@@ -382,7 +448,7 @@ def create_order(
             order.wallet_credit_used = wallet_used
             order.balance_due = max(Decimal("0.00"), order.total_amount - wallet_used).quantize(Decimal("0.01"))
 
-    if payload.session_id and payload.session_id.strip():
+    if module_registry.is_enabled("tracking") and payload.session_id and payload.session_id.strip():
         cleaned_session = payload.session_id.strip()
         if link_anonymous_session:
             db.execute(
@@ -496,8 +562,122 @@ def create_guest_order(db: Session, payload: GuestOrderCreate) -> Order:
     )
 
 
+def quote_custom_order_items(
+    db: Session,
+    order_id: int,
+    payload: OrderQuoteUpdate,
+    staff_user_id: int,
+) -> Order:
+    """Chiffre les lignes sur mesure d'une commande et recalcule sous-total, remise et solde."""
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande introuvable")
+    if order.status not in (OrderStatus.NEW, OrderStatus.CONFIRMED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le devis ne peut être modifié que tant que la commande est nouvelle ou confirmée",
+        )
+
+    items_by_id = {item.id: item for item in order.items}
+    seen_ids: set[int] = set()
+    for entry in payload.items:
+        if entry.order_item_id in seen_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Ligne de commande dupliquée dans le devis ({entry.order_item_id})",
+            )
+        seen_ids.add(entry.order_item_id)
+        item = items_by_id.get(entry.order_item_id)
+        if item is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Ligne de commande {entry.order_item_id} introuvable sur cette commande",
+            )
+        if item.product_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"La ligne {entry.order_item_id} correspond à un produit catalogue et ne peut pas être chiffrée sur devis",
+            )
+        unit_price = entry.unit_price.quantize(Decimal("0.01"))
+        item.unit_price = unit_price
+        item.line_total = (unit_price * Decimal(item.quantity)).quantize(Decimal("0.01"))
+        if entry.unit_cost_snapshot is not None:
+            item.unit_cost_snapshot = entry.unit_cost_snapshot.quantize(Decimal("0.01"))
+        if entry.options_summary is not None:
+            item.options_summary = entry.options_summary
+
+    order.subtotal_amount = sum((it.line_total for it in order.items), Decimal("0.00")).quantize(Decimal("0.01"))
+
+    if order.promotion_id is not None:
+        promo = db.get(Promotion, order.promotion_id)
+        if promo is not None and not promo.products:
+            if promo.discount_type == DiscountType.PERCENTAGE:
+                raw_disc = (order.subtotal_amount * promo.discount_value / Decimal("100")).quantize(Decimal("0.01"))
+                order.discount_amount = min(order.subtotal_amount, max(Decimal("0.00"), raw_disc))
+            else:
+                order.discount_amount = min(order.subtotal_amount, promo.discount_value).quantize(Decimal("0.01"))
+
+    order.total_amount = max(
+        Decimal("0.00"),
+        order.subtotal_amount - order.discount_amount + order.delivery_fee,
+    ).quantize(Decimal("0.01"))
+    wallet_used = order.wallet_credit_used or Decimal("0.00")
+    order.balance_due = max(
+        Decimal("0.00"),
+        order.total_amount - wallet_used - order.paid_amount,
+    ).quantize(Decimal("0.01"))
+
+    db.add(
+        AuditLog(
+            user_id=staff_user_id,
+            action="quote_custom_order",
+            entity_type="order",
+            entity_id=str(order.id),
+            details=f"subtotal={order.subtotal_amount}, total={order.total_amount}, balance_due={order.balance_due}",
+        )
+    )
+    db.commit()
+    db.refresh(order)
+    return order
+
+
+def cancel_customer_order(db: Session, order_id: int, customer_id: int) -> Order:
+    """Permet au client propriétaire d'annuler sa commande tant qu'elle n'est pas en production."""
+    order = db.scalar(select(Order).where(Order.id == order_id, Order.customer_id == customer_id))
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande introuvable")
+    if order.status not in (OrderStatus.NEW, OrderStatus.CONFIRMED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cette commande ne peut plus être annulée directement, veuillez contacter l'atelier",
+        )
+    return transition_order_status(
+        db=db,
+        order_id=order.id,
+        new_status=OrderStatus.CANCELLED,
+        staff_user_id=None,
+    )
+
+
 def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: int | None) -> None:
     """Déduit atomiquement les ingrédients des recettes d'une commande mise en production."""
+    already_deducted = (
+        db.scalar(
+            select(StockMovement.id)
+            .where(
+                StockMovement.movement_type == StockMovementType.OUT,
+                or_(
+                    StockMovement.order_id == order.id,
+                    StockMovement.reason == f"Production commande {order.reference}",
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    if already_deducted:
+        return
+
     required_by_ingredient: dict[int, Decimal] = defaultdict(lambda: Decimal("0.000"))
 
     for item in order.items:
@@ -531,6 +711,7 @@ def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: i
             StockMovement(
                 ingredient_id=ingredient.id,
                 user_id=staff_user_id,
+                order_id=order.id,
                 movement_type=StockMovementType.OUT,
                 quantity=required_qty,
                 reason=f"Production commande {order.reference}",
@@ -581,32 +762,56 @@ def _handle_order_cancellation_side_effects(
         order.delivery.status = DeliveryStatus.FAILED
 
     # Réintégration optionnelle des matières premières si la commande avait déjà été déstockée
-    if restock_on_cancel and old_status == OrderStatus.IN_PREPARATION:
-        deduction_reason = f"Production commande {order.reference}"
-        out_movements = list(
-            db.scalars(
-                select(StockMovement).where(
-                    StockMovement.movement_type == StockMovementType.OUT,
-                    StockMovement.reason == deduction_reason,
+    if (
+        restock_on_cancel
+        and old_status == OrderStatus.IN_PREPARATION
+        and module_registry.is_enabled("production_inventory")
+    ):
+        restock_reason = f"Réintégration annulation {order.reference}"
+        already_restocked = (
+            db.scalar(
+                select(StockMovement.id)
+                .where(
+                    StockMovement.movement_type == StockMovementType.ADJUSTMENT,
+                    or_(
+                        StockMovement.order_id == order.id,
+                        StockMovement.reason == restock_reason,
+                    ),
                 )
-            ).all()
+                .limit(1)
+            )
+            is not None
         )
-        for mv in out_movements:
-            ingredient = db.scalar(
-                select(Ingredient).where(Ingredient.id == mv.ingredient_id).with_for_update()
+        if not already_restocked:
+            deduction_reason = f"Production commande {order.reference}"
+            out_movements = list(
+                db.scalars(
+                    select(StockMovement).where(
+                        StockMovement.movement_type == StockMovementType.OUT,
+                        or_(
+                            StockMovement.order_id == order.id,
+                            StockMovement.reason == deduction_reason,
+                        ),
+                    )
+                ).all()
             )
-            if ingredient is None:
-                continue
-            ingredient.current_stock += mv.quantity
-            db.add(
-                StockMovement(
-                    ingredient_id=ingredient.id,
-                    user_id=staff_user_id,
-                    movement_type=StockMovementType.ADJUSTMENT,
-                    quantity=mv.quantity,
-                    reason=f"Réintégration annulation {order.reference}",
+            for mv in out_movements:
+                ingredient = db.scalar(
+                    select(Ingredient).where(Ingredient.id == mv.ingredient_id).with_for_update()
                 )
-            )
+                if ingredient is None:
+                    continue
+                ingredient.current_stock += mv.quantity
+                db.add(
+                    StockMovement(
+                        ingredient_id=ingredient.id,
+                        user_id=staff_user_id,
+                        order_id=order.id,
+                        movement_type=StockMovementType.ADJUSTMENT,
+                        quantity=mv.quantity,
+                        reason=restock_reason,
+                    )
+                )
 
 
 def transition_order_status(
@@ -617,6 +822,9 @@ def transition_order_status(
     auto_deduct_stock: bool = False,
     restock_on_cancel: bool = False,
     staff_role_codes: set[str] | frozenset[str] | None = None,
+    *,
+    commit: bool = True,
+    allow_delivery_direct_complete: bool = False,
 ) -> Order:
     """Fait évoluer le statut d'une commande selon la machine à états et gère stock, promo et paiements."""
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
@@ -641,7 +849,8 @@ def transition_order_status(
         )
 
     if (
-        order.status == OrderStatus.READY
+        not allow_delivery_direct_complete
+        and order.status == OrderStatus.READY
         and new_status == OrderStatus.DELIVERED_OR_PICKED_UP
         and order.reception_mode == ReceptionMode.DELIVERY
     ):
@@ -657,11 +866,16 @@ def transition_order_status(
         )
 
     if auto_deduct_stock and new_status == OrderStatus.IN_PREPARATION:
+        if not module_registry.is_enabled("production_inventory"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le module production et stocks est actuellement désactivé",
+            )
         _deduct_order_recipe_ingredients(db, order, staff_user_id)
 
     old_status = order.status
     order.status = new_status
-    if new_status == OrderStatus.COMPLETED:
+    if new_status == OrderStatus.COMPLETED and module_registry.is_enabled("referrals"):
         referral_service.process_referral_reward_on_order_completed(db, order)
     elif new_status in (OrderStatus.CANCELLED, OrderStatus.REFUSED):
         _handle_order_cancellation_side_effects(
@@ -685,6 +899,9 @@ def transition_order_status(
         )
     )
     notification_service.notify_order_status_changed(db, order, new_status)
-    db.commit()
-    db.refresh(order)
+    if commit:
+        db.commit()
+        db.refresh(order)
+    else:
+        db.flush()
     return order
