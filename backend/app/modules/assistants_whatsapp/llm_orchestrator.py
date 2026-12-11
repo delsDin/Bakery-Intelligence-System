@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.http_client import post_json
+from app.core.modules import module_registry
 from app.models import AssistantSession, Customer, DeliveryZone, Product, ProductOption, Promotion, ShopSettings, User
 from app.modules.assistants_whatsapp import (
     actions_service,
@@ -452,19 +453,23 @@ def _build_grounded_system_prompt(
         f"{FRENCH_WEEKDAY_NAMES[now_local.weekday()]} {now_local.strftime('%d/%m/%Y à %Hh%M')} (heure locale Bénin)"
     )
 
-    promos = list(
-        db.scalars(
-            select(Promotion)
-            .where(
-                Promotion.is_public.is_(True),
-                Promotion.is_active.is_(True),
-                Promotion.start_date <= now,
-                Promotion.end_date >= now,
-                or_(Promotion.max_uses.is_(None), Promotion.current_uses < Promotion.max_uses),
-            )
-            .order_by(Promotion.end_date.asc())
-            .limit(5)
-        ).all()
+    promos = (
+        list(
+            db.scalars(
+                select(Promotion)
+                .where(
+                    Promotion.is_public.is_(True),
+                    Promotion.is_active.is_(True),
+                    Promotion.start_date <= now,
+                    Promotion.end_date >= now,
+                    or_(Promotion.max_uses.is_(None), Promotion.current_uses < Promotion.max_uses),
+                )
+                .order_by(Promotion.end_date.asc())
+                .limit(5)
+            ).all()
+        )
+        if module_registry.is_enabled("promotions")
+        else []
     )
     promo_entries: list[str] = []
     for pr in promos:

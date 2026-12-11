@@ -5,7 +5,7 @@ Ce document recense de manière exhaustive **l'ensemble des fonctionnalités int
 ## 1. Architecture modulaire, manifeste et permissions RBAC
 
 1. **Manifeste déclaratif optionnel** (`backend/app/modules/promotions/manifest.py`) : module nommé `promotions`, marqué `required=False`, dépendant de `catalog` et `orders`, exposant le tag OpenAPI `Promotions`, 1 routeur (`promotions_router`) et 2 permissions granulaires.
-2. **Garde globale d'activation de module** (`router.py`) : toutes les routes de `/api/promotions` portent `dependencies=[Depends(require_module("promotions"))]` (renvoie `403` si le module est désactivé via `DISABLED_MODULES`).
+2. **Garde globale d'activation de module** (`router.py`) : toutes les routes de `/api/promotions` portent `dependencies=[Depends(require_module("promotions"))]` (renvoie `404` si le module est désactivé via `DISABLED_MODULES`). Les assistants client et WhatsApp conditionnent également leur lecture des offres actives à `module_registry.is_enabled("promotions")`.
 3. **Matrice de 2 permissions RBAC granulaires** (`backend/app/modules/promotions/permissions.py`) :
    * `promotions:manage` (`admin`) : créer, modifier et supprimer les campagnes promotionnelles.
    * `promotions:stats` (`admin`, `commercial`, `stocks_finances`) : lister l'inventaire back-office (`/admin`), consulter le détail (`/{promotion_id}`) et lire les statistiques commerciales (`/{promotion_id}/stats`).
@@ -61,7 +61,7 @@ Ce document recense de manière exhaustive **l'ensemble des fonctionnalités int
     * `promotion_public_rate_limiter` (`SlidingWindowRateLimiter`, 30 requêtes / 60 s par IP) appliqué sur `GET /api/promotions/link/{token_or_code}` et `POST /api/promotions/validate`.
     * Résolution d'IP via `get_client_ip(request)` respectant `TRUSTED_PROXY_HOSTS` (impossible à contourner par falsification d'en-tête `X-Forwarded-For`).
 15. **Résolution publique de lien promotionnel et suivi dédupliqué** (`GET /api/promotions/link/{token_or_code}`) :
-    * Recherche par `share_token` exact ou `code` insensible à la casse (`func.lower(Promotion.code)`), contrôle de statut actif (`404`), période de validité (`400`) et quota (`400`).
+    * Paramètre de chemin `token_or_code` borné (`1..64` caractères), recherche par `share_token` exact ou `code` insensible à la casse (`func.lower(Promotion.code)`), contrôle de statut actif (`404`), période de validité (`400`) et quota (`400`).
     * Lorsque `tracking` est actif et `session_id` renseigné, enregistre un événement `BehaviorEventType.PROMO_LINK_VISIT` (lié au client connecté si authentifié) avec déduplication sur fenêtre glissante de 60 secondes pour un même couple `(session_id, promotion_id)`.
 
 ## 5. Simulation de panier alignée sur le moteur de commande
@@ -86,11 +86,13 @@ Ce document recense de manière exhaustive **l'ensemble des fonctionnalités int
     * Valide l'existence de tous les `product_ids` en une seule requête (`404` si un identifiant est absent).
     * Capture toute `IntegrityError` concurrente avec `rollback` et réponse `409 Conflict` ; journalise `create_promotion` dans `AuditLog`.
 20. **Mise à jour partielle et verrouillage après première utilisation** (`PATCH /api/promotions/{promotion_id}`, `promotions:manage`) :
+    * Verrou SQL `.with_for_update()` sur la ligne `promotions` pour éliminer toute course concurrente (`TOCTOU`) avec une création de commande.
     * Autorise la modification de `code`, `share_token`, `discount_type` et `discount_value` tant que `current_uses == 0` et qu'aucune commande en base ne référence la promotion ; renvoie `409 Conflict` après la première utilisation.
+    * Refuse (`400`) toute mise à jour qui supprimerait simultanément `code` et `share_token` (une promotion doit conserver au moins un identifiant applicable).
     * Vérifie l'unicité de `code` (insensible à la casse) et `share_token` hors promotion courante (`409`), la règle `percentage <= 100` sur la combinaison finale (`400`), la cohérence UTC `end_date > start_date` (`400`) et `max_uses >= current_uses` (`400`).
     * Synchronise `promo.products` par différentiel après vérification d'existence (`404`) pour éviter les conflits d'unicité ORM, journalise `update_promotion` dans `AuditLog`, et capture `IntegrityError` (`409`).
 21. **Suppression sécurisée** (`DELETE /api/promotions/{promotion_id}`, `promotions:manage`) :
-    * Autorisée uniquement si la promotion n'a jamais été utilisée ni liée à une commande (`409 Conflict` sinon, invitant à la désactivation via `is_active=false`).
+    * Verrou SQL `.with_for_update()`, autorisée uniquement si la promotion n'a jamais été utilisée ni liée à une commande (`409 Conflict` sinon, invitant à la désactivation via `is_active=false`).
     * Détache explicitement les événements `UserBehaviorEvent.promotion_id` (`NULL`), supprime la campagne (et ses lignes `promotion_products` en cascade), enregistre `delete_promotion` dans `AuditLog`, et retourne `204 No Content`.
 22. **Nettoyage sûr des bannières orphelines** (`service.py`) :
     * Après commit d'un `PATCH` remplaçant/effaçant `image_url` ou d'un `DELETE`, extrait le nom WebP uniquement si l'URL correspond à un fichier géré `promotions/<16..32 hex>.webp`.

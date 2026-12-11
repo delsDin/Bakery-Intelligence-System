@@ -165,6 +165,14 @@ def get_promotion_or_404(db: Session, promotion_id: int) -> Promotion:
     return promo
 
 
+def _get_promotion_for_update_or_404(db: Session, promotion_id: int) -> Promotion:
+    """Verrouille en écriture (FOR UPDATE) une promotion existante ou lève une erreur 404."""
+    promo = db.scalar(select(Promotion).where(Promotion.id == promotion_id).with_for_update())
+    if promo is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Promotion introuvable")
+    return promo
+
+
 def create_promotion(
     db: Session,
     payload: PromotionCreate,
@@ -219,8 +227,8 @@ def update_promotion(
     *,
     admin_user_id: int,
 ) -> Promotion:
-    """Met à jour une promotion, protège les champs financiers après usage et nettoie l'ancienne bannière."""
-    promo = get_promotion_or_404(db, promotion_id)
+    """Met à jour une promotion sous verrou SQL, protège les champs financiers et nettoie la bannière."""
+    promo = _get_promotion_for_update_or_404(db, promotion_id)
     old_image_url = promo.image_url
 
     data = payload.model_dump(exclude_unset=True, exclude={"product_ids"})
@@ -259,6 +267,12 @@ def update_promotion(
 
     for field, value in data.items():
         setattr(promo, field, value)
+
+    if promo.code is None and promo.share_token is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Une promotion doit conserver au moins un code promo ou un lien de partage",
+        )
 
     if promo.discount_type == DiscountType.PERCENTAGE and promo.discount_value > Decimal("100"):
         raise HTTPException(
@@ -320,8 +334,8 @@ def delete_promotion(
     *,
     admin_user_id: int,
 ) -> None:
-    """Supprime définitivement une promotion jamais utilisée et nettoie sa bannière orpheline."""
-    promo = get_promotion_or_404(db, promotion_id)
+    """Supprime sous verrou SQL une promotion jamais utilisée et nettoie sa bannière orpheline."""
+    promo = _get_promotion_for_update_or_404(db, promotion_id)
     if _has_promotion_usage(db, promo):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

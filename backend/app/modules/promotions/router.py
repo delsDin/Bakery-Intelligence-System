@@ -1,6 +1,6 @@
 """Endpoints REST du module promotions, coupons et liens partageables."""
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_optional_customer, require_permission
@@ -63,8 +63,8 @@ def list_admin_promotions(
 
 @router.get("/link/{token_or_code}", response_model=PromotionLinkOut)
 def resolve_promotion_link(
-    token_or_code: str,
     request: Request,
+    token_or_code: str = Path(..., min_length=1, max_length=64),
     session_id: str | None = Query(default=None, max_length=100),
     db: Session = Depends(get_db),
     customer: Customer | None = Depends(get_optional_customer),

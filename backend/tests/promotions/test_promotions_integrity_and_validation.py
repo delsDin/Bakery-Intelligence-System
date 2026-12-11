@@ -600,25 +600,51 @@ def test_promotion_edge_cases_cleanup_filters_and_conflict_handling(client, monk
         ).status_code
         == 422
     )
-    patch_blank = client.patch(
-        f"/api/promotions/{promo_id}",
-        headers=admin_headers,
-        json={"code": "   ", "share_token": "   ", "description": "  Offre nettoyee  "},
-    )
-    assert patch_blank.status_code == 200
-    assert patch_blank.json()["code"] is None
-    assert patch_blank.json()["share_token"] is None
-    assert patch_blank.json()["description"] == "Offre nettoyee"
-
-    # Remettre un code pour tester /validate ciblé non éligible, sans code, et quota atteint
+    # Effacer simultanément code et share_token est refusé (400 : au moins un identifiant requis)
     assert (
         client.patch(
             f"/api/promotions/{promo_id}",
             headers=admin_headers,
-            json={"code": "EDGEONLY"},
+            json={"code": "   ", "share_token": "   "},
         ).status_code
-        == 200
+        == 400
     )
+
+    # Effacer le code seul (share_token conservé) puis remettre un code et effacer share_token fonctionne
+    patch_blank_code = client.patch(
+        f"/api/promotions/{promo_id}",
+        headers=admin_headers,
+        json={"code": "   ", "description": "  Offre nettoyee  "},
+    )
+    assert patch_blank_code.status_code == 200
+    assert patch_blank_code.json()["code"] is None
+    assert patch_blank_code.json()["share_token"] is not None
+    assert patch_blank_code.json()["description"] == "Offre nettoyee"
+
+    # Remettre un code et retirer share_token : valide car code est présent
+    patch_code_only = client.patch(
+        f"/api/promotions/{promo_id}",
+        headers=admin_headers,
+        json={"code": "EDGEONLY", "share_token": "   "},
+    )
+    assert patch_code_only.status_code == 200
+    assert patch_code_only.json()["code"] == "EDGEONLY"
+    assert patch_code_only.json()["share_token"] is None
+
+    # Path token_or_code > 64 caractères rejeté en 422
+    assert client.get("/api/promotions/link/" + ("A" * 65)).status_code == 422
+
+    # Mise à jour et suppression sur promotion inexistante -> 404
+    assert client.patch("/api/promotions/999999", headers=admin_headers, json={"name": "Inexistante"}).status_code == 404
+    assert client.delete("/api/promotions/999999", headers=admin_headers).status_code == 404
+
+    # Module promotions désactivé : routes promo en 404 et assistant client sans fuite de promo
+    monkeypatch.setattr(settings, "DISABLED_MODULES", "promotions")
+    assert client.get("/api/promotions").status_code == 404
+    ast_disabled = client.post("/api/assistant/customer", json={"question": "Avez-vous des promotions en cours ?"})
+    assert ast_disabled.status_code == 200
+    assert ast_disabled.json()["data"]["promotions"] == []
+    monkeypatch.setattr(settings, "DISABLED_MODULES", "")
 
     # Filtre /admin?active_only=true
     adm_active = client.get("/api/promotions/admin", headers=admin_headers, params={"active_only": "true"})
