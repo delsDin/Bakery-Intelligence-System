@@ -23,7 +23,7 @@ LOCAL_TZ = ZoneInfo("Africa/Porto-Novo")
 FRENCH_WEEKDAY_NAMES = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -456,9 +456,11 @@ def _build_grounded_system_prompt(
         db.scalars(
             select(Promotion)
             .where(
+                Promotion.is_public.is_(True),
                 Promotion.is_active.is_(True),
                 Promotion.start_date <= now,
                 Promotion.end_date >= now,
+                or_(Promotion.max_uses.is_(None), Promotion.current_uses < Promotion.max_uses),
             )
             .order_by(Promotion.end_date.asc())
             .limit(5)

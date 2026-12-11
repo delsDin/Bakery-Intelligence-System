@@ -20,7 +20,8 @@ class PromotionCreate(BaseModel):
     end_date: datetime
     max_uses: int | None = Field(default=None, ge=1)
     is_active: bool = True
-    product_ids: list[int] = []
+    is_public: bool = True
+    product_ids: list[int] = Field(default_factory=list)
 
     @field_validator("image_url")
     @classmethod
@@ -45,6 +46,7 @@ class PromotionUpdate(BaseModel):
     end_date: datetime | None = None
     max_uses: int | None = Field(default=None, ge=1)
     is_active: bool | None = None
+    is_public: bool | None = None
     product_ids: list[int] | None = None
 
     @field_validator("image_url")
@@ -53,13 +55,34 @@ class PromotionUpdate(BaseModel):
         return validate_safe_image_url(value)
 
 
-class PromotionOut(BaseModel):
+class PromotionPublicOut(BaseModel):
+    """Vue publique d'une offre promotionnelle active sans compteurs internes."""
+
     model_config = ConfigDict(from_attributes=True)
     id: int
     name: str
     code: str | None
     share_token: str | None = None
     description: str | None
+    image_url: str | None = None
+    discount_type: DiscountType
+    discount_value: Decimal
+    min_order_amount: Decimal
+    start_date: datetime
+    end_date: datetime
+    eligible_product_ids: list[int] = Field(default_factory=list)
+
+
+class PromotionOut(BaseModel):
+    """Représentation complète back-office d'une campagne promotionnelle."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    code: str | None
+    share_token: str | None = None
+    description: str | None
+    image_url: str | None = None
     discount_type: DiscountType
     discount_value: Decimal
     min_order_amount: Decimal
@@ -68,6 +91,8 @@ class PromotionOut(BaseModel):
     max_uses: int | None
     current_uses: int
     is_active: bool
+    is_public: bool = True
+    eligible_product_ids: list[int] = Field(default_factory=list)
 
 
 class PromotionLinkOut(BaseModel):
@@ -78,12 +103,13 @@ class PromotionLinkOut(BaseModel):
     code: str | None
     share_token: str | None
     description: str | None
+    image_url: str | None = None
     discount_type: DiscountType
     discount_value: Decimal
     min_order_amount: Decimal
     start_date: datetime
     end_date: datetime
-    eligible_product_ids: list[int] = []
+    eligible_product_ids: list[int] = Field(default_factory=list)
     share_path: str
 
 

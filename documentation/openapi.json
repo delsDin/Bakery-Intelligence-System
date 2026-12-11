@@ -4828,25 +4828,17 @@
         "tags": [
           "Promotions"
         ],
-        "summary": "List Promotions",
-        "operationId": "list_promotions_api_promotions_get",
+        "summary": "List Public Promotions",
+        "description": "Liste uniquement les offres promotionnelles publiques, actives et non épuisées.",
+        "operationId": "list_public_promotions_api_promotions_get",
         "parameters": [
-          {
-            "name": "active_only",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Active Only"
-            }
-          },
           {
             "name": "skip",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -4858,6 +4850,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -4871,9 +4864,9 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/PromotionOut"
+                    "$ref": "#/components/schemas/PromotionPublicOut"
                   },
-                  "title": "Response List Promotions Api Promotions Get"
+                  "title": "Response List Public Promotions Api Promotions Get"
                 }
               }
             }
@@ -4918,6 +4911,98 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromotionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/promotions/admin": {
+      "get": {
+        "tags": [
+          "Promotions"
+        ],
+        "summary": "List Admin Promotions",
+        "description": "Liste complète des campagnes promotionnelles réservée au personnel autorisé.",
+        "operationId": "list_admin_promotions_api_promotions_admin_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "active_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Active Only"
+            }
+          },
+          {
+            "name": "is_public",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Is Public"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PromotionOut"
+                  },
+                  "title": "Response List Admin Promotions Api Promotions Admin Get"
                 }
               }
             }
@@ -5045,7 +5130,7 @@
           "Promotions"
         ],
         "summary": "Resolve Promotion Link",
-        "description": "Résout un lien de promotion public et journalise optionnellement la visite.",
+        "description": "Résout un lien de promotion public sous limitation de débit et journalise la visite si le suivi est actif.",
         "operationId": "resolve_promotion_link_api_promotions_link__token_or_code__get",
         "security": [
           {
@@ -5110,7 +5195,7 @@
           "Promotions"
         ],
         "summary": "Validate Promotion For Cart",
-        "description": "Valide un code promo ou un lien de promotion sur un panier et estime la remise.",
+        "description": "Valide un code promo ou un lien de promotion sur un panier sous limitation de débit.",
         "operationId": "validate_promotion_for_cart_api_promotions_validate_post",
         "requestBody": {
           "content": {
@@ -19006,13 +19091,17 @@
             "title": "Is Active",
             "default": true
           },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "default": true
+          },
           "product_ids": {
             "items": {
               "type": "integer"
             },
             "type": "array",
-            "title": "Product Ids",
-            "default": []
+            "title": "Product Ids"
           }
         },
         "type": "object",
@@ -19068,6 +19157,17 @@
             ],
             "title": "Description"
           },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
           "discount_type": {
             "$ref": "#/components/schemas/DiscountType"
           },
@@ -19094,8 +19194,7 @@
               "type": "integer"
             },
             "type": "array",
-            "title": "Eligible Product Ids",
-            "default": []
+            "title": "Eligible Product Ids"
           },
           "share_path": {
             "type": "string",
@@ -19162,6 +19261,17 @@
             ],
             "title": "Description"
           },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
           "discount_type": {
             "$ref": "#/components/schemas/DiscountType"
           },
@@ -19201,6 +19311,18 @@
           "is_active": {
             "type": "boolean",
             "title": "Is Active"
+          },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "default": true
+          },
+          "eligible_product_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Eligible Product Ids"
           }
         },
         "type": "object",
@@ -19218,7 +19340,106 @@
           "current_uses",
           "is_active"
         ],
-        "title": "PromotionOut"
+        "title": "PromotionOut",
+        "description": "Représentation complète back-office d'une campagne promotionnelle."
+      },
+      "PromotionPublicOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "share_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Token"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "discount_type": {
+            "$ref": "#/components/schemas/DiscountType"
+          },
+          "discount_value": {
+            "type": "string",
+            "title": "Discount Value"
+          },
+          "min_order_amount": {
+            "type": "string",
+            "title": "Min Order Amount"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Date"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End Date"
+          },
+          "eligible_product_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Eligible Product Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "code",
+          "description",
+          "discount_type",
+          "discount_value",
+          "min_order_amount",
+          "start_date",
+          "end_date"
+        ],
+        "title": "PromotionPublicOut",
+        "description": "Vue publique d'une offre promotionnelle active sans compteurs internes."
       },
       "PromotionStatsOut": {
         "properties": {
@@ -19366,6 +19587,17 @@
               }
             ],
             "title": "Is Active"
+          },
+          "is_public": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Public"
           },
           "product_ids": {
             "anyOf": [

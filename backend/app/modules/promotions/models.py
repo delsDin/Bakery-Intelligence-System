@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 import enum
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -48,10 +48,16 @@ class Promotion(Base, TimestampMixin):
     max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
     current_uses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False, index=True)
 
     products: Mapped[list["PromotionProduct"]] = relationship(
         "PromotionProduct", back_populates="promotion", cascade="all, delete-orphan", lazy="selectin"
     )
+
+    @property
+    def eligible_product_ids(self) -> list[int]:
+        """Retourne les identifiants uniques des produits ciblés par la promotion."""
+        return list(dict.fromkeys(pp.product_id for pp in self.products))
 
 
 class PromotionProduct(Base):

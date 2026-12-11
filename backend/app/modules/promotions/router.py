@@ -1,14 +1,17 @@
+"""Endpoints REST du module promotions, coupons et liens partageables."""
+
 from datetime import datetime, timezone
 from decimal import Decimal
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_optional_customer, require_permission
 from app.core.database import get_db
-from app.core.modules import require_module
+from app.core.modules import module_registry, require_module
+from app.core.rate_limit import get_client_ip, promotion_public_rate_limiter
 from app.modules.promotions.permissions import PROMOTIONS_MANAGE, PROMOTIONS_STATS
 from app.models import (
     AuditLog,
@@ -26,6 +29,7 @@ from app.modules.promotions.schemas import (
     PromotionCreate,
     PromotionLinkOut,
     PromotionOut,
+    PromotionPublicOut,
     PromotionStatsOut,
     PromotionUpdate,
     PromotionValidateOut,
@@ -35,13 +39,38 @@ from app.modules.promotions.schemas import (
 router = APIRouter(prefix="/api/promotions", tags=["Promotions"], dependencies=[Depends(require_module("promotions"))])
 
 
-@router.get("", response_model=list[PromotionOut])
-def list_promotions(
-    active_only: bool = True,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+@router.get("", response_model=list[PromotionPublicOut])
+def list_public_promotions(
+    response: Response,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
+    """Liste uniquement les offres promotionnelles publiques, actives et non épuisées."""
+    now = datetime.now(timezone.utc)
+    base_stmt = select(Promotion).where(
+        Promotion.is_public.is_(True),
+        Promotion.is_active.is_(True),
+        Promotion.start_date <= now,
+        Promotion.end_date >= now,
+        or_(Promotion.max_uses.is_(None), Promotion.current_uses < Promotion.max_uses),
+    )
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
+    return list(db.scalars(base_stmt.order_by(Promotion.id.desc()).offset(skip).limit(limit)).all())
+
+
+@router.get("/admin", response_model=list[PromotionOut])
+def list_admin_promotions(
+    response: Response,
+    active_only: bool = False,
+    is_public: bool | None = None,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(PROMOTIONS_STATS)),
+):
+    """Liste complète des campagnes promotionnelles réservée au personnel autorisé."""
     stmt = select(Promotion)
     if active_only:
         now = datetime.now(timezone.utc)
@@ -50,6 +79,10 @@ def list_promotions(
             Promotion.start_date <= now,
             Promotion.end_date >= now,
         )
+    if is_public is not None:
+        stmt = stmt.where(Promotion.is_public.is_(is_public))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
     return list(db.scalars(stmt.order_by(Promotion.id.desc()).offset(skip).limit(limit)).all())
 
 
@@ -207,13 +240,21 @@ def _resolve_active_promotion(
 @router.get("/link/{token_or_code}", response_model=PromotionLinkOut)
 def resolve_promotion_link(
     token_or_code: str,
+    request: Request,
     session_id: str | None = Query(default=None, max_length=100),
     db: Session = Depends(get_db),
     customer: Customer | None = Depends(get_optional_customer),
 ):
-    """Résout un lien de promotion public et journalise optionnellement la visite."""
+    """Résout un lien de promotion public sous limitation de débit et journalise la visite si le suivi est actif."""
+    rate_key = f"promo_link:{get_client_ip(request)}"
+    promotion_public_rate_limiter.check(
+        rate_key,
+        detail="Trop de tentatives de consultation de lien promotionnel. Veuillez patienter.",
+    )
+    promotion_public_rate_limiter.record_failure(rate_key)
+
     promo = _resolve_active_promotion(db, promotion_link_token=token_or_code)
-    if session_id and session_id.strip():
+    if module_registry.is_enabled("tracking") and session_id and session_id.strip():
         db.add(
             UserBehaviorEvent(
                 session_id=session_id.strip(),
@@ -231,12 +272,13 @@ def resolve_promotion_link(
         code=promo.code,
         share_token=promo.share_token,
         description=promo.description,
+        image_url=promo.image_url,
         discount_type=promo.discount_type,
         discount_value=promo.discount_value,
         min_order_amount=promo.min_order_amount,
         start_date=promo.start_date,
         end_date=promo.end_date,
-        eligible_product_ids=[pp.product_id for pp in promo.products],
+        eligible_product_ids=promo.eligible_product_ids,
         share_path=f"/promo/{promo.share_token or promo.code}",
     )
 
@@ -244,9 +286,17 @@ def resolve_promotion_link(
 @router.post("/validate", response_model=PromotionValidateOut)
 def validate_promotion_for_cart(
     payload: PromotionValidateRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
-    """Valide un code promo ou un lien de promotion sur un panier et estime la remise."""
+    """Valide un code promo ou un lien de promotion sur un panier sous limitation de débit."""
+    rate_key = f"promo_validate:{get_client_ip(request)}"
+    promotion_public_rate_limiter.check(
+        rate_key,
+        detail="Trop de tentatives de validation promotionnelle. Veuillez patienter.",
+    )
+    promotion_public_rate_limiter.record_failure(rate_key)
+
     promo = _resolve_active_promotion(
         db,
         promotion_code=payload.promotion_code,
