@@ -13427,6 +13427,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 1000000.0,
                 "minimum": 0.0
               },
               {
@@ -16248,8 +16249,8 @@
               "type": "integer"
             },
             "type": "array",
-            "title": "Option Ids",
-            "default": []
+            "maxItems": 20,
+            "title": "Option Ids"
           },
           "custom_message": {
             "anyOf": [

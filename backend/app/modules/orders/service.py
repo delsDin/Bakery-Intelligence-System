@@ -580,6 +580,9 @@ def quote_custom_order_items(
 
     items_by_id = {item.id: item for item in order.items}
     seen_ids: set[int] = set()
+    staged_updates: list[tuple[OrderItem, Decimal, Decimal, Decimal | None, str | None]] = []
+    projected_totals: dict[int, Decimal] = {item.id: item.line_total for item in order.items}
+
     for entry in payload.items:
         if entry.order_item_id in seen_ids:
             raise HTTPException(
@@ -599,32 +602,58 @@ def quote_custom_order_items(
                 detail=f"La ligne {entry.order_item_id} correspond à un produit catalogue et ne peut pas être chiffrée sur devis",
             )
         unit_price = entry.unit_price.quantize(Decimal("0.01"))
-        item.unit_price = unit_price
-        item.line_total = (unit_price * Decimal(item.quantity)).quantize(Decimal("0.01"))
-        if entry.unit_cost_snapshot is not None:
-            item.unit_cost_snapshot = entry.unit_cost_snapshot.quantize(Decimal("0.01"))
-        if entry.options_summary is not None:
-            item.options_summary = entry.options_summary
+        line_total = (unit_price * Decimal(item.quantity)).quantize(Decimal("0.01"))
+        projected_totals[item.id] = line_total
+        staged_updates.append(
+            (
+                item,
+                unit_price,
+                line_total,
+                entry.unit_cost_snapshot.quantize(Decimal("0.01")) if entry.unit_cost_snapshot is not None else None,
+                entry.options_summary,
+            )
+        )
 
-    order.subtotal_amount = sum((it.line_total for it in order.items), Decimal("0.00")).quantize(Decimal("0.01"))
+    new_subtotal = sum(projected_totals.values(), Decimal("0.00")).quantize(Decimal("0.01"))
+    new_discount = order.discount_amount
 
     if order.promotion_id is not None:
         promo = db.get(Promotion, order.promotion_id)
         if promo is not None and not promo.products:
-            if promo.discount_type == DiscountType.PERCENTAGE:
-                raw_disc = (order.subtotal_amount * promo.discount_value / Decimal("100")).quantize(Decimal("0.01"))
-                order.discount_amount = min(order.subtotal_amount, max(Decimal("0.00"), raw_disc))
+            if new_subtotal < promo.min_order_amount:
+                new_discount = Decimal("0.00")
+            elif promo.discount_type == DiscountType.PERCENTAGE:
+                raw_disc = (new_subtotal * promo.discount_value / Decimal("100")).quantize(Decimal("0.01"))
+                new_discount = min(new_subtotal, max(Decimal("0.00"), raw_disc))
             else:
-                order.discount_amount = min(order.subtotal_amount, promo.discount_value).quantize(Decimal("0.01"))
+                new_discount = min(new_subtotal, promo.discount_value).quantize(Decimal("0.01"))
 
-    order.total_amount = max(
+    new_total = max(
         Decimal("0.00"),
-        order.subtotal_amount - order.discount_amount + order.delivery_fee,
+        new_subtotal - new_discount + order.delivery_fee,
     ).quantize(Decimal("0.01"))
     wallet_used = order.wallet_credit_used or Decimal("0.00")
+    paid_amount = order.paid_amount or Decimal("0.00")
+    if new_total < (paid_amount + wallet_used):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le nouveau total est inférieur au montant déjà encaissé ou débité du portefeuille",
+        )
+
+    for item, unit_price, line_total, unit_cost, opt_summary in staged_updates:
+        item.unit_price = unit_price
+        item.line_total = line_total
+        if unit_cost is not None:
+            item.unit_cost_snapshot = unit_cost
+        if opt_summary is not None:
+            item.options_summary = opt_summary
+
+    order.subtotal_amount = new_subtotal
+    order.discount_amount = new_discount
+    order.total_amount = new_total
     order.balance_due = max(
         Decimal("0.00"),
-        order.total_amount - wallet_used - order.paid_amount,
+        new_total - wallet_used - paid_amount,
     ).quantize(Decimal("0.01"))
 
     db.add(
@@ -642,14 +671,21 @@ def quote_custom_order_items(
 
 
 def cancel_customer_order(db: Session, order_id: int, customer_id: int) -> Order:
-    """Permet au client propriétaire d'annuler sa commande tant qu'elle n'est pas en production."""
-    order = db.scalar(select(Order).where(Order.id == order_id, Order.customer_id == customer_id))
+    """Permet au client propriétaire d'annuler sa commande tant qu'elle n'est ni payée ni en production."""
+    order = db.scalar(
+        select(Order).where(Order.id == order_id, Order.customer_id == customer_id).with_for_update()
+    )
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commande introuvable")
     if order.status not in (OrderStatus.NEW, OrderStatus.CONFIRMED):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cette commande ne peut plus être annulée directement, veuillez contacter l'atelier",
+        )
+    if (order.paid_amount or Decimal("0.00")) > Decimal("0.00"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Une commande déjà payée ne peut pas être annulée en ligne, veuillez contacter l'atelier pour le remboursement",
         )
     return transition_order_status(
         db=db,

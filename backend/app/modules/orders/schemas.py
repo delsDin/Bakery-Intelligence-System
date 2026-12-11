@@ -17,7 +17,7 @@ class OrderItemCreate(BaseModel):
     custom_product_name: str | None = Field(default=None, max_length=160)
     custom_specifications: str | None = Field(default=None, max_length=1000)
     quantity: int = Field(default=1, ge=1, le=500)
-    option_ids: list[int] = []
+    option_ids: list[int] = Field(default_factory=list, max_length=20)
     custom_message: str | None = Field(default=None, max_length=255)
     reference_image_url: str | None = Field(default=None, max_length=500)
 
@@ -48,7 +48,7 @@ class DeliveryInput(BaseModel):
     destination_latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
     destination_longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
     instructions: str | None = Field(default=None, max_length=1000)
-    fee: Decimal = Field(default=Decimal("0.00"), ge=0)
+    fee: Decimal = Field(default=Decimal("0.00"), ge=0, le=Decimal("1000000.00"))
     scheduled_at: datetime | None = None
 
     @field_validator("recipient_name")

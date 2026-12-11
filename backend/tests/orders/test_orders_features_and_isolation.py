@@ -907,3 +907,74 @@ def test_order_status_edge_cases_and_pending_payment_cancellation(client):
     assert cancelled.json()["payments"][0]["status"] == "annule"
 
 
+def test_quote_overpayment_guard_paid_self_cancel_guard_and_schema_ceilings(client):
+    """Protège contre un devis inférieur au montant payé, l'annulation client payée et les débordements."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    prod_id, _ = _seed_product(client, admin_headers, "guards")
+    h_cust = _register_customer(client, "Salim", "Guards", "+22997920001")
+
+    # 1. Devis inférieur au montant déjà encaissé -> refusé (400) sans corrompre la commande
+    o_custom = client.post(
+        "/api/orders/customer",
+        headers=h_cust,
+        json={"items": [{"product_id": None, "custom_product_name": "Pièce montée", "quantity": 1}]},
+    ).json()
+    item_id = o_custom["items"][0]["id"]
+    assert (
+        client.patch(
+            f"/api/orders/{o_custom['id']}/quote",
+            headers=admin_headers,
+            json={"items": [{"order_item_id": item_id, "unit_price": "30000.00"}]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/payments",
+            headers=admin_headers,
+            json={"order_id": o_custom["id"], "amount": "25000.00", "method": "mobile_money"},
+        ).status_code
+        == 201
+    )
+    low_quote = client.patch(
+        f"/api/orders/{o_custom['id']}/quote",
+        headers=admin_headers,
+        json={"items": [{"order_item_id": item_id, "unit_price": "10000.00"}]},
+    )
+    assert low_quote.status_code == 400
+    still_intact = client.get(f"/api/orders/{o_custom['id']}", headers=admin_headers).json()
+    assert Decimal(still_intact["total_amount"]) == Decimal("30000.00")
+    assert Decimal(still_intact["balance_due"]) == Decimal("5000.00")
+
+    # 2. Annulation autonome client refusée sur commande déjà payée -> 400
+    assert client.post(f"/api/orders/customer/mine/{o_custom['id']}/cancel", headers=h_cust).status_code == 400
+
+    # 3. Plafonds de validation sur fee et option_ids
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={
+                "reception_mode": "livraison",
+                "items": [{"product_id": prod_id, "quantity": 1}],
+                "delivery": {
+                    "recipient_name": "Salim",
+                    "recipient_phone": "+22997920001",
+                    "address": "Cotonou Centre",
+                    "fee": "999999999.00",
+                },
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"items": [{"product_id": prod_id, "quantity": 1, "option_ids": [1] * 21}]},
+        ).status_code
+        == 422
+    )
+
+
+
