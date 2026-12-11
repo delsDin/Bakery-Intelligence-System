@@ -679,11 +679,20 @@ def _deduct_order_recipe_ingredients(db: Session, order: Order, staff_user_id: i
         return
 
     required_by_ingredient: dict[int, Decimal] = defaultdict(lambda: Decimal("0.000"))
+    product_ids = {item.product_id for item in order.items if item.product_id is not None}
+    products_by_id: dict[int, Product] = (
+        {
+            prod.id: prod
+            for prod in db.scalars(select(Product).where(Product.id.in_(product_ids))).all()
+        }
+        if product_ids
+        else {}
+    )
 
     for item in order.items:
         if item.product_id is None:
             continue
-        product = db.get(Product, item.product_id)
+        product = products_by_id.get(item.product_id)
         if product is None or product.recipe is None or product.recipe.yield_quantity <= 0:
             continue
         factor = Decimal(item.quantity) / Decimal(product.recipe.yield_quantity)

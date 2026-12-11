@@ -14,7 +14,18 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.modules import module_registry
-from app.models import StockMovement, StockMovementType, UserBehaviorEvent
+from app.models import (
+    Customer,
+    DiscountType,
+    Payment,
+    PaymentMethod,
+    PaymentStatus,
+    Promotion,
+    ShopSettings,
+    StockMovement,
+    StockMovementType,
+    UserBehaviorEvent,
+)
 
 
 def _login_staff(client, email: str, password: str) -> dict[str, str]:
@@ -512,4 +523,387 @@ def test_optional_module_registry_guards_in_orders(client, monkeypatch):
         ).status_code
         == 400
     )
+
+
+def test_orders_router_filters_and_error_branches(client):
+    """Couvre les filtres combinés, 404 client/staff/invité et validations d'adresse courte."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    prod_id, _ = _seed_product(client, admin_headers, "routererr")
+    h_cust = _register_customer(client, "Rokia", "Router", "+22997870001")
+    cid = client.get("/api/auth/customer/me", headers=h_cust).json()["id"]
+
+    # Invité inconnu / mauvais jeton -> 404
+    assert client.get("/api/orders/guest/CMD-INCONNU-001", params={"token": "jeton_invalide_12345"}).status_code == 404
+    # Détail commande inconnue côté client et staff -> 404
+    assert client.get("/api/orders/customer/mine/999999", headers=h_cust).status_code == 404
+    assert client.get("/api/orders/999999", headers=admin_headers).status_code == 404
+
+    # Création staff sans customer_id (400) et avec customer_id inexistant (404)
+    assert (
+        client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={"items": [{"product_id": prod_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/orders",
+            headers=admin_headers,
+            json={"customer_id": 999999, "items": [{"product_id": prod_id, "quantity": 1}]},
+        ).status_code
+        == 404
+    )
+
+    # Adresse contenant moins de 3 caractères utiles après strip -> 422
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={
+                "reception_mode": "livraison",
+                "items": [{"product_id": prod_id, "quantity": 1}],
+                "delivery": {
+                    "recipient_name": "Rokia",
+                    "recipient_phone": "+22997870001",
+                    "address": " a ",
+                },
+            },
+        ).status_code
+        == 422
+    )
+
+    # Création puis filtrage combiné (status, channel, customer_id, date_to)
+    created = client.post(
+        "/api/orders/customer",
+        headers=h_cust,
+        json={"items": [{"product_id": prod_id, "quantity": 1, "custom_message": None}]},
+    )
+    assert created.status_code == 201
+    future_iso = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    filtered = client.get(
+        "/api/orders",
+        headers=admin_headers,
+        params={"status": "nouvelle", "channel": "web", "customer_id": cid, "date_to": future_iso},
+    )
+    assert filtered.status_code == 200
+    assert len(filtered.json()) == 1
+
+
+def test_order_promotions_wallet_min_delay_and_quote_edge_cases(client):
+    """Couvre les règles promotionnelles, portefeuille, délai préparation, invité email doublon et devis."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    prod1_id, _ = _seed_product(client, admin_headers, "edge1")
+    prod2_id, _ = _seed_product(client, admin_headers, "edge2")
+    h_cust = _register_customer(client, "Benoit", "Edge", "+22997880001")
+    cid = client.get("/api/auth/customer/me", headers=h_cust).json()["id"]
+
+    # Livraison sans bloc delivery (400), sur mesure sans nom (400), option invalide (400)
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"reception_mode": "livraison", "items": [{"product_id": prod1_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"items": [{"product_id": None, "custom_product_name": "  ", "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"items": [{"product_id": prod1_id, "quantity": 1, "option_ids": [999999]}]},
+        ).status_code
+        == 400
+    )
+
+    # Délai minimum de préparation non respecté (min_order_hours=24)
+    assert client.patch("/api/settings", headers=admin_headers, json={"min_order_hours": 24}).status_code == 200
+    too_soon = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"requested_datetime": too_soon, "items": [{"product_id": prod1_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    assert client.patch("/api/settings", headers=admin_headers, json={"min_order_hours": 0}).status_code == 200
+
+    # Promotions : inexistante, épuisée, montant minimum, ciblée mauvais produit, lien valide, globale % et fixe
+    now = datetime.now(timezone.utc)
+    p_max = client.post(
+        "/api/promotions",
+        headers=admin_headers,
+        json={
+            "name": "Max1",
+            "code": "ONCE1",
+            "discount_type": "fixed",
+            "discount_value": "500.00",
+            "max_uses": 1,
+            "start_date": (now - timedelta(days=1)).isoformat(),
+            "end_date": (now + timedelta(days=5)).isoformat(),
+        },
+    ).json()
+    p_min = client.post(
+        "/api/promotions",
+        headers=admin_headers,
+        json={
+            "name": "Min50k",
+            "code": "MIN50K",
+            "discount_type": "fixed",
+            "discount_value": "1000.00",
+            "min_order_amount": "50000.00",
+            "start_date": (now - timedelta(days=1)).isoformat(),
+            "end_date": (now + timedelta(days=5)).isoformat(),
+        },
+    ).json()
+    client.post(
+        "/api/promotions",
+        headers=admin_headers,
+        json={
+            "name": "OnlyProd2",
+            "code": "ONLYP2",
+            "discount_type": "fixed",
+            "discount_value": "1000.00",
+            "product_ids": [prod2_id],
+            "start_date": (now - timedelta(days=1)).isoformat(),
+            "end_date": (now + timedelta(days=5)).isoformat(),
+        },
+    )
+    p_pct = client.post(
+        "/api/promotions",
+        headers=admin_headers,
+        json={
+            "name": "Global10Pct",
+            "code": "GLOB10",
+            "share_token": "lien-glob-10",
+            "discount_type": "percentage",
+            "discount_value": "10.00",
+            "start_date": (now - timedelta(days=1)).isoformat(),
+            "end_date": (now + timedelta(days=5)).isoformat(),
+        },
+    ).json()
+    assert p_max["code"] == "ONCE1" and p_min["code"] == "MIN50K" and p_pct["share_token"] == "lien-glob-10"
+
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"promotion_code": "INEXISTANT", "items": [{"product_id": prod1_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"promotion_code": "MIN50K", "items": [{"product_id": prod1_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"promotion_code": "ONLYP2", "items": [{"product_id": prod1_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+
+    # Utilisation unique de ONCE1 puis 2e tentative rejetée (400), + devis avec promo fixe
+    o_fixed = client.post(
+        "/api/orders/customer",
+        headers=h_cust,
+        json={
+            "promotion_code": "ONCE1",
+            "items": [
+                {"product_id": prod1_id, "quantity": 1},
+                {"product_id": None, "custom_product_name": "Box Sur Mesure", "quantity": 1},
+            ],
+        },
+    )
+    assert o_fixed.status_code == 201
+    assert (
+        client.post(
+            "/api/orders/customer",
+            headers=h_cust,
+            json={"promotion_code": "ONCE1", "items": [{"product_id": prod1_id, "quantity": 1}]},
+        ).status_code
+        == 400
+    )
+    custom_fixed_id = next(i["id"] for i in o_fixed.json()["items"] if i["product_id"] is None)
+    assert (
+        client.patch(
+            f"/api/orders/{o_fixed.json()['id']}/quote",
+            headers=admin_headers,
+            json={"items": [{"order_item_id": custom_fixed_id, "unit_price": "2000.00", "options_summary": None}]},
+        ).status_code
+        == 200
+    )
+
+    # Lien promo en pourcentage + portefeuille + session tracking + devis avec recalcul %
+    gen = client.app.dependency_overrides[get_db]()
+    db = next(gen)
+    try:
+        cust = db.get(Customer, cid)
+        assert cust is not None
+        cust.wallet_balance = Decimal("3000.00")
+        cust.email = "dup.guest@example.com"
+        db.commit()
+    finally:
+        gen.close()
+
+    client.post(
+        "/api/tracking/events",
+        json={"session_id": "sess-wallet-link", "event_type": "page_view", "page_path": "/"},
+    )
+    o_pct = client.post(
+        "/api/orders/customer",
+        headers=h_cust,
+        json={
+            "promotion_link_token": "lien-glob-10",
+            "use_wallet_credit": True,
+            "session_id": "sess-wallet-link",
+            "items": [
+                {"product_id": prod1_id, "quantity": 1},
+                {"product_id": None, "custom_product_name": "Gâteau Devis %", "quantity": 1},
+            ],
+        },
+    )
+    assert o_pct.status_code == 201
+    assert Decimal(o_pct.json()["wallet_credit_used"]) == Decimal("3000.00")
+
+    custom_pct_id = next(i["id"] for i in o_pct.json()["items"] if i["product_id"] is None)
+    # Cas d'erreurs devis : commande inconnue (404), ligne dupliquée (400), ligne inconnue (404)
+    assert (
+        client.patch(
+            "/api/orders/999999/quote",
+            headers=admin_headers,
+            json={"items": [{"order_item_id": custom_pct_id, "unit_price": "1000.00"}]},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.patch(
+            f"/api/orders/{o_pct.json()['id']}/quote",
+            headers=admin_headers,
+            json={
+                "items": [
+                    {"order_item_id": custom_pct_id, "unit_price": "1000.00"},
+                    {"order_item_id": custom_pct_id, "unit_price": "2000.00"},
+                ]
+            },
+        ).status_code
+        == 400
+    )
+    assert (
+        client.patch(
+            f"/api/orders/{o_pct.json()['id']}/quote",
+            headers=admin_headers,
+            json={"items": [{"order_item_id": 999999, "unit_price": "1000.00"}]},
+        ).status_code
+        == 404
+    )
+    q_pct = client.patch(
+        f"/api/orders/{o_pct.json()['id']}/quote",
+        headers=admin_headers,
+        json={"items": [{"order_item_id": custom_pct_id, "unit_price": "2000.00"}]},
+    )
+    assert q_pct.status_code == 200
+    # 8000 + 2000 = 10000 ; remise 10 % = 1000 ; total = 9000 ; wallet 3000 -> balance_due = 6000
+    assert Decimal(q_pct.json()["discount_amount"]) == Decimal("1000.00")
+    assert Decimal(q_pct.json()["balance_due"]) == Decimal("6000.00")
+
+    # Commande invité avec e-mail déjà utilisé par un autre client : création acceptée sans conflit email
+    g_dup_email = client.post(
+        "/api/orders/guest",
+        json={
+            "guest_first_name": "Invité",
+            "guest_last_name": "EmailDup",
+            "guest_phone": "+22997880099",
+            "guest_email": "dup.guest@example.com",
+            "items": [{"product_id": prod1_id, "quantity": 1}],
+        },
+    )
+    assert g_dup_email.status_code == 201
+
+
+def test_order_status_edge_cases_and_pending_payment_cancellation(client):
+    """Couvre 404, idempotence, transition interdite, paiement pending annulé et déstockage sans recette."""
+    admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    prod_id, _ = _seed_product(client, admin_headers, "stedge")
+    h_cust = _register_customer(client, "Lina", "Status", "+22997890001")
+
+    # Dates de fermeture malformées tolérées sans planter le parsing
+    gen = client.app.dependency_overrides[get_db]()
+    db = next(gen)
+    try:
+        cfg = db.get(ShopSettings, 1)
+        if cfg is not None:
+            cfg.closed_dates = " ,pas-une-date,2099-12-31"
+            db.commit()
+    finally:
+        gen.close()
+
+    order = client.post(
+        "/api/orders/customer",
+        headers=h_cust,
+        json={
+            "requested_datetime": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+            "items": [
+                {"product_id": prod_id, "quantity": 1},
+                {"product_id": None, "custom_product_name": "Décoration", "quantity": 1},
+            ],
+        },
+    ).json()
+    oid = order["id"]
+
+    # Commande inconnue (404), idempotence nouvelle -> nouvelle (200), transition interdite nouvelle -> prete (400)
+    assert client.patch("/api/orders/999999/status", headers=admin_headers, json={"status": "confirmee"}).status_code == 404
+    assert client.patch(f"/api/orders/{oid}/status", headers=admin_headers, json={"status": "nouvelle"}).status_code == 200
+    assert client.patch(f"/api/orders/{oid}/status", headers=admin_headers, json={"status": "prete"}).status_code == 400
+
+    # Paiement en attente (PENDING) annulé automatiquement lors de l'annulation commande
+    gen = client.app.dependency_overrides[get_db]()
+    db = next(gen)
+    try:
+        db.add(
+            Payment(
+                reference="PAY-PEND-CANCEL",
+                order_id=oid,
+                amount=Decimal("4000.00"),
+                method=PaymentMethod.MOBILE_MONEY,
+                status=PaymentStatus.PENDING,
+            )
+        )
+        db.commit()
+    finally:
+        gen.close()
+
+    assert client.patch(f"/api/orders/{oid}/status", headers=admin_headers, json={"status": "confirmee"}).status_code == 200
+    assert (
+        client.patch(
+            f"/api/orders/{oid}/status",
+            headers=admin_headers,
+            json={"status": "en_preparation", "auto_deduct_stock": True},
+        ).status_code
+        == 200
+    )
+    cancelled = client.patch(
+        f"/api/orders/{oid}/status",
+        headers=admin_headers,
+        json={"status": "annulee", "restock_on_cancel": True},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["payments"][0]["status"] == "annule"
+
 

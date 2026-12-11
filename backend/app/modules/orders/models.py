@@ -108,7 +108,7 @@ class Order(Base, TimestampMixin):
     paid_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     balance_due: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
 
-    customer: Mapped["Customer"] = relationship("Customer", back_populates="orders", lazy="selectin")
+    customer: Mapped["Customer"] = relationship("Customer", back_populates="orders", lazy="select")
     items: Mapped[list["OrderItem"]] = relationship(
         "OrderItem", back_populates="order", cascade="all, delete-orphan", lazy="selectin"
     )
