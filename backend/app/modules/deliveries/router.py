@@ -43,6 +43,7 @@ from app.modules.deliveries.permissions import (
 )
 from app.modules.deliveries.schemas import CourierDeliveryOut, DeliveryOut, DeliveryUpdate
 from app.modules.deliveries.service import build_tracking_snapshot, tracking_hub
+from app.modules.orders import service as order_service
 
 router = APIRouter(tags=["Livraisons et Suivi GPS"], dependencies=[Depends(require_module("deliveries"))])
 
@@ -343,10 +344,13 @@ async def start_delivery(
         )
 
     delivery.status = DeliveryStatus.IN_TRANSIT
-    if delivery.order is not None:
-        delivery.order.status = OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
-        notification_service.notify_order_status_changed(
-            db, delivery.order, OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
+    if delivery.order is not None and delivery.order.status == OrderStatus.READY:
+        order_service.transition_order_status(
+            db,
+            delivery.order.id,
+            OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
+            staff.id,
+            commit=False,
         )
 
     db.add(
@@ -423,7 +427,20 @@ async def confirm_delivery(
     if payload.proof_image_url:
         delivery.proof_image_url = payload.proof_image_url
 
-    if delivery.order is not None and delivery.order.status not in (
+    if delivery.order is not None and delivery.order.status in (
+        OrderStatus.READY,
+        OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
+    ):
+        order_service.transition_order_status(
+            db,
+            delivery.order.id,
+            OrderStatus.DELIVERED_OR_PICKED_UP,
+            staff.id,
+            commit=False,
+            allow_delivery_direct_complete=True,
+        )
+    elif delivery.order is not None and delivery.order.status not in (
+        OrderStatus.DELIVERED_OR_PICKED_UP,
         OrderStatus.COMPLETED,
         OrderStatus.CANCELLED,
         OrderStatus.REFUSED,

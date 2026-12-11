@@ -43,6 +43,7 @@ from app.models import (
 from app.modules.analytics_ml import ml_service
 from app.modules.assistants_whatsapp import llm_orchestrator
 from app.modules.catalog.service import get_media_root
+from app.modules.orders import service as order_service
 from app.modules.customers import notification_service
 from app.modules.deliveries.service import tracking_hub
 from app.modules.payments import provider_service
@@ -164,7 +165,14 @@ def try_handle_courier_command(
                 "data": {"delivery_id": delivery_id},
             }
         delivery.status = DeliveryStatus.IN_TRANSIT
-        order.status = OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP
+        if order.status == OrderStatus.READY:
+            order_service.transition_order_status(
+                db,
+                order.id,
+                OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
+                staff.id,
+                commit=False,
+            )
         db.add(
             AuditLog(
                 user_id=staff.id,
@@ -173,7 +181,6 @@ def try_handle_courier_command(
                 entity_id=str(delivery.id),
             )
         )
-        notification_service.notify_order_status_changed(db, order, order.status)
         db.commit()
         return {
             "assistant": "staff",
@@ -226,7 +233,24 @@ def try_handle_courier_command(
         delivery.status = DeliveryStatus.DELIVERED
         delivery.confirmed_at = now
         order = db.get(Order, delivery.order_id)
-        if order is not None:
+        if order is not None and order.status in (
+            OrderStatus.READY,
+            OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
+        ):
+            order_service.transition_order_status(
+                db,
+                order.id,
+                OrderStatus.DELIVERED_OR_PICKED_UP,
+                staff.id,
+                commit=False,
+                allow_delivery_direct_complete=True,
+            )
+        elif order is not None and order.status not in (
+            OrderStatus.DELIVERED_OR_PICKED_UP,
+            OrderStatus.COMPLETED,
+            OrderStatus.CANCELLED,
+            OrderStatus.REFUSED,
+        ):
             order.status = OrderStatus.DELIVERED_OR_PICKED_UP
             notification_service.notify_order_status_changed(db, order, order.status)
         db.add(

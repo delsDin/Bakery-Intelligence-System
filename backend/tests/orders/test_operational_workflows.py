@@ -193,10 +193,34 @@ def test_full_operational_workflow(client):
     choco_after = next(i for i in ings_after_prod if i["id"] == ing_id)
     assert choco_after["current_stock"] == "2.500"
 
-    # Finalisation de la commande et déblocage automatique de la récompense fidélité
-    client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": "prete"})
-    client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": "livree_ou_retiree"})
-    client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": "terminee"})
+    # Règlement du solde, passage en livraison et finalisation pour débloquer la fidélité
+    pay = client.post(
+        "/api/payments",
+        headers=admin_headers,
+        json={"order_id": order["id"], "amount": "20000.00", "method": "especes"},
+    )
+    assert pay.status_code == 201
+    assert client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": "prete"}).status_code == 200
+    assert (
+        client.patch(
+            f"/api/orders/{order['id']}/status",
+            headers=admin_headers,
+            json={"status": "en_livraison_ou_retrait"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/orders/{order['id']}/status",
+            headers=admin_headers,
+            json={"status": "livree_ou_retiree"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": "terminee"}).status_code
+        == 200
+    )
 
     loyalty = client.get("/api/engagement/loyalty/me", headers=cust_headers)
     assert loyalty.status_code == 200

@@ -198,13 +198,55 @@
         ]
       }
     },
+    "/api/auth/customer/claim/request": {
+      "post": {
+        "tags": [
+          "Authentification"
+        ],
+        "summary": "Request Customer Phone Claim",
+        "description": "Envoie un code OTP temporaire pour vérifier la possession d'un numéro avant rattachement d'une fiche.",
+        "operationId": "request_customer_phone_claim_api_auth_customer_claim_request_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerClaimRequestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/customer/register": {
       "post": {
         "tags": [
           "Authentification"
         ],
         "summary": "Customer Register",
-        "description": "Crée un compte client ou rattache une fiche existante par numéro de téléphone.",
+        "description": "Crée un compte client ou rattache une fiche existante après vérification OTP du téléphone.",
         "operationId": "customer_register_api_auth_customer_register_post",
         "requestBody": {
           "content": {
@@ -288,7 +330,7 @@
           "Authentification"
         ],
         "summary": "Customer Me",
-        "description": "Retourne le profil du client connecté.",
+        "description": "Retourne le profil du client connecté (sans notes internes du personnel).",
         "operationId": "customer_me_api_auth_customer_me_get",
         "responses": {
           "200": {
@@ -296,7 +338,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerOut"
+                  "$ref": "#/components/schemas/CustomerSelfOut"
                 }
               }
             }
@@ -1073,6 +1115,7 @@
           "Clients"
         ],
         "summary": "List Customers",
+        "description": "Liste paginée et filtrable des clients pour le back-office (jokers LIKE échappés, en-tête X-Total-Count).",
         "operationId": "list_customers_api_customers_get",
         "security": [
           {
@@ -1104,6 +1147,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -1115,6 +1159,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -1152,6 +1197,7 @@
           "Clients"
         ],
         "summary": "Create Customer",
+        "description": "Crée une fiche client avec contrôle d'unicité téléphone/e-mail et journalisation AuditLog.",
         "operationId": "create_customer_api_customers_post",
         "security": [
           {
@@ -1193,11 +1239,37 @@
       }
     },
     "/api/customers/me": {
+      "delete": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Anonymize My Account",
+        "description": "Droit à l'oubli RGPD : anonymise le compte du client connecté et révoque toutes ses sessions.",
+        "operationId": "anonymize_my_account_api_customers_me_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAnonymizeOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
       "patch": {
         "tags": [
           "Clients"
         ],
         "summary": "Update My Profile",
+        "description": "Met à jour le profil du client connecté avec contrôle d'unicité e-mail.",
         "operationId": "update_my_profile_api_customers_me_patch",
         "requestBody": {
           "content": {
@@ -1215,7 +1287,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerOut"
+                  "$ref": "#/components/schemas/CustomerSelfOut"
                 }
               }
             }
@@ -1244,7 +1316,7 @@
           "Clients"
         ],
         "summary": "Get My Recommendations",
-        "description": "Retourne des recommandations personnalisées pour le client connecté.",
+        "description": "Retourne des recommandations personnalisées pour le client connecté (requiert le module analytics_ml).",
         "operationId": "get_my_recommendations_api_customers_me_recommendations_get",
         "security": [
           {
@@ -1299,6 +1371,7 @@
           "Clients"
         ],
         "summary": "List My Addresses",
+        "description": "Liste les adresses enregistrées dans le carnet du client connecté.",
         "operationId": "list_my_addresses_api_customers_me_addresses_get",
         "responses": {
           "200": {
@@ -1327,6 +1400,7 @@
           "Clients"
         ],
         "summary": "Add My Address",
+        "description": "Ajoute une adresse au carnet du client connecté (bascule automatique si is_default=True).",
         "operationId": "add_my_address_api_customers_me_addresses_post",
         "requestBody": {
           "content": {
@@ -1368,11 +1442,68 @@
       }
     },
     "/api/customers/me/addresses/{address_id}": {
+      "patch": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Update My Address",
+        "description": "Met à jour une adresse appartenant au client connecté.",
+        "operationId": "update_my_address_api_customers_me_addresses__address_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Address Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerAddressUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddressOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "Clients"
         ],
         "summary": "Delete My Address",
+        "description": "Supprime une adresse appartenant au client connecté.",
         "operationId": "delete_my_address_api_customers_me_addresses__address_id__delete",
         "security": [
           {
@@ -1413,6 +1544,7 @@
           "Clients"
         ],
         "summary": "Get Customer",
+        "description": "Retourne la fiche complète d'un client avec ses indicateurs d'achat en précision Decimal.",
         "operationId": "get_customer_api_customers__customer_id__get",
         "security": [
           {
@@ -1458,6 +1590,7 @@
           "Clients"
         ],
         "summary": "Update Customer",
+        "description": "Met à jour une fiche client depuis le back-office avec journalisation AuditLog.",
         "operationId": "update_customer_api_customers__customer_id__patch",
         "security": [
           {
@@ -1509,6 +1642,277 @@
         }
       }
     },
+    "/api/customers/{customer_id}/addresses": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Staff List Customer Addresses",
+        "description": "Liste les adresses enregistrées pour un client (accès back-office).",
+        "operationId": "staff_list_customer_addresses_api_customers__customer_id__addresses_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomerAddressOut"
+                  },
+                  "title": "Response Staff List Customer Addresses Api Customers  Customer Id  Addresses Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Staff Add Customer Address",
+        "description": "Ajoute une adresse au carnet d'un client depuis le back-office avec AuditLog.",
+        "operationId": "staff_add_customer_address_api_customers__customer_id__addresses_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerAddressCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddressOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/customers/{customer_id}/addresses/{address_id}": {
+      "patch": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Staff Update Customer Address",
+        "description": "Met à jour une adresse client depuis le back-office avec AuditLog.",
+        "operationId": "staff_update_customer_address_api_customers__customer_id__addresses__address_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          },
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Address Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerAddressUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddressOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Staff Delete Customer Address",
+        "description": "Supprime une adresse client depuis le back-office avec AuditLog.",
+        "operationId": "staff_delete_customer_address_api_customers__customer_id__addresses__address_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          },
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Address Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/customers/{customer_id}/anonymize": {
+      "delete": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Staff Anonymize Customer",
+        "description": "Anonymise définitivement une fiche client depuis le back-office (droit à l'oubli RGPD + AuditLog).",
+        "operationId": "staff_anonymize_customer_api_customers__customer_id__anonymize_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAnonymizeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/notifications/customer/mine": {
       "get": {
         "tags": [
@@ -1529,6 +1933,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -1540,6 +1945,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -1606,7 +2012,7 @@
           "Notifications"
         ],
         "summary": "List Notifications",
-        "description": "Liste paginée et filtrable des notifications pour le suivi back-office.",
+        "description": "Liste paginée et filtrable des notifications (en-tête X-Total-Count ; notifications staff réservées aux admins).",
         "operationId": "list_notifications_api_notifications_get",
         "security": [
           {
@@ -1637,7 +2043,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/NotificationStatus"
                 },
                 {
                   "type": "null"
@@ -1684,6 +2090,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -1695,6 +2102,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -1732,7 +2140,7 @@
           "Notifications"
         ],
         "summary": "Create Notification",
-        "description": "Crée et distribue une notification via le dispatcher multi-canaux.",
+        "description": "Crée et distribue une notification manuelle sous limite de débit, contrôle FK et AuditLog.",
         "operationId": "create_notification_api_notifications_post",
         "security": [
           {
@@ -1779,7 +2187,7 @@
           "Notifications"
         ],
         "summary": "Retry Notification",
-        "description": "Relance l'envoi d'une notification marquée en échec.",
+        "description": "Relance l'envoi d'une notification marquée en échec sous limite de débit, cloisonnement staff et AuditLog.",
         "operationId": "retry_notification_api_notifications__notification_id__retry_post",
         "security": [
           {
@@ -1846,6 +2254,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -1857,6 +2266,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -1894,7 +2304,7 @@
           "Catalogue"
         ],
         "summary": "Create Category",
-        "description": "Crée une nouvelle catégorie de produits.",
+        "description": "Crée une nouvelle catégorie de produits avec vérification d'unicité nom/slug et audit.",
         "operationId": "create_category_api_categories_post",
         "security": [
           {
@@ -1941,7 +2351,7 @@
           "Catalogue"
         ],
         "summary": "Update Category",
-        "description": "Met à jour une catégorie existante.",
+        "description": "Met à jour une catégorie existante en contrôlant l'unicité du nom.",
         "operationId": "update_category_api_categories__category_id__patch",
         "security": [
           {
@@ -1991,6 +2401,45 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Delete Category",
+        "description": "Désactive logiquement une catégorie si aucun produit actif n'y est rattaché.",
+        "operationId": "delete_category_api_categories__category_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Category Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/products": {
@@ -1999,8 +2448,13 @@
           "Catalogue"
         ],
         "summary": "List Products",
-        "description": "Liste les produits du catalogue avec filtres et pagination.",
+        "description": "Liste les produits du catalogue avec filtres, recherche étendue, tri et pagination.",
         "operationId": "list_products_api_products_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "category_id",
@@ -2061,6 +2515,16 @@
             }
           },
           {
+            "name": "include_inactive",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Inactive"
+            }
+          },
+          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -2077,11 +2541,29 @@
             }
           },
           {
+            "name": "sort_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "newest",
+                "price_asc",
+                "price_desc",
+                "name_asc",
+                "featured"
+              ],
+              "type": "string",
+              "default": "newest",
+              "title": "Sort By"
+            }
+          },
+          {
             "name": "skip",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -2093,6 +2575,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -2106,7 +2589,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/ProductOut"
+                    "$ref": "#/components/schemas/ProductPublicOut"
                   },
                   "title": "Response List Products Api Products Get"
                 }
@@ -2171,14 +2654,144 @@
         }
       }
     },
-    "/api/products/{product_id}": {
+    "/api/catalog/admin/products": {
       "get": {
         "tags": [
           "Catalogue"
         ],
-        "summary": "Get Product",
-        "description": "Retourne le détail d'un produit actif.",
-        "operationId": "get_product_api_products__product_id__get",
+        "summary": "Admin List Products",
+        "description": "Liste complète back-office des produits (inclut packaging_cost, produits et options inactifs, et multi-photos).",
+        "operationId": "admin_list_products_api_catalog_admin_products_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          },
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Include Inactive"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "sort_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "newest",
+                "price_asc",
+                "price_desc",
+                "name_asc",
+                "featured"
+              ],
+              "type": "string",
+              "default": "newest",
+              "title": "Sort By"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductOut"
+                  },
+                  "title": "Response Admin List Products Api Catalog Admin Products Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/catalog/admin/products/{product_id}": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Admin Get Product",
+        "description": "Retourne la fiche produit complète pour le formulaire d'édition admin (packaging_cost, options inactives, images).",
+        "operationId": "admin_get_product_api_catalog_admin_products__product_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "product_id",
@@ -2212,13 +2825,99 @@
             }
           }
         }
+      }
+    },
+    "/api/products/by-slug/{slug}": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Get Product By Slug",
+        "description": "Retourne le détail public d'un produit actif à partir de son slug.",
+        "operationId": "get_product_by_slug_api_products_by_slug__slug__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductPublicOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/{product_id}": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Get Product",
+        "description": "Retourne le détail public d'un produit actif (sans coût interne et options actives uniquement).",
+        "operationId": "get_product_api_products__product_id__get",
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductPublicOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       },
       "patch": {
         "tags": [
           "Catalogue"
         ],
         "summary": "Update Product",
-        "description": "Met à jour partiellement une fiche produit et journalise les changements.",
+        "description": "Met à jour partiellement une fiche produit, vérifie la catégorie et nettoie l'ancienne image.",
         "operationId": "update_product_api_products__product_id__patch",
         "security": [
           {
@@ -2256,6 +2955,45 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Delete Product",
+        "description": "Désactive logiquement un produit du catalogue (soft delete) avec journalisation d'audit.",
+        "operationId": "delete_product_api_products__product_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -2387,13 +3125,128 @@
         }
       }
     },
+    "/api/products/{product_id}/options/{option_id}": {
+      "patch": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Update Product Option",
+        "description": "Met à jour une option de personnalisation existante d'un produit.",
+        "operationId": "update_product_option_api_products__product_id__options__option_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "option_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Option Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductOptionUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductOptionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Delete Product Option",
+        "description": "Supprime une option de personnalisation d'un produit.",
+        "operationId": "delete_product_option_api_products__product_id__options__option_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "option_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Option Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media/upload": {
       "post": {
         "tags": [
           "Médias et Galerie"
         ],
         "summary": "Upload Image",
-        "description": "Téléverse et compresse une image en WebP dans le dossier demandé.",
+        "description": "Téléverse et compresse une image en WebP dans un dossier public autorisé.",
         "operationId": "upload_image_api_media_upload_post",
         "security": [
           {
@@ -2454,7 +3307,7 @@
           "Médias et Galerie"
         ],
         "summary": "Upload Delivery Proof",
-        "description": "Téléverse une photo preuve de livraison (compressée en WebP) dans le dossier proofs.",
+        "description": "Téléverse une photo preuve de livraison (compressée en WebP) dans le dossier privé proofs.",
         "operationId": "upload_delivery_proof_api_media_delivery_proof_post",
         "requestBody": {
           "content": {
@@ -2501,7 +3354,7 @@
           "Médias et Galerie"
         ],
         "summary": "Upload Product Image",
-        "description": "Téléverse l'image d'un produit, la compresse en WebP et met à jour product.image_url.",
+        "description": "Téléverse l'image principale d'un produit et maintient la cohérence avec product_images.",
         "operationId": "upload_product_image_api_media_products__product_id__image_post",
         "security": [
           {
@@ -2553,6 +3406,217 @@
         }
       }
     },
+    "/api/media/products/{product_id}/images": {
+      "post": {
+        "tags": [
+          "Médias et Galerie"
+        ],
+        "summary": "Add Product Gallery Image",
+        "description": "Ajoute une photo à la galerie multi-photos d'un produit (0, 1 ou N photos possibles).",
+        "operationId": "add_product_gallery_image_api_media_products__product_id__images_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "alt_text",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Alt Text"
+            }
+          },
+          {
+            "name": "display_order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Display Order"
+            }
+          },
+          {
+            "name": "is_primary",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Is Primary"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_add_product_gallery_image_api_media_products__product_id__images_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductImageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/media/products/{product_id}/images/{image_id}": {
+      "patch": {
+        "tags": [
+          "Médias et Galerie"
+        ],
+        "summary": "Update Product Gallery Image",
+        "description": "Met à jour l'ordre, le texte alternatif ou le statut principal d'une photo produit.",
+        "operationId": "update_product_gallery_image_api_media_products__product_id__images__image_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Image Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductImageUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductImageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Médias et Galerie"
+        ],
+        "summary": "Delete Product Gallery Image",
+        "description": "Supprime une photo produit en base, promeut la suivante, puis supprime le fichier après commit.",
+        "operationId": "delete_product_gallery_image_api_media_products__product_id__images__image_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          },
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media/gallery": {
       "get": {
         "tags": [
@@ -2568,6 +3632,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -2579,6 +3644,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -2618,7 +3684,7 @@
           "Médias et Galerie"
         ],
         "summary": "Get Private Media Object",
-        "description": "Sert un fichier privé (photo modèle sur mesure, preuve de livraison, facture) au personnel authentifié.",
+        "description": "Sert un fichier privé au personnel authentifié selon la matrice RBAC par préfixe.",
         "operationId": "get_private_media_object_api_media_private__key__get",
         "security": [
           {
@@ -2664,7 +3730,7 @@
           "Médias et Galerie"
         ],
         "summary": "Delete Media Image",
-        "description": "Supprime une image précédemment enregistrée dans le stockage média.",
+        "description": "Supprime une image enregistrée, nettoie product_images/image_url et promeut la photo suivante.",
         "operationId": "delete_media_image_api_media__folder___filename__delete",
         "security": [
           {
@@ -2787,7 +3853,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GuestOrderOut"
+                  "$ref": "#/components/schemas/GuestOrderReadOut"
                 }
               }
             }
@@ -2811,6 +3877,7 @@
           "Commandes"
         ],
         "summary": "Create Customer Order",
+        "description": "Crée une commande web pour le client authentifié.",
         "operationId": "create_customer_order_api_orders_customer_post",
         "requestBody": {
           "content": {
@@ -2828,7 +3895,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OrderOut"
+                  "$ref": "#/components/schemas/OrderCustomerOut"
                 }
               }
             }
@@ -2857,6 +3924,7 @@
           "Commandes"
         ],
         "summary": "List My Orders",
+        "description": "Liste les commandes du client authentifié du plus récent au plus ancien.",
         "operationId": "list_my_orders_api_orders_customer_mine_get",
         "security": [
           {
@@ -2870,6 +3938,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -2881,6 +3950,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -2894,7 +3964,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/OrderOut"
+                    "$ref": "#/components/schemas/OrderCustomerOut"
                   },
                   "title": "Response List My Orders Api Orders Customer Mine Get"
                 }
@@ -2920,6 +3990,7 @@
           "Commandes"
         ],
         "summary": "Get My Order Detail",
+        "description": "Retourne le détail d'une commande appartenant au client authentifié.",
         "operationId": "get_my_order_detail_api_orders_customer_mine__order_id__get",
         "security": [
           {
@@ -2943,7 +4014,55 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OrderOut"
+                  "$ref": "#/components/schemas/OrderCustomerOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orders/customer/mine/{order_id}/cancel": {
+      "post": {
+        "tags": [
+          "Commandes"
+        ],
+        "summary": "Cancel My Order",
+        "description": "Permet au client authentifié d'annuler sa commande tant qu'elle est nouvelle ou confirmée.",
+        "operationId": "cancel_my_order_api_orders_customer_mine__order_id__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderCustomerOut"
                 }
               }
             }
@@ -2967,6 +4086,7 @@
           "Commandes"
         ],
         "summary": "Create Staff Order",
+        "description": "Enregistre une commande multicanale côté personnel.",
         "operationId": "create_staff_order_api_orders_post",
         "security": [
           {
@@ -3011,6 +4131,7 @@
           "Commandes"
         ],
         "summary": "List Orders",
+        "description": "Liste les commandes pour le personnel avec filtres combinables et en-tête X-Total-Count.",
         "operationId": "list_orders_api_orders_get",
         "security": [
           {
@@ -3067,11 +4188,89 @@
             }
           },
           {
+            "name": "reception_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ReceptionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reception Mode"
+            }
+          },
+          {
+            "name": "unpaid_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Unpaid Only"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date From"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date To"
+            }
+          },
+          {
             "name": "skip",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -3083,6 +4282,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -3122,6 +4322,7 @@
           "Commandes"
         ],
         "summary": "Get Order",
+        "description": "Retourne le détail d'une commande pour le personnel autorisé.",
         "operationId": "get_order_api_orders__order_id__get",
         "security": [
           {
@@ -3163,12 +4364,71 @@
         }
       }
     },
+    "/api/orders/{order_id}/quote": {
+      "patch": {
+        "tags": [
+          "Commandes"
+        ],
+        "summary": "Quote Order",
+        "description": "Fixe le prix des articles sur mesure d'une commande et recalcule le solde dû.",
+        "operationId": "quote_order_api_orders__order_id__quote_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderQuoteUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orders/{order_id}/status": {
       "patch": {
         "tags": [
           "Commandes"
         ],
         "summary": "Update Order Status",
+        "description": "Fait évoluer le statut d'une commande selon la machine à états.",
         "operationId": "update_order_status_api_orders__order_id__status_patch",
         "security": [
           {
@@ -6362,7 +7622,7 @@
           "Engagement et Fidélité"
         ],
         "summary": "List My Favorites",
-        "description": "Retourne les produits enregistrés en favoris par le client connecté.",
+        "description": "Retourne les produits enregistrés en favoris par le client connecté (sans coûts internes).",
         "operationId": "list_my_favorites_api_engagement_favorites_get",
         "security": [
           {
@@ -6400,7 +7660,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/ProductOut"
+                    "$ref": "#/components/schemas/ProductPublicOut"
                   },
                   "title": "Response List My Favorites Api Engagement Favorites Get"
                 }
@@ -9934,10 +11194,26 @@
         "title": "BehaviorEventType",
         "description": "Type d'interaction comportementale capturée sur la plateforme."
       },
+      "Body_add_product_gallery_image_api_media_products__product_id__images_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_add_product_gallery_image_api_media_products__product_id__images_post"
+      },
       "Body_upload_delivery_proof_api_media_delivery_proof_post": {
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -9952,6 +11228,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -9966,6 +11243,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -10016,16 +11294,16 @@
       },
       "CategoryOut": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "name": {
             "type": "string",
-            "maxLength": 120,
-            "minLength": 2,
             "title": "Name"
           },
           "slug": {
             "type": "string",
-            "maxLength": 140,
-            "minLength": 2,
             "title": "Slug"
           },
           "description": {
@@ -10043,17 +11321,13 @@
             "type": "boolean",
             "title": "Is Active",
             "default": true
-          },
-          "id": {
-            "type": "integer",
-            "title": "Id"
           }
         },
         "type": "object",
         "required": [
+          "id",
           "name",
-          "slug",
-          "id"
+          "slug"
         ],
         "title": "CategoryOut"
       },
@@ -10062,7 +11336,9 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 2
               },
               {
                 "type": "null"
@@ -10540,21 +11816,83 @@
         "title": "CourierUpdate",
         "description": "Données de mise à jour partielle d'un livreur."
       },
+      "CustomItemQuoteInput": {
+        "properties": {
+          "order_item_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Order Item Id"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Unit Price"
+          },
+          "unit_cost_snapshot": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Cost Snapshot"
+          },
+          "options_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_item_id",
+          "unit_price"
+        ],
+        "title": "CustomItemQuoteInput",
+        "description": "Tarification unitaire d'une ligne de commande sur mesure avant production."
+      },
       "CustomerAddressCreate": {
         "properties": {
           "label": {
             "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
             "title": "Label",
             "default": "Domicile"
           },
           "street": {
             "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
             "title": "Street"
           },
           "district": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 120
               },
               {
                 "type": "null"
@@ -10564,18 +11902,47 @@
           },
           "city": {
             "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
             "title": "City"
           },
           "instructions": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 1000
               },
               {
                 "type": "null"
               }
             ],
             "title": "Instructions"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 90.0,
+                "minimum": -90.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 180.0,
+                "minimum": -180.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
           },
           "is_default": {
             "type": "boolean",
@@ -10593,10 +11960,13 @@
       },
       "CustomerAddressOut": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "label": {
             "type": "string",
-            "title": "Label",
-            "default": "Domicile"
+            "title": "Label"
           },
           "street": {
             "type": "string",
@@ -10628,24 +11998,179 @@
             ],
             "title": "Instructions"
           },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
+          },
           "is_default": {
             "type": "boolean",
             "title": "Is Default",
             "default": false
-          },
-          "id": {
-            "type": "integer",
-            "title": "Id"
           }
         },
         "type": "object",
         "required": [
+          "id",
+          "label",
           "street",
-          "city",
-          "id"
+          "city"
         ],
         "title": "CustomerAddressOut",
-        "description": "Représentation d'une adresse client enregistrée."
+        "description": "Représentation d'une adresse client enregistrée (découplée des validateurs d'entrée)."
+      },
+      "CustomerAddressUpdate": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "street": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Street"
+          },
+          "district": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "District"
+          },
+          "city": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 90.0,
+                "minimum": -90.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 180.0,
+                "minimum": -180.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
+          },
+          "is_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Default"
+          }
+        },
+        "type": "object",
+        "title": "CustomerAddressUpdate",
+        "description": "Données de mise à jour partielle d'une adresse client."
+      },
+      "CustomerAnonymizeOut": {
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "anonymized": {
+            "type": "boolean",
+            "title": "Anonymized",
+            "default": true
+          },
+          "addresses_deleted": {
+            "type": "integer",
+            "title": "Addresses Deleted",
+            "default": 0
+          },
+          "notifications_deleted": {
+            "type": "integer",
+            "title": "Notifications Deleted",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "customer_id"
+        ],
+        "title": "CustomerAnonymizeOut",
+        "description": "Résumé de l'anonymisation RGPD d'une fiche client."
       },
       "CustomerBehaviorProfileOut": {
         "properties": {
@@ -10701,6 +12226,58 @@
         "title": "CustomerBehaviorProfileOut",
         "description": "Profil comportemental et centres d'intérêt d'un client spécifique."
       },
+      "CustomerClaimRequest": {
+        "properties": {
+          "phone": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 6,
+            "title": "Phone"
+          }
+        },
+        "type": "object",
+        "required": [
+          "phone"
+        ],
+        "title": "CustomerClaimRequest",
+        "description": "Demande d'envoi d'un code OTP avant rattachement d'une fiche client existante."
+      },
+      "CustomerClaimRequestOut": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "claim_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Token"
+          },
+          "debug_otp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Debug Otp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "CustomerClaimRequestOut",
+        "description": "Réponse après demande de vérification OTP d'une fiche client existante."
+      },
       "CustomerCreate": {
         "properties": {
           "first_name": {
@@ -10736,7 +12313,8 @@
           "preferences": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 4000
               },
               {
                 "type": "null"
@@ -10744,10 +12322,31 @@
             ],
             "title": "Preferences"
           },
+          "preferred_channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marketing_opt_in": {
+            "type": "boolean",
+            "title": "Marketing Opt In",
+            "default": false
+          },
+          "whatsapp_opt_in": {
+            "type": "boolean",
+            "title": "Whatsapp Opt In",
+            "default": true
+          },
           "notes": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 4000
               },
               {
                 "type": "null"
@@ -10786,8 +12385,7 @@
           "email": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "email"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10806,7 +12404,7 @@
             ],
             "title": "Preferences"
           },
-          "notes": {
+          "preferred_channel": {
             "anyOf": [
               {
                 "type": "string"
@@ -10815,7 +12413,29 @@
                 "type": "null"
               }
             ],
-            "title": "Notes"
+            "title": "Preferred Channel"
+          },
+          "marketing_opt_in": {
+            "type": "boolean",
+            "title": "Marketing Opt In",
+            "default": false
+          },
+          "whatsapp_opt_in": {
+            "type": "boolean",
+            "title": "Whatsapp Opt In",
+            "default": true
+          },
+          "phone_verified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Verified At"
           },
           "referral_code": {
             "anyOf": [
@@ -10850,15 +12470,26 @@
             "format": "date-time",
             "title": "Created At"
           },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
           "orders_count": {
             "type": "integer",
             "title": "Orders Count",
             "default": 0
           },
           "total_spent": {
-            "type": "number",
+            "type": "string",
             "title": "Total Spent",
-            "default": 0.0
+            "default": "0.00"
           },
           "last_order_at": {
             "anyOf": [
@@ -10879,9 +12510,7 @@
           "first_name",
           "last_name",
           "phone",
-          "email",
           "preferences",
-          "notes",
           "is_active",
           "created_at"
         ],
@@ -10965,8 +12594,7 @@
           "email": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "email"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10985,7 +12613,7 @@
             ],
             "title": "Preferences"
           },
-          "notes": {
+          "preferred_channel": {
             "anyOf": [
               {
                 "type": "string"
@@ -10994,7 +12622,29 @@
                 "type": "null"
               }
             ],
-            "title": "Notes"
+            "title": "Preferred Channel"
+          },
+          "marketing_opt_in": {
+            "type": "boolean",
+            "title": "Marketing Opt In",
+            "default": false
+          },
+          "whatsapp_opt_in": {
+            "type": "boolean",
+            "title": "Whatsapp Opt In",
+            "default": true
+          },
+          "phone_verified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Verified At"
           },
           "referral_code": {
             "anyOf": [
@@ -11028,6 +12678,17 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
           }
         },
         "type": "object",
@@ -11036,14 +12697,12 @@
           "first_name",
           "last_name",
           "phone",
-          "email",
           "preferences",
-          "notes",
           "is_active",
           "created_at"
         ],
         "title": "CustomerOut",
-        "description": "Représentation standard d'un client."
+        "description": "Représentation complète d'un client destinée au personnel (inclut les notes internes)."
       },
       "CustomerRegisterRequest": {
         "properties": {
@@ -11093,6 +12752,31 @@
               }
             ],
             "title": "Referral Code"
+          },
+          "claim_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Token"
+          },
+          "claim_otp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 6,
+                "minLength": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Otp"
           }
         },
         "type": "object",
@@ -11103,14 +12787,136 @@
           "password"
         ],
         "title": "CustomerRegisterRequest",
-        "description": "Données d'inscription d'un nouveau compte client."
+        "description": "Données d'inscription d'un nouveau compte client (ou rattachement vérifié par OTP)."
+      },
+      "CustomerSelfOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "first_name": {
+            "type": "string",
+            "title": "First Name"
+          },
+          "last_name": {
+            "type": "string",
+            "title": "Last Name"
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "preferences": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferences"
+          },
+          "preferred_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Channel"
+          },
+          "marketing_opt_in": {
+            "type": "boolean",
+            "title": "Marketing Opt In",
+            "default": false
+          },
+          "whatsapp_opt_in": {
+            "type": "boolean",
+            "title": "Whatsapp Opt In",
+            "default": true
+          },
+          "phone_verified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Verified At"
+          },
+          "referral_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referral Code"
+          },
+          "wallet_balance": {
+            "type": "string",
+            "title": "Wallet Balance",
+            "default": "0.00"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "addresses": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerAddressOut"
+            },
+            "type": "array",
+            "title": "Addresses",
+            "default": []
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "first_name",
+          "last_name",
+          "phone",
+          "preferences",
+          "is_active",
+          "created_at"
+        ],
+        "title": "CustomerSelfOut",
+        "description": "Représentation du profil client destinée au client lui-même (sans notes internes staff)."
       },
       "CustomerSelfUpdate": {
         "properties": {
           "first_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -11121,7 +12927,9 @@
           "last_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -11144,13 +12952,46 @@
           "preferences": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
               }
             ],
             "title": "Preferences"
+          },
+          "preferred_channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marketing_opt_in": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketing Opt In"
+          },
+          "whatsapp_opt_in": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Opt In"
           }
         },
         "type": "object",
@@ -11162,7 +13003,9 @@
           "first_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -11173,7 +13016,9 @@
           "last_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -11196,7 +13041,8 @@
           "preferences": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 4000
               },
               {
                 "type": "null"
@@ -11204,10 +13050,43 @@
             ],
             "title": "Preferences"
           },
+          "preferred_channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marketing_opt_in": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketing Opt In"
+          },
+          "whatsapp_opt_in": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Opt In"
+          },
           "notes": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 4000
               },
               {
                 "type": "null"
@@ -11467,14 +13346,20 @@
         "properties": {
           "recipient_name": {
             "type": "string",
+            "maxLength": 150,
+            "minLength": 2,
             "title": "Recipient Name"
           },
           "recipient_phone": {
             "type": "string",
+            "maxLength": 30,
+            "minLength": 6,
             "title": "Recipient Phone"
           },
           "address": {
             "type": "string",
+            "maxLength": 255,
+            "minLength": 3,
             "title": "Address"
           },
           "zone_id": {
@@ -11491,7 +13376,8 @@
           "zone": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -11502,7 +13388,9 @@
           "destination_latitude": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "maximum": 90.0,
+                "minimum": -90.0
               },
               {
                 "type": "null"
@@ -11513,7 +13401,9 @@
           "destination_longitude": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "maximum": 180.0,
+                "minimum": -180.0
               },
               {
                 "type": "null"
@@ -11524,7 +13414,8 @@
           "instructions": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 1000
               },
               {
                 "type": "null"
@@ -11536,6 +13427,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 1000000.0,
                 "minimum": 0.0
               },
               {
@@ -11564,7 +13456,8 @@
           "recipient_phone",
           "address"
         ],
-        "title": "DeliveryInput"
+        "title": "DeliveryInput",
+        "description": "Informations de livraison et coordonnées GPS associées à une commande."
       },
       "DeliveryOut": {
         "properties": {
@@ -12438,7 +14331,8 @@
           "requested_slot": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 80
               },
               {
                 "type": "null"
@@ -12449,7 +14343,8 @@
           "special_instructions": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2000
               },
               {
                 "type": "null"
@@ -12460,7 +14355,8 @@
           "promotion_code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 60
               },
               {
                 "type": "null"
@@ -12471,7 +14367,8 @@
           "promotion_link_token": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -12496,6 +14393,7 @@
               "$ref": "#/components/schemas/OrderItemCreate"
             },
             "type": "array",
+            "maxItems": 50,
             "minItems": 1,
             "title": "Items"
           },
@@ -12608,7 +14506,7 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/OrderItemOut"
+              "$ref": "#/components/schemas/OrderItemPublicOut"
             },
             "type": "array",
             "title": "Items",
@@ -12616,7 +14514,7 @@
           },
           "payments": {
             "items": {
-              "$ref": "#/components/schemas/PaymentOut"
+              "$ref": "#/components/schemas/PaymentPublicOut"
             },
             "type": "array",
             "title": "Payments",
@@ -12674,7 +14572,152 @@
           "created_at"
         ],
         "title": "GuestOrderOut",
-        "description": "Représentation d'une commande invité incluant le jeton de suivi sécurisé."
+        "description": "Représentation retournée à la création d'une commande invité incluant le jeton de suivi."
+      },
+      "GuestOrderReadOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/OrderChannel"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "reception_mode": {
+            "$ref": "#/components/schemas/ReceptionMode"
+          },
+          "requested_datetime": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Datetime"
+          },
+          "requested_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Slot"
+          },
+          "special_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Special Instructions"
+          },
+          "subtotal_amount": {
+            "type": "string",
+            "title": "Subtotal Amount"
+          },
+          "discount_amount": {
+            "type": "string",
+            "title": "Discount Amount"
+          },
+          "delivery_fee": {
+            "type": "string",
+            "title": "Delivery Fee"
+          },
+          "wallet_credit_used": {
+            "type": "string",
+            "title": "Wallet Credit Used",
+            "default": "0.00"
+          },
+          "total_amount": {
+            "type": "string",
+            "title": "Total Amount"
+          },
+          "paid_amount": {
+            "type": "string",
+            "title": "Paid Amount"
+          },
+          "balance_due": {
+            "type": "string",
+            "title": "Balance Due"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderItemPublicOut"
+            },
+            "type": "array",
+            "title": "Items",
+            "default": []
+          },
+          "payments": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentPublicOut"
+            },
+            "type": "array",
+            "title": "Payments",
+            "default": []
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_guest_order": {
+            "type": "boolean",
+            "title": "Is Guest Order",
+            "default": false
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "reference",
+          "customer_id",
+          "channel",
+          "status",
+          "reception_mode",
+          "requested_datetime",
+          "requested_slot",
+          "special_instructions",
+          "subtotal_amount",
+          "discount_amount",
+          "delivery_fee",
+          "total_amount",
+          "paid_amount",
+          "balance_due",
+          "created_at"
+        ],
+        "title": "GuestOrderReadOut",
+        "description": "Représentation de consultation d'une commande invité sans réexposition du jeton d'accès."
       },
       "HTTPValidationError": {
         "properties": {
@@ -13582,7 +15625,8 @@
           "whatsapp",
           "sms"
         ],
-        "title": "NotificationChannel"
+        "title": "NotificationChannel",
+        "description": "Canal d'acheminement d'une notification client."
       },
       "NotificationChannelsStatusOut": {
         "properties": {
@@ -13647,10 +15691,14 @@
           },
           "title": {
             "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
             "title": "Title"
           },
           "message": {
             "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
             "title": "Message"
           }
         },
@@ -13659,10 +15707,15 @@
           "title",
           "message"
         ],
-        "title": "NotificationCreate"
+        "title": "NotificationCreate",
+        "description": "Données d'envoi manuel d'une notification depuis le back-office."
       },
       "NotificationOut": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "customer_id": {
             "anyOf": [
               {
@@ -13686,8 +15739,7 @@
             "title": "Order Id"
           },
           "channel": {
-            "$ref": "#/components/schemas/NotificationChannel",
-            "default": "in_app"
+            "$ref": "#/components/schemas/NotificationChannel"
           },
           "title": {
             "type": "string",
@@ -13697,13 +15749,14 @@
             "type": "string",
             "title": "Message"
           },
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "retry_count": {
+            "type": "integer",
+            "title": "Retry Count",
+            "default": 0
           },
           "external_message_id": {
             "anyOf": [
@@ -13735,13 +15788,28 @@
         },
         "type": "object",
         "required": [
+          "id",
+          "channel",
           "title",
           "message",
-          "id",
           "status",
           "created_at"
         ],
-        "title": "NotificationOut"
+        "title": "NotificationOut",
+        "description": "Représentation en lecture d'une notification enregistrée."
+      },
+      "NotificationStatus": {
+        "type": "string",
+        "enum": [
+          "envoye",
+          "echec",
+          "simule",
+          "en_cours",
+          "livre",
+          "lu"
+        ],
+        "title": "NotificationStatus",
+        "description": "Statut opérationnel du cycle de vie d'une notification."
       },
       "OperationalMetricsOut": {
         "properties": {
@@ -13898,7 +15966,8 @@
           "requested_slot": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 80
               },
               {
                 "type": "null"
@@ -13909,7 +15978,8 @@
           "special_instructions": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2000
               },
               {
                 "type": "null"
@@ -13920,7 +15990,8 @@
           "promotion_code": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 60
               },
               {
                 "type": "null"
@@ -13931,7 +16002,8 @@
           "promotion_link_token": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -13961,6 +16033,7 @@
               "$ref": "#/components/schemas/OrderItemCreate"
             },
             "type": "array",
+            "maxItems": 50,
             "minItems": 1,
             "title": "Items"
           },
@@ -13979,7 +16052,153 @@
         "required": [
           "items"
         ],
-        "title": "OrderCreate"
+        "title": "OrderCreate",
+        "description": "Données de création d'une commande authentifiée (client web ou saisie personnel)."
+      },
+      "OrderCustomerOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "customer_id": {
+            "type": "integer",
+            "title": "Customer Id"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/OrderChannel"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "reception_mode": {
+            "$ref": "#/components/schemas/ReceptionMode"
+          },
+          "requested_datetime": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Datetime"
+          },
+          "requested_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Slot"
+          },
+          "special_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Special Instructions"
+          },
+          "subtotal_amount": {
+            "type": "string",
+            "title": "Subtotal Amount"
+          },
+          "discount_amount": {
+            "type": "string",
+            "title": "Discount Amount"
+          },
+          "delivery_fee": {
+            "type": "string",
+            "title": "Delivery Fee"
+          },
+          "wallet_credit_used": {
+            "type": "string",
+            "title": "Wallet Credit Used",
+            "default": "0.00"
+          },
+          "total_amount": {
+            "type": "string",
+            "title": "Total Amount"
+          },
+          "paid_amount": {
+            "type": "string",
+            "title": "Paid Amount"
+          },
+          "balance_due": {
+            "type": "string",
+            "title": "Balance Due"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderItemPublicOut"
+            },
+            "type": "array",
+            "title": "Items",
+            "default": []
+          },
+          "payments": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentPublicOut"
+            },
+            "type": "array",
+            "title": "Payments",
+            "default": []
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_guest_order": {
+            "type": "boolean",
+            "title": "Is Guest Order",
+            "default": false
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "reference",
+          "customer_id",
+          "channel",
+          "status",
+          "reception_mode",
+          "requested_datetime",
+          "requested_slot",
+          "special_instructions",
+          "subtotal_amount",
+          "discount_amount",
+          "delivery_fee",
+          "total_amount",
+          "paid_amount",
+          "balance_due",
+          "created_at"
+        ],
+        "title": "OrderCustomerOut",
+        "description": "Vue commande destinée au client ou invité sans coûts internes ni erreurs brutes fournisseur."
       },
       "OrderItemCreate": {
         "properties": {
@@ -14020,6 +16239,7 @@
           },
           "quantity": {
             "type": "integer",
+            "maximum": 500.0,
             "minimum": 1.0,
             "title": "Quantity",
             "default": 1
@@ -14029,13 +16249,14 @@
               "type": "integer"
             },
             "type": "array",
-            "title": "Option Ids",
-            "default": []
+            "maxItems": 20,
+            "title": "Option Ids"
           },
           "custom_message": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 255
               },
               {
                 "type": "null"
@@ -14057,7 +16278,8 @@
           }
         },
         "type": "object",
-        "title": "OrderItemCreate"
+        "title": "OrderItemCreate",
+        "description": "Ligne de commande soumise lors de la création (produit catalogue ou sur mesure)."
       },
       "OrderItemOut": {
         "properties": {
@@ -14088,9 +16310,91 @@
             "type": "string",
             "title": "Unit Price"
           },
+          "options_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options Summary"
+          },
+          "custom_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Message"
+          },
+          "reference_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Image Url"
+          },
+          "line_total": {
+            "type": "string",
+            "title": "Line Total"
+          },
           "unit_cost_snapshot": {
             "type": "string",
             "title": "Unit Cost Snapshot"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "product_name",
+          "quantity",
+          "unit_price",
+          "options_summary",
+          "custom_message",
+          "line_total",
+          "unit_cost_snapshot"
+        ],
+        "title": "OrderItemOut",
+        "description": "Ligne de commande complète (usage interne staff) incluant le coût unitaire."
+      },
+      "OrderItemPublicOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "product_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Id"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "quantity": {
+            "type": "integer",
+            "title": "Quantity"
+          },
+          "unit_price": {
+            "type": "string",
+            "title": "Unit Price"
           },
           "options_summary": {
             "anyOf": [
@@ -14137,12 +16441,12 @@
           "product_name",
           "quantity",
           "unit_price",
-          "unit_cost_snapshot",
           "options_summary",
           "custom_message",
           "line_total"
         ],
-        "title": "OrderItemOut"
+        "title": "OrderItemPublicOut",
+        "description": "Ligne de commande exposée au client ou visiteur sans coût interne de fabrication."
       },
       "OrderOut": {
         "properties": {
@@ -14286,7 +16590,27 @@
           "balance_due",
           "created_at"
         ],
-        "title": "OrderOut"
+        "title": "OrderOut",
+        "description": "Vue commande complète destinée au personnel autorisé."
+      },
+      "OrderQuoteUpdate": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CustomItemQuoteInput"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "OrderQuoteUpdate",
+        "description": "Demande de chiffrage des lignes sur mesure d'une commande en attente."
       },
       "OrderStatus": {
         "type": "string",
@@ -14325,7 +16649,8 @@
         "required": [
           "status"
         ],
-        "title": "OrderStatusUpdate"
+        "title": "OrderStatusUpdate",
+        "description": "Demande de transition de statut d'une commande par le personnel."
       },
       "PasswordResetConfirmRequest": {
         "properties": {
@@ -14551,7 +16876,95 @@
           "paid_at"
         ],
         "title": "PaymentOut",
-        "description": "Représentation complète d'un paiement enregistré."
+        "description": "Représentation complète d'un paiement enregistré (usage interne staff)."
+      },
+      "PaymentPublicOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          },
+          "method": {
+            "$ref": "#/components/schemas/PaymentMethod"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PaymentStatus"
+          },
+          "external_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Reference"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          },
+          "provider_transaction_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Transaction Id"
+          },
+          "checkout_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkout Url"
+          },
+          "paid_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Paid At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "reference",
+          "order_id",
+          "amount",
+          "method",
+          "status",
+          "external_reference",
+          "paid_at"
+        ],
+        "title": "PaymentPublicOut",
+        "description": "Représentation publique d'un paiement sans diagnostics internes fournisseur."
       },
       "PaymentStatus": {
         "type": "string",
@@ -14687,7 +17100,8 @@
           "image_url": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
@@ -14827,6 +17241,93 @@
         "title": "ProductForecastAccuracyOut",
         "description": "Précision réalisée agrégée pour un produit."
       },
+      "ProductImageOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "alt_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alt Text"
+          },
+          "display_order": {
+            "type": "integer",
+            "title": "Display Order",
+            "default": 0
+          },
+          "is_primary": {
+            "type": "boolean",
+            "title": "Is Primary",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "url"
+        ],
+        "title": "ProductImageOut",
+        "description": "Photo appartenant à la galerie optionnelle d'un produit."
+      },
+      "ProductImageUpdate": {
+        "properties": {
+          "alt_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alt Text"
+          },
+          "display_order": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Order"
+          },
+          "is_primary": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Primary"
+          }
+        },
+        "type": "object",
+        "title": "ProductImageUpdate",
+        "description": "Mise à jour de l'ordre, du texte alternatif ou du statut principal d'une photo produit."
+      },
       "ProductOptionCreate": {
         "properties": {
           "option_type": {
@@ -14844,7 +17345,8 @@
           "price_delta": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "minimum": 0.0
               },
               {
                 "type": "string"
@@ -14868,40 +17370,95 @@
       },
       "ProductOptionOut": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "option_type": {
             "type": "string",
-            "maxLength": 50,
-            "minLength": 2,
             "title": "Option Type"
           },
           "name": {
             "type": "string",
-            "maxLength": 120,
-            "minLength": 1,
             "title": "Name"
           },
           "price_delta": {
             "type": "string",
-            "title": "Price Delta",
-            "default": "0.00"
+            "title": "Price Delta"
           },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
             "default": true
-          },
-          "id": {
-            "type": "integer",
-            "title": "Id"
           }
         },
         "type": "object",
         "required": [
+          "id",
           "option_type",
           "name",
-          "id"
+          "price_delta"
         ],
-        "title": "ProductOptionOut"
+        "title": "ProductOptionOut",
+        "description": "Représentation en lecture d'une option produit (découplée des validateurs d'entrée)."
+      },
+      "ProductOptionUpdate": {
+        "properties": {
+          "option_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Type"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "price_delta": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Delta"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "title": "ProductOptionUpdate"
       },
       "ProductOut": {
         "properties": {
@@ -14947,9 +17504,121 @@
             "type": "string",
             "title": "Base Price"
           },
+          "min_prep_hours": {
+            "type": "integer",
+            "title": "Min Prep Hours"
+          },
+          "special_conditions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Special Conditions"
+          },
+          "is_featured": {
+            "type": "boolean",
+            "title": "Is Featured"
+          },
+          "is_new": {
+            "type": "boolean",
+            "title": "Is New"
+          },
+          "is_available": {
+            "type": "boolean",
+            "title": "Is Available"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ProductOptionOut"
+            },
+            "type": "array",
+            "title": "Options",
+            "default": []
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/ProductImageOut"
+            },
+            "type": "array",
+            "title": "Images",
+            "default": []
+          },
           "packaging_cost": {
             "type": "string",
             "title": "Packaging Cost"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "category_id",
+          "name",
+          "slug",
+          "description",
+          "image_url",
+          "base_price",
+          "min_prep_hours",
+          "special_conditions",
+          "is_featured",
+          "is_new",
+          "is_available",
+          "is_active",
+          "packaging_cost"
+        ],
+        "title": "ProductOut",
+        "description": "Fiche produit complète destinée au back-office administrateur (inclut packaging_cost)."
+      },
+      "ProductPublicOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "category_id": {
+            "type": "integer",
+            "title": "Category Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "base_price": {
+            "type": "string",
+            "title": "Base Price"
           },
           "min_prep_hours": {
             "type": "integer",
@@ -14989,6 +17658,14 @@
             "type": "array",
             "title": "Options",
             "default": []
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/ProductImageOut"
+            },
+            "type": "array",
+            "title": "Images",
+            "default": []
           }
         },
         "type": "object",
@@ -15000,7 +17677,6 @@
           "description",
           "image_url",
           "base_price",
-          "packaging_cost",
           "min_prep_hours",
           "special_conditions",
           "is_featured",
@@ -15008,7 +17684,8 @@
           "is_available",
           "is_active"
         ],
-        "title": "ProductOut"
+        "title": "ProductPublicOut",
+        "description": "Fiche produit publique sans exposition des coûts internes (packaging_cost)."
       },
       "ProductRecommendationOut": {
         "properties": {
@@ -15081,7 +17758,9 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 2
               },
               {
                 "type": "null"
@@ -15103,7 +17782,8 @@
           "image_url": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 500
               },
               {
                 "type": "null"
