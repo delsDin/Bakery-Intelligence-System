@@ -7142,6 +7142,23 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
             "name": "skip",
             "in": "query",
             "required": false,
@@ -7249,6 +7266,45 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "Livraisons et Suivi GPS"
+        ],
+        "summary": "Delete Delivery Zone",
+        "description": "Supprime définitivement une zone de livraison jamais référencée (409 sinon).",
+        "operationId": "delete_delivery_zone_api_deliveries_zones__zone_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "zone_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Zone Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/deliveries/couriers": {
@@ -7257,7 +7313,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "List Couriers",
-        "description": "Liste les livreurs enregistrés avec pagination bornée.",
+        "description": "Liste les livreurs enregistrés avec recherche textuelle et pagination bornée.",
         "operationId": "list_couriers_api_deliveries_couriers_get",
         "security": [
           {
@@ -7273,6 +7329,23 @@
               "type": "boolean",
               "default": true,
               "title": "Active Only"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
             }
           },
           {
@@ -7428,6 +7501,45 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "Livraisons et Suivi GPS"
+        ],
+        "summary": "Delete Courier",
+        "description": "Supprime définitivement un livreur jamais associé à une livraison (409 sinon).",
+        "operationId": "delete_courier_api_deliveries_couriers__courier_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "courier_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Courier Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/deliveries/courier/mine": {
@@ -7495,6 +7607,327 @@
                     "$ref": "#/components/schemas/CourierDeliveryOut"
                   },
                   "title": "Response List My Assigned Deliveries Api Deliveries Courier Mine Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deliveries/order/{order_id}/tracking": {
+      "get": {
+        "tags": [
+          "Livraisons et Suivi GPS"
+        ],
+        "summary": "Get Order Tracking",
+        "description": "Retourne l'état et la dernière position GPS d'une livraison pour le client, l'invité ou le staff autorisé.",
+        "operationId": "get_order_tracking_api_deliveries_order__order_id__tracking_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "guest_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Jeton de suivi pour une commande invité",
+              "title": "Guest Token"
+            },
+            "description": "Jeton de suivi pour une commande invité"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackingSnapshotOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deliveries": {
+      "get": {
+        "tags": [
+          "Livraisons et Suivi GPS"
+        ],
+        "summary": "List Deliveries",
+        "description": "Liste les livraisons filtrées et paginées avec masquage PIN hors admin/commercial.",
+        "operationId": "list_deliveries_api_deliveries_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status_filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DeliveryStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status Filter"
+            }
+          },
+          {
+            "name": "courier_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Courier Id"
+            }
+          },
+          {
+            "name": "zone_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Zone Id"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeliveryOut"
+                  },
+                  "title": "Response List Deliveries Api Deliveries Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deliveries/{delivery_id}": {
+      "get": {
+        "tags": [
+          "Livraisons et Suivi GPS"
+        ],
+        "summary": "Get Delivery Detail",
+        "description": "Retourne le détail back-office d'une livraison avec masquage PIN hors admin/commercial.",
+        "operationId": "get_delivery_detail_api_deliveries__delivery_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "delivery_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Delivery Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Livraisons et Suivi GPS"
+        ],
+        "summary": "Update Delivery",
+        "description": "Met à jour une livraison sous verrou SQL en appliquant la machine à états et l'audit.",
+        "operationId": "update_delivery_api_deliveries__delivery_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "delivery_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Delivery Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryOut"
                 }
               }
             }
@@ -7676,163 +8109,14 @@
         }
       }
     },
-    "/api/deliveries/order/{order_id}/tracking": {
-      "get": {
+    "/api/deliveries/{delivery_id}/fail": {
+      "post": {
         "tags": [
           "Livraisons et Suivi GPS"
         ],
-        "summary": "Get Order Tracking",
-        "description": "Retourne l'état et la dernière position GPS d'une livraison pour le client, l'invité ou le staff autorisé.",
-        "operationId": "get_order_tracking_api_deliveries_order__order_id__tracking_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "order_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Order Id"
-            }
-          },
-          {
-            "name": "guest_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Jeton de suivi pour une commande invité",
-              "title": "Guest Token"
-            },
-            "description": "Jeton de suivi pour une commande invité"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TrackingSnapshotOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/deliveries": {
-      "get": {
-        "tags": [
-          "Livraisons et Suivi GPS"
-        ],
-        "summary": "List Deliveries",
-        "description": "Liste les livraisons avec filtrage par statut, pagination et masquage PIN hors admin/commercial.",
-        "operationId": "list_deliveries_api_deliveries_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "status_filter",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/DeliveryStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Status Filter"
-            }
-          },
-          {
-            "name": "skip",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Skip"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DeliveryOut"
-                  },
-                  "title": "Response List Deliveries Api Deliveries Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/deliveries/{delivery_id}": {
-      "patch": {
-        "tags": [
-          "Livraisons et Suivi GPS"
-        ],
-        "summary": "Update Delivery",
-        "description": "Met à jour une livraison sous verrou SQL en appliquant la machine à états et l'audit.",
-        "operationId": "update_delivery_api_deliveries__delivery_id__patch",
+        "summary": "Fail Delivery",
+        "description": "Permet au livreur assigné de déclarer un échec de livraison avec motif journalisé et diffusé.",
+        "operationId": "fail_delivery_api_deliveries__delivery_id__fail_post",
         "security": [
           {
             "HTTPBearer": []
@@ -7854,7 +8138,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeliveryUpdate"
+                "$ref": "#/components/schemas/DeliveryFailRequest"
               }
             }
           }
@@ -7865,7 +8149,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeliveryOut"
+                  "$ref": "#/components/schemas/CourierDeliveryOut"
                 }
               }
             }
@@ -11850,6 +12134,28 @@
             ],
             "title": "Zone"
           },
+          "destination_latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Latitude"
+          },
+          "destination_longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Longitude"
+          },
           "instructions": {
             "anyOf": [
               {
@@ -13611,6 +13917,22 @@
         "title": "DeliveryConfirmRequest",
         "description": "Confirmation de remise au client par code PIN et preuve photo optionnelle."
       },
+      "DeliveryFailRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "DeliveryFailRequest",
+        "description": "Déclaration d'un échec de livraison par le livreur assigné avec motif obligatoire."
+      },
       "DeliveryInput": {
         "properties": {
           "recipient_name": {
@@ -13782,6 +14104,28 @@
               }
             ],
             "title": "Zone"
+          },
+          "destination_latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Latitude"
+          },
+          "destination_longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Longitude"
           },
           "instructions": {
             "anyOf": [
@@ -14051,7 +14395,7 @@
           "is_active"
         ],
         "title": "DeliveryZoneOut",
-        "description": "Représentation d'une zone de livraison."
+        "description": "Représentation d'une zone de livraison tarifée."
       },
       "DeliveryZoneUpdate": {
         "properties": {
@@ -22106,6 +22450,39 @@
             ],
             "title": "Courier Name"
           },
+          "zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zone"
+          },
+          "destination_latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Latitude"
+          },
+          "destination_longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Longitude"
+          },
           "latitude": {
             "anyOf": [
               {
@@ -22170,7 +22547,7 @@
           "status"
         ],
         "title": "TrackingSnapshotOut",
-        "description": "Instantané de statut et de position GPS d'une livraison."
+        "description": "Instantané unifié (REST et WebSocket) de statut et de position GPS d'une livraison."
       },
       "UserCreate": {
         "properties": {
