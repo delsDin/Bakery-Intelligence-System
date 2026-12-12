@@ -7,6 +7,7 @@ Fournit deux points d'entrée distincts :
    avec filtrage automatique des données selon les rôles RBAC du compte.
 """
 
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -685,20 +686,26 @@ def update_assistant_markdown_file(
     admin: User = Depends(require_permission(CORE_SETTINGS_MANAGE)),
 ):
     """Met à jour un fichier prompt ou fiche de connaissances Markdown sans redéploiement."""
-    if kind not in ("prompts", "knowledge") or not SAFE_MD_FILENAME_RE.match(filename):
+    allowed_dirs = {
+        "prompts": (ASSISTANT_MODULE_DIR / "prompts").resolve(),
+        "knowledge": (ASSISTANT_MODULE_DIR / "knowledge").resolve(),
+    }
+    base_path = allowed_dirs.get(kind)
+    if base_path is None or not SAFE_MD_FILENAME_RE.match(filename):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Type ou nom de fichier invalide.")
-    target_path = (ASSISTANT_MODULE_DIR / kind / filename).resolve()
-    expected_dir = (ASSISTANT_MODULE_DIR / kind).resolve()
-    if target_path.parent != expected_dir:
+    base_dir = os.path.realpath(base_path)
+    full_path = os.path.normpath(os.path.join(base_dir, filename))
+    if not full_path.startswith(base_dir + os.sep):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Chemin de fichier non autorisé.")
 
-    target_path.write_text(payload.content, encoding="utf-8")
+    Path(full_path).write_text(payload.content, encoding="utf-8")
+    canonical_kind = "prompts" if kind == "prompts" else "knowledge"
     from app.core import storage_service
 
     if storage_service.is_r2_configured():
         storage_service.upload_bytes(
             payload.content.encode("utf-8"),
-            key=f"assistant_files/{kind}/{filename}",
+            key=f"assistant_files/{canonical_kind}/{filename}",
             content_type="text/markdown; charset=utf-8",
             cache_control="no-cache",
             private=True,
@@ -708,11 +715,11 @@ def update_assistant_markdown_file(
             user_id=admin.id,
             action="update_assistant_markdown_file",
             entity_type="assistant_file",
-            entity_id=f"{kind}/{filename}",
+            entity_id=f"{canonical_kind}/{filename}",
         )
     )
     db.commit()
-    return {"kind": kind, "filename": filename, "content": payload.content}
+    return {"kind": canonical_kind, "filename": filename, "content": payload.content}
 
 
 def sync_assistant_files_from_r2() -> int:

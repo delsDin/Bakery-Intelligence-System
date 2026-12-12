@@ -7,6 +7,7 @@ en WebP et leur stockage sécurisé dans un sous-dossier autorisé.
 
 import asyncio
 from io import BytesIO
+import os
 from pathlib import Path
 import re
 import secrets
@@ -20,6 +21,7 @@ from app.core.config import settings
 
 ALLOWED_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
 ALLOWED_FOLDERS: frozenset[str] = frozenset({"products", "gallery", "promotions", "proofs"})
+ALLOWED_FOLDERS_MAP: dict[str, str] = {name: name for name in ALLOWED_FOLDERS}
 SAFE_FILENAME_PATTERN = re.compile(r"^[a-f0-9]{24}\.webp$")
 MAX_IMAGE_PIXELS = 25_000_000
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
@@ -56,12 +58,13 @@ def get_media_root() -> Path:
 def validate_folder(folder: str) -> str:
     """Vérifie que le dossier cible fait partie de la liste blanche autorisée."""
     normalized = folder.strip().lower()
-    if normalized not in ALLOWED_FOLDERS:
+    canonical = ALLOWED_FOLDERS_MAP.get(normalized)
+    if canonical is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Dossier cible invalide. Valeurs autorisées : {', '.join(sorted(ALLOWED_FOLDERS))}.",
         )
-    return normalized
+    return canonical
 
 
 def _encode_and_store_webp(raw_bytes: bytes, safe_folder: str) -> UploadedImageResult:
@@ -228,7 +231,14 @@ def delete_image(folder: str, filename: str) -> None:
         storage_service.delete_object(f"{safe_folder}/{filename}", private=is_private)
         return
 
-    target_path = (storage_service._local_root(private=is_private) / safe_folder / filename).resolve()
+    base_dir = os.path.realpath(storage_service._local_root(private=is_private) / safe_folder)
+    full_path = os.path.normpath(os.path.join(base_dir, filename))
+    if not full_path.startswith(base_dir + os.sep):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nom de fichier invalide.",
+        )
+    target_path = Path(full_path)
     if not target_path.exists() or not target_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

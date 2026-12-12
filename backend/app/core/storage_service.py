@@ -12,6 +12,7 @@ bucket public.
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +85,7 @@ def _get_r2_client() -> Any:
 
 def _clean_key(key: str) -> str:
     """Normalise une clé d'objet en empêchant toute traversée de répertoire."""
-    cleaned = key.strip().lstrip("/")
+    cleaned = key.strip().replace("\\", "/").lstrip("/")
     parts = [p for p in cleaned.split("/") if p and p not in (".", "..")]
     return "/".join(parts)
 
@@ -144,7 +145,11 @@ def upload_bytes(
         )
         return _build_public_url(clean_k, private=private)
 
-    target = _local_root(private=private) / clean_k
+    root_dir = os.path.realpath(_local_root(private=private))
+    full_path = os.path.normpath(os.path.join(root_dir, clean_k))
+    if not full_path.startswith(root_dir + os.sep):
+        raise ValueError("Chemin de stockage non autorisé")
+    target = Path(full_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
     return _build_public_url(clean_k, private=private)
@@ -167,7 +172,11 @@ def get_bytes(key: str, *, private: bool = False) -> bytes | None:
             logger.warning("r2_get_object_failed", extra={"key": clean_k, "private": private, "error": type(exc).__name__})
             return None
 
-    target = _local_root(private=private) / clean_k
+    root_dir = os.path.realpath(_local_root(private=private))
+    full_path = os.path.normpath(os.path.join(root_dir, clean_k))
+    if not full_path.startswith(root_dir + os.sep):
+        return None
+    target = Path(full_path)
     if not target.is_file():
         return None
     return target.read_bytes()
@@ -199,7 +208,11 @@ def object_exists(url_or_key: str, *, private: bool = False) -> bool:
             )
             return False
 
-    target = _local_root(private=private) / clean_k
+    root_dir = os.path.realpath(_local_root(private=private))
+    full_path = os.path.normpath(os.path.join(root_dir, clean_k))
+    if not full_path.startswith(root_dir + os.sep):
+        return False
+    target = Path(full_path)
     return target.is_file()
 
 
@@ -219,7 +232,11 @@ def delete_object(url_or_key: str, *, private: bool = False) -> bool:
             logger.warning("r2_delete_object_failed", extra={"key": clean_k, "private": private, "error": type(exc).__name__})
             return False
 
-    target = _local_root(private=private) / clean_k
+    root_dir = os.path.realpath(_local_root(private=private))
+    full_path = os.path.normpath(os.path.join(root_dir, clean_k))
+    if not full_path.startswith(root_dir + os.sep):
+        return False
+    target = Path(full_path)
     try:
         if target.is_file():
             target.unlink()

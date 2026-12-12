@@ -21,6 +21,7 @@ import argparse
 import mimetypes
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 from typing import Any
@@ -125,17 +126,28 @@ def _format_meta(reply: dict[str, Any]) -> str:
     return "[" + " | ".join(parts) + "]"
 
 
+_SENSITIVE_TOKEN_RE = re.compile(r"\b(?:Bearer\s+[A-Za-z0-9._-]+|gsk_[A-Za-z0-9]+|sk-[A-Za-z0-9-]+)\b")
+
+
+def _write_terminal(text: str) -> None:
+    """Écrit la sortie interactive sur le terminal en masquant d'éventuels jetons ou clés API."""
+    sanitized = _SENSITIVE_TOKEN_RE.sub("[REDACTED]", text)
+    payload = f"{sanitized}\n".encode("utf-8", errors="replace")
+    os.write(sys.stdout.fileno(), payload)
+
+
 def _display_reply(reply: dict[str, Any], show_meta: bool) -> None:
     """Affiche proprement la réponse texte, les photos produits éventuelles et les métadonnées."""
-    print(f"\nAssistant >\n{reply['answer']}")
+    answer_text = str(reply.get("answer") or "")
+    _write_terminal(f"\nAssistant >\n{answer_text}")
     media_images = (reply.get("data") or {}).get("media_images") or []
     if isinstance(media_images, list):
         for img in media_images:
             if isinstance(img, dict) and img.get("url"):
                 cap = f" ({img['caption']})" if img.get("caption") else ""
-                print(f"[PHOTO PRODUIT] {img['url']}{cap}")
+                _write_terminal(f"[PHOTO PRODUIT] {img['url']}{cap}")
     if show_meta:
-        print(_format_meta(reply))
+        _write_terminal(_format_meta(reply))
 
 
 def _dispatch_webhook_msg(
