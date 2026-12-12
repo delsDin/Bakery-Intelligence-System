@@ -6,21 +6,24 @@ et confirmation sécurisée par code PIN client), ainsi que le suivi temps réel
 via REST et WebSocket.
 """
 
+import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import hmac
+from typing import Any, Iterator
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, require_permission
 from app.core.database import get_db
 from app.core.modules import module_registry, require_module
-from app.core.rate_limit import guest_order_rate_limiter, login_rate_limiter
+from app.core.rate_limit import get_client_ip, guest_order_rate_limiter, login_rate_limiter
 from app.core.security import decode_access_token, validate_safe_image_url
 from app.models import (
     AuditLog,
@@ -46,6 +49,35 @@ from app.modules.deliveries.service import build_tracking_snapshot, tracking_hub
 from app.modules.orders import service as order_service
 
 router = APIRouter(tags=["Livraisons et Suivi GPS"], dependencies=[Depends(require_module("deliveries"))])
+
+WS_AUTH_TIMEOUT_SECONDS = 10.0
+STAFF_PIN_VISIBLE_ROLES: frozenset[str] = frozenset({"admin", "commercial"})
+STAFF_TRACKING_ALL_ROLES: frozenset[str] = frozenset({"admin", "commercial", "production"})
+
+
+@contextmanager
+def _websocket_db_session(websocket: WebSocket) -> Iterator[Session]:
+    """Ouvre une session SQLAlchemy éphémère (compatible overrides de test) puis la ferme immédiatement."""
+    provider = websocket.app.dependency_overrides.get(get_db, get_db)
+    db_gen = provider()
+    db = next(db_gen)
+    try:
+        yield db
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+        else:
+            db_gen.close()
+
+
+def _serialize_staff_delivery(delivery: Delivery, staff: User) -> DeliveryOut:
+    """Sérialise une livraison back-office en masquant delivery_pin hors admin et commercial."""
+    out = DeliveryOut.model_validate(delivery)
+    if not (set(staff.role_codes) & STAFF_PIN_VISIBLE_ROLES):
+        return out.model_copy(update={"delivery_pin": None})
+    return out
 
 
 class DeliveryZoneCreate(BaseModel):
@@ -131,42 +163,97 @@ def _assert_courier_owns_delivery(db: Session, staff: User, delivery: Delivery) 
         )
 
 
-def _authorize_tracking_token(db: Session, token: str, order: Order) -> bool:
-    """Vérifie qu'un jeton JWT d'accès autorise le suivi de la commande ciblée."""
+def _resolve_tracking_actor(db: Session, token: str) -> tuple[str, User | Customer] | None:
+    """Valide un jeton JWT d'accès et retourne le compte actif associé (staff ou customer)."""
     try:
         payload = decode_access_token(token, expected_type="access")
     except jwt.PyJWTError:
-        return False
+        return None
 
     account_type = payload.get("account_type")
-    subject_id = int(payload["sub"])
+    sub = payload.get("sub")
+    if sub is None:
+        return None
+    try:
+        subject_id = int(sub)
+    except (TypeError, ValueError):
+        return None
     token_ver = payload.get("tv")
 
     if account_type == "staff":
         user = db.get(User, subject_id)
-        return user is not None and user.is_active and token_ver == user.token_version
+        if user is not None and user.is_active and token_ver == user.token_version:
+            return ("staff", user)
+        return None
     if account_type == "customer":
         customer = db.get(Customer, subject_id)
-        return (
-            customer is not None
-            and customer.is_active
-            and token_ver == customer.token_version
-            and order.customer_id == customer.id
+        if customer is not None and customer.is_active and token_ver == customer.token_version:
+            return ("customer", customer)
+        return None
+    return None
+
+
+def _is_actor_authorized_for_order_tracking(
+    db: Session,
+    actor_type: str,
+    actor: User | Customer,
+    order: Order,
+) -> bool:
+    """Vérifie qu'un compte authentifié est autorisé à suivre la livraison de cette commande."""
+    if actor_type == "customer":
+        return order.customer_id == actor.id
+
+    staff = actor
+    assert isinstance(staff, User)
+    roles = set(staff.role_codes)
+    if roles & STAFF_TRACKING_ALL_ROLES:
+        return True
+    if "livreur" in roles and order.delivery is not None:
+        courier = db.scalar(
+            select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True))
         )
+        return courier is not None and order.delivery.courier_id == courier.id
     return False
+
+
+def _authorize_tracking_token(db: Session, token: str, order: Order) -> bool:
+    """Vérifie qu'un jeton JWT d'accès autorise le suivi de la commande ciblée."""
+    resolved = _resolve_tracking_actor(db, token)
+    if resolved is None:
+        return False
+    actor_type, actor = resolved
+    return _is_actor_authorized_for_order_tracking(db, actor_type, actor, order)
 
 
 @router.get("/api/deliveries/zones", response_model=list[DeliveryZoneOut])
 def list_delivery_zones(
-    active_only: bool = True,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    response: Response,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
-    """Liste les zones de livraison disponibles et leurs tarifs (accès public paginé)."""
+    """Liste publiquement les zones de livraison actives et leurs tarifs (paginé)."""
+    stmt = select(DeliveryZone).where(DeliveryZone.is_active.is_(True))
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
+    return list(db.scalars(stmt.order_by(DeliveryZone.name).offset(skip).limit(limit)).all())
+
+
+@router.get("/api/deliveries/zones/admin", response_model=list[DeliveryZoneOut])
+def list_admin_delivery_zones(
+    response: Response,
+    active_only: bool = False,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission(DELIVERIES_LIST)),
+):
+    """Liste complète des zones de livraison (actives et inactives) réservée au personnel."""
     stmt = select(DeliveryZone)
     if active_only:
         stmt = stmt.where(DeliveryZone.is_active.is_(True))
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
     return list(db.scalars(stmt.order_by(DeliveryZone.name).offset(skip).limit(limit)).all())
 
 
@@ -470,21 +557,21 @@ async def confirm_delivery(
 def get_order_tracking(
     order_id: int,
     request: Request,
-    guest_token: str | None = Query(default=None, description="Jeton de suivi pour une commande invité"),
+    guest_token: str | None = Query(default=None, max_length=128, description="Jeton de suivi pour une commande invité"),
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
-    """Retourne l'état et la dernière position GPS d'une livraison pour le client, l'invité ou le staff."""
-    order = db.get(Order, order_id)
-    if order is None or order.delivery is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable pour cette commande")
-
+    """Retourne l'état et la dernière position GPS d'une livraison pour le client, l'invité ou le staff autorisé."""
     if guest_token is not None:
-        forwarded = request.headers.get("X-Forwarded-For")
-        ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
-        rate_key = f"guest_track:{ip}"
+        rate_key = f"guest_track:{get_client_ip(request)}"
         guest_order_rate_limiter.check(rate_key, detail="Trop de tentatives d'accès au suivi invité.")
-        if order.guest_access_token and hmac.compare_digest(guest_token.strip(), order.guest_access_token):
+        order = db.get(Order, order_id)
+        if (
+            order is not None
+            and order.delivery is not None
+            and order.guest_access_token
+            and hmac.compare_digest(guest_token.strip(), order.guest_access_token)
+        ):
             return build_tracking_snapshot(order.delivery, event="snapshot")
         guest_order_rate_limiter.record_failure(rate_key)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")
@@ -492,10 +579,59 @@ def get_order_tracking(
     if credentials is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentification requise")
 
-    if not _authorize_tracking_token(db, credentials.credentials, order):
+    resolved = _resolve_tracking_actor(db, credentials.credentials)
+    if resolved is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")
+
+    actor_type, actor = resolved
+    order = db.get(Order, order_id)
+    if actor_type == "staff" and isinstance(actor, User) and (set(actor.role_codes) & STAFF_TRACKING_ALL_ROLES):
+        if order is None or order.delivery is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable pour cette commande")
+        return build_tracking_snapshot(order.delivery, event="snapshot")
+
+    if order is None or order.delivery is None or not _is_actor_authorized_for_order_tracking(db, actor_type, actor, order):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès non autorisé à ce suivi")
 
     return build_tracking_snapshot(order.delivery, event="snapshot")
+
+
+def _authenticate_ws_and_snapshot(
+    websocket: WebSocket,
+    order_id: int,
+    *,
+    token: str | None = None,
+    guest_token: str | None = None,
+) -> dict[str, Any] | None:
+    """Authentifie une connexion WebSocket et construit son snapshot dans une session DB éphémère."""
+    if guest_token is not None:
+        rate_key = f"guest_track:{get_client_ip(websocket)}"
+        try:
+            guest_order_rate_limiter.check(rate_key, detail="Trop de tentatives d'accès au suivi invité.")
+        except HTTPException:
+            return None
+        with _websocket_db_session(websocket) as db:
+            order = db.get(Order, order_id)
+            if (
+                order is not None
+                and order.delivery is not None
+                and order.guest_access_token
+                and hmac.compare_digest(guest_token.strip(), order.guest_access_token)
+            ):
+                return build_tracking_snapshot(order.delivery, event="snapshot")
+        guest_order_rate_limiter.record_failure(rate_key)
+        return None
+
+    if not token:
+        return None
+
+    with _websocket_db_session(websocket) as db:
+        order = db.get(Order, order_id)
+        if order is None or order.delivery is None:
+            return None
+        if not _authorize_tracking_token(db, token, order):
+            return None
+        return build_tracking_snapshot(order.delivery, event="snapshot")
 
 
 @router.websocket("/api/ws/deliveries/{order_id}")
@@ -503,42 +639,56 @@ async def websocket_order_tracking(
     websocket: WebSocket,
     order_id: int,
     token: str | None = Query(default=None, description="Jeton JWT optionnel si non envoyé par message auth"),
-    db: Session = Depends(get_db),
+    guest_token: str | None = Query(default=None, max_length=128, description="Jeton de suivi invité optionnel"),
 ):
     """Flux WebSocket diffusant en temps réel la position GPS et les statuts d'une livraison.
 
-    Accepte le jeton JWT soit via un premier message JSON {'type': 'auth', 'token': '...'}
-    (recommandé pour ne pas exposer le jeton dans les URL), soit en paramètre de requête.
+    Libère la session base de données immédiatement après l'authentification et la
+    construction du snapshot initial. Accepte un jeton JWT ou un jeton invité
+    via le premier message JSON {'type': 'auth', 'token'|'guest_token': '...'}.
     """
     if not module_registry.is_enabled("deliveries"):
         await websocket.close(code=1008)
         return
 
-    order = db.get(Order, order_id)
-    if order is None or order.delivery is None:
-        await websocket.close(code=1008)
+    if not tracking_hub.can_accept(order_id):
+        await websocket.close(code=1013)
         return
 
-    if token is not None:
-        if not _authorize_tracking_token(db, token, order):
+    initial_snapshot: dict[str, Any] | None = None
+    if token is not None or guest_token is not None:
+        initial_snapshot = _authenticate_ws_and_snapshot(
+            websocket, order_id, token=token, guest_token=guest_token
+        )
+        if initial_snapshot is None:
             await websocket.close(code=1008)
             return
-        await tracking_hub.connect(order_id, websocket)
+        if not await tracking_hub.connect(order_id, websocket):
+            return
     else:
         await websocket.accept()
         try:
-            auth_msg = await websocket.receive_json()
+            auth_msg = await asyncio.wait_for(websocket.receive_json(), timeout=WS_AUTH_TIMEOUT_SECONDS)
         except Exception:
             await websocket.close(code=1008)
             return
-        msg_token = str(auth_msg.get("token", "")) if isinstance(auth_msg, dict) and auth_msg.get("type") == "auth" else ""
-        if not msg_token or not _authorize_tracking_token(db, msg_token, order):
+        if not isinstance(auth_msg, dict) or auth_msg.get("type") != "auth":
             await websocket.close(code=1008)
             return
-        tracking_hub._connections[order_id].add(websocket)
+        msg_token = str(auth_msg["token"]) if auth_msg.get("token") else None
+        msg_guest = str(auth_msg["guest_token"]) if auth_msg.get("guest_token") else None
+        initial_snapshot = _authenticate_ws_and_snapshot(
+            websocket, order_id, token=msg_token, guest_token=msg_guest
+        )
+        if initial_snapshot is None:
+            await websocket.close(code=1008)
+            return
+        if not tracking_hub.register(order_id, websocket):
+            await websocket.close(code=1013)
+            return
 
     try:
-        await websocket.send_json(build_tracking_snapshot(order.delivery, event="snapshot"))
+        await websocket.send_json(initial_snapshot)
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
@@ -549,17 +699,21 @@ async def websocket_order_tracking(
 
 @router.get("/api/deliveries", response_model=list[DeliveryOut])
 def list_deliveries(
+    response: Response,
     status_filter: DeliveryStatus | None = None,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(DELIVERIES_LIST)),
+    staff: User = Depends(require_permission(DELIVERIES_LIST)),
 ):
-    """Liste les livraisons avec filtrage par statut et pagination."""
+    """Liste les livraisons avec filtrage par statut, pagination et masquage PIN hors admin/commercial."""
     stmt = select(Delivery)
     if status_filter is not None:
         stmt = stmt.where(Delivery.status == status_filter)
-    return list(db.scalars(stmt.order_by(Delivery.id.desc()).offset(skip).limit(limit)).all())
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
+    items = list(db.scalars(stmt.order_by(Delivery.id.desc()).offset(skip).limit(limit)).all())
+    return [_serialize_staff_delivery(d, staff) for d in items]
 
 
 @router.patch("/api/deliveries/{delivery_id}", response_model=DeliveryOut)

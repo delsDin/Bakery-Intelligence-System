@@ -13,6 +13,9 @@ from fastapi import WebSocket
 
 from app.models import Delivery
 
+DEFAULT_MAX_WS_PER_ORDER = 20
+DEFAULT_MAX_WS_TOTAL = 500
+
 
 def generate_delivery_pin() -> str:
     """Génère un code PIN numérique aléatoire à 6 chiffres."""
@@ -37,15 +40,40 @@ def build_tracking_snapshot(delivery: Delivery, event: str = "snapshot") -> dict
 
 
 class DeliveryTrackingHub:
-    """Gestionnaire de connexions WebSocket groupées par identifiant de commande."""
+    """Gestionnaire borné de connexions WebSocket groupées par identifiant de commande."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_connections_per_order: int = DEFAULT_MAX_WS_PER_ORDER,
+        max_total_connections: int = DEFAULT_MAX_WS_TOTAL,
+    ) -> None:
+        """Initialise le registre des abonnés WebSocket et ses limites de capacité."""
         self._connections: dict[int, set[WebSocket]] = defaultdict(set)
+        self.max_connections_per_order = max_connections_per_order
+        self.max_total_connections = max_total_connections
 
-    async def connect(self, order_id: int, websocket: WebSocket) -> None:
-        """Accepte une connexion WebSocket et l'abonne aux mises à jour de la commande."""
+    def can_accept(self, order_id: int) -> bool:
+        """Vérifie si une nouvelle connexion WebSocket respecte les plafonds par commande et global."""
+        if len(self._connections.get(order_id, ())) >= self.max_connections_per_order:
+            return False
+        return self.active_connections_count() < self.max_total_connections
+
+    def register(self, order_id: int, websocket: WebSocket) -> bool:
+        """Enregistre un WebSocket déjà accepté si les limites de capacité le permettent."""
+        if not self.can_accept(order_id):
+            return False
+        self._connections[order_id].add(websocket)
+        return True
+
+    async def connect(self, order_id: int, websocket: WebSocket) -> bool:
+        """Accepte une connexion WebSocket et l'abonne aux mises à jour si la capacité est disponible."""
+        if not self.can_accept(order_id):
+            await websocket.close(code=1013)
+            return False
         await websocket.accept()
         self._connections[order_id].add(websocket)
+        return True
 
     def disconnect(self, order_id: int, websocket: WebSocket) -> None:
         """Désabonne une connexion WebSocket fermée."""
@@ -73,4 +101,3 @@ class DeliveryTrackingHub:
 
 
 tracking_hub = DeliveryTrackingHub()
-

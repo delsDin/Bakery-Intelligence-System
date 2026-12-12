@@ -1,13 +1,14 @@
 from collections import defaultdict, deque
 import time
 
-from fastapi import HTTPException, Request, status
+from fastapi import HTTPException, status
+from starlette.requests import HTTPConnection
 
 from app.core.config import settings
 
 
-def get_client_ip(request: Request) -> str:
-    """Extrait l'IP client sans faire confiance à X-Forwarded-For hors proxies de confiance."""
+def get_client_ip(request: HTTPConnection) -> str:
+    """Extrait l'IP client HTTP ou WebSocket sans faire confiance à X-Forwarded-For hors proxies de confiance."""
     direct_host = request.client.host if request.client else "unknown"
     forwarded = request.headers.get("X-Forwarded-For")
     trusted = {h.strip() for h in (settings.TRUSTED_PROXY_HOSTS or "").split(",") if h.strip()}
