@@ -349,26 +349,41 @@ def answer_customer_info_or_operation(
 
     # 4. Livraison, zones, tarifs et délais
     if _contains_any(norm, ("livraison", "livrer", "zone", "frais", "retrait", "delai", "horaire", "ouvert", "adresse", "contact")):
-        zones = list(
-            db.scalars(select(DeliveryZone).where(DeliveryZone.is_active.is_(True)).order_by(DeliveryZone.name)).all()
+        deliveries_enabled = module_registry.is_enabled("deliveries")
+        zones = (
+            list(
+                db.scalars(
+                    select(DeliveryZone).where(DeliveryZone.is_active.is_(True)).order_by(DeliveryZone.name)
+                ).all()
+            )
+            if deliveries_enabled
+            else []
         )
         cfg = db.get(ShopSettings, 1)
         opening = cfg.opening_hours if cfg and cfg.opening_hours else "Horaires disponibles sur la page contact"
         min_hours = cfg.min_order_hours if cfg else 24
-        zone_summary = (
-            "\n" + "\n".join(f"- {z.name} : {float(z.fee):.0f} FCFA" for z in zones[:6])
-            if zones
-            else " tarification sur demande selon votre adresse."
-        )
-        return {
-            "assistant": "customer",
-            "intent": "delivery_and_info",
-            "answer": (
+        if not deliveries_enabled:
+            answer = (
+                f"Le retrait à l'atelier est disponible (la livraison est actuellement désactivée).\n"
+                f"Délai minimum de commande : {min_hours}h.\n"
+                f"Horaires : {opening}."
+            )
+        else:
+            zone_summary = (
+                "\n" + "\n".join(f"- {z.name} : {float(z.fee):.0f} FCFA" for z in zones[:6])
+                if zones
+                else " tarification sur demande selon votre adresse."
+            )
+            answer = (
                 f"Vous pouvez choisir le retrait à l'atelier ou la livraison.\n"
                 f"Zones desservies :{zone_summary}\n"
                 f"Délai minimum de commande : {min_hours}h.\n"
                 f"Horaires : {opening}."
-            ),
+            )
+        return {
+            "assistant": "customer",
+            "intent": "delivery_and_info",
+            "answer": answer,
             "data": {
                 "min_order_hours": min_hours,
                 "opening_hours": opening,
@@ -718,11 +733,16 @@ def answer_staff_question(
                 )
             )
         ) or 0
-        pending_deliveries = db.scalar(
-            select(func.count(Delivery.id)).where(
-                Delivery.status.in_([DeliveryStatus.PENDING, DeliveryStatus.ASSIGNED, DeliveryStatus.IN_TRANSIT])
+        pending_deliveries = (
+            db.scalar(
+                select(func.count(Delivery.id)).where(
+                    Delivery.status.in_([DeliveryStatus.PENDING, DeliveryStatus.ASSIGNED, DeliveryStatus.IN_TRANSIT])
+                )
             )
-        ) or 0
+            or 0
+            if module_registry.is_enabled("deliveries")
+            else 0
+        )
         return {
             "assistant": "staff",
             "intent": "orders_overview",

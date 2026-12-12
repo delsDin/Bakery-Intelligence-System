@@ -7076,7 +7076,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Create Delivery Zone",
-        "description": "Crée une nouvelle zone tarifaire de livraison.",
+        "description": "Crée une nouvelle zone tarifaire de livraison avec unicité insensible à la casse.",
         "operationId": "create_delivery_zone_api_deliveries_zones_post",
         "security": [
           {
@@ -7199,7 +7199,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Update Delivery Zone",
-        "description": "Met à jour le tarif ou le statut d'une zone de livraison.",
+        "description": "Met à jour le tarif ou le statut d'une zone de livraison sous verrou SQL.",
         "operationId": "update_delivery_zone_api_deliveries_zones__zone_id__patch",
         "security": [
           {
@@ -7257,7 +7257,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "List Couriers",
-        "description": "Liste les livreurs enregistrés (paginés).",
+        "description": "Liste les livreurs enregistrés avec pagination bornée.",
         "operationId": "list_couriers_api_deliveries_couriers_get",
         "security": [
           {
@@ -7281,6 +7281,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -7292,6 +7293,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -7329,7 +7331,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Create Courier",
-        "description": "Enregistre un nouveau livreur et vérifie l'unicité du téléphone et de user_id.",
+        "description": "Enregistre un nouveau livreur en validant l'unicité, le téléphone E.164 et le rôle utilisateur.",
         "operationId": "create_courier_api_deliveries_couriers_post",
         "security": [
           {
@@ -7376,7 +7378,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Update Courier",
-        "description": "Met à jour les informations d'un livreur.",
+        "description": "Met à jour les informations d'un livreur sous verrou SQL.",
         "operationId": "update_courier_api_deliveries_couriers__courier_id__patch",
         "security": [
           {
@@ -7464,6 +7466,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Skip"
             }
@@ -7475,6 +7478,7 @@
             "schema": {
               "type": "integer",
               "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -7514,7 +7518,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Start Delivery",
-        "description": "Démarre la livraison (en_cours), met la commande en livraison et notifie les abonnés.",
+        "description": "Démarre la livraison (en_cours) sous verrou SQL, met la commande en livraison et notifie les abonnés.",
         "operationId": "start_delivery_api_deliveries__delivery_id__start_post",
         "security": [
           {
@@ -7620,7 +7624,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Confirm Delivery",
-        "description": "Confirme la remise au client après vérification sécurisée du code PIN et clôture le suivi GPS.",
+        "description": "Confirme la remise au client sous verrou SQL après contrôle strict de l'état et du code PIN.",
         "operationId": "confirm_delivery_api_deliveries__delivery_id__confirm_post",
         "security": [
           {
@@ -7827,7 +7831,7 @@
           "Livraisons et Suivi GPS"
         ],
         "summary": "Update Delivery",
-        "description": "Met à jour une livraison et affecte un livreur si courier_id est fourni.",
+        "description": "Met à jour une livraison sous verrou SQL en appliquant la machine à états et l'audit.",
         "operationId": "update_delivery_api_deliveries__delivery_id__patch",
         "security": [
           {
@@ -11744,7 +11748,8 @@
           "user_id": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "null"
@@ -11767,7 +11772,8 @@
           "vehicle_type": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 60
               },
               {
                 "type": "null"
@@ -11964,6 +11970,10 @@
       },
       "CourierOut": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "user_id": {
             "anyOf": [
               {
@@ -11977,14 +11987,10 @@
           },
           "full_name": {
             "type": "string",
-            "maxLength": 150,
-            "minLength": 2,
             "title": "Full Name"
           },
           "phone": {
             "type": "string",
-            "maxLength": 30,
-            "minLength": 6,
             "title": "Phone"
           },
           "vehicle_type": {
@@ -12000,19 +12006,15 @@
           },
           "is_active": {
             "type": "boolean",
-            "title": "Is Active",
-            "default": true
-          },
-          "id": {
-            "type": "integer",
-            "title": "Id"
+            "title": "Is Active"
           }
         },
         "type": "object",
         "required": [
+          "id",
           "full_name",
           "phone",
-          "id"
+          "is_active"
         ],
         "title": "CourierOut",
         "description": "Représentation d'un livreur enregistré."
@@ -12022,7 +12024,8 @@
           "user_id": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "null"
@@ -12033,7 +12036,8 @@
           "full_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 150
               },
               {
                 "type": "null"
@@ -12044,7 +12048,8 @@
           "phone": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 30
               },
               {
                 "type": "null"
@@ -12055,7 +12060,8 @@
           "vehicle_type": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 60
               },
               {
                 "type": "null"
@@ -13903,7 +13909,8 @@
           "courier_name",
           "status"
         ],
-        "title": "DeliveryOut"
+        "title": "DeliveryOut",
+        "description": "Représentation complète d'une livraison pour le back-office et le client propriétaire."
       },
       "DeliveryStatus": {
         "type": "string",
@@ -13922,7 +13929,8 @@
           "courier_id": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "null"
@@ -13933,7 +13941,8 @@
           "courier_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 120
               },
               {
                 "type": "null"
@@ -13965,7 +13974,8 @@
           }
         },
         "type": "object",
-        "title": "DeliveryUpdate"
+        "title": "DeliveryUpdate",
+        "description": "Données de mise à jour partielle et d'affectation livreur d'une livraison."
       },
       "DeliveryZoneCreate": {
         "properties": {
@@ -13979,6 +13989,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 1000000.0,
                 "minimum": 0.0
               },
               {
@@ -13989,6 +14000,7 @@
           },
           "estimated_minutes": {
             "type": "integer",
+            "maximum": 10080.0,
             "minimum": 0.0,
             "title": "Estimated Minutes",
             "default": 45
@@ -14009,10 +14021,12 @@
       },
       "DeliveryZoneOut": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "name": {
             "type": "string",
-            "maxLength": 120,
-            "minLength": 2,
             "title": "Name"
           },
           "fee": {
@@ -14021,25 +14035,20 @@
           },
           "estimated_minutes": {
             "type": "integer",
-            "minimum": 0.0,
-            "title": "Estimated Minutes",
-            "default": 45
+            "title": "Estimated Minutes"
           },
           "is_active": {
             "type": "boolean",
-            "title": "Is Active",
-            "default": true
-          },
-          "id": {
-            "type": "integer",
-            "title": "Id"
+            "title": "Is Active"
           }
         },
         "type": "object",
         "required": [
+          "id",
           "name",
           "fee",
-          "id"
+          "estimated_minutes",
+          "is_active"
         ],
         "title": "DeliveryZoneOut",
         "description": "Représentation d'une zone de livraison."
@@ -14049,7 +14058,8 @@
           "name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 120
               },
               {
                 "type": "null"
@@ -14061,6 +14071,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 1000000.0,
                 "minimum": 0.0
               },
               {
@@ -14076,6 +14087,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 10080.0,
                 "minimum": 0.0
               },
               {

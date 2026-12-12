@@ -10,7 +10,20 @@ from decimal import Decimal
 import enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, Float, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -36,6 +49,7 @@ class DeliveryZone(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("fee >= 0", name="ck_delivery_zones_fee_non_negative"),
         CheckConstraint("estimated_minutes >= 0", name="ck_delivery_zones_minutes_non_negative"),
+        Index("uq_delivery_zones_name_lower", text("lower(name)"), unique=True),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)

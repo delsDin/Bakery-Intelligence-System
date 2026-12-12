@@ -11,20 +11,22 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import hmac
+import math
 from typing import Any, Iterator
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import bearer_scheme, require_permission
 from app.core.database import get_db
 from app.core.modules import module_registry, require_module
 from app.core.rate_limit import get_client_ip, guest_order_rate_limiter, login_rate_limiter
-from app.core.security import decode_access_token, validate_safe_image_url
+from app.core.security import decode_access_token, validate_e164_phone, validate_safe_image_url
 from app.models import (
     AuditLog,
     Courier,
@@ -36,7 +38,6 @@ from app.models import (
     OrderStatus,
     User,
 )
-from app.modules.customers import notification_service
 from app.modules.deliveries.permissions import (
     DELIVERIES_COURIERS_MANAGE,
     DELIVERIES_COURIER_PORTAL,
@@ -45,7 +46,11 @@ from app.modules.deliveries.permissions import (
     DELIVERIES_ZONES_MANAGE,
 )
 from app.modules.deliveries.schemas import CourierDeliveryOut, DeliveryOut, DeliveryUpdate
-from app.modules.deliveries.service import build_tracking_snapshot, tracking_hub
+from app.modules.deliveries.service import (
+    ALLOWED_DELIVERY_TRANSITIONS,
+    build_tracking_snapshot,
+    tracking_hub,
+)
 from app.modules.orders import service as order_service
 
 router = APIRouter(tags=["Livraisons et Suivi GPS"], dependencies=[Depends(require_module("deliveries"))])
@@ -80,56 +85,158 @@ def _serialize_staff_delivery(delivery: Delivery, staff: User) -> DeliveryOut:
     return out
 
 
+MAX_DELIVERY_FEE = Decimal("1000000.00")
+MAX_ESTIMATED_MINUTES = 10_080
+COURIER_LINKABLE_ROLES: frozenset[str] = frozenset({"livreur", "admin"})
+
+
 class DeliveryZoneCreate(BaseModel):
     """Données de création d'une zone de livraison tarifée."""
 
     name: str = Field(min_length=2, max_length=120)
-    fee: Decimal = Field(ge=0)
-    estimated_minutes: int = Field(default=45, ge=0)
+    fee: Decimal = Field(ge=0, le=MAX_DELIVERY_FEE)
+    estimated_minutes: int = Field(default=45, ge=0, le=MAX_ESTIMATED_MINUTES)
     is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        """Nettoie le nom de zone et vérifie qu'il comporte au moins 2 caractères utiles."""
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le nom de la zone doit contenir au moins 2 caractères")
+        return cleaned
 
 
 class DeliveryZoneUpdate(BaseModel):
     """Données de mise à jour partielle d'une zone de livraison."""
 
-    name: str | None = None
-    fee: Decimal | None = Field(default=None, ge=0)
-    estimated_minutes: int | None = Field(default=None, ge=0)
+    name: str | None = Field(default=None, max_length=120)
+    fee: Decimal | None = Field(default=None, ge=0, le=MAX_DELIVERY_FEE)
+    estimated_minutes: int | None = Field(default=None, ge=0, le=MAX_ESTIMATED_MINUTES)
     is_active: bool | None = None
 
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        """Nettoie le nom de zone lorsqu'il est fourni et rejette les valeurs vides."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le nom de la zone doit contenir au moins 2 caractères")
+        return cleaned
 
-class DeliveryZoneOut(DeliveryZoneCreate):
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "DeliveryZoneUpdate":
+        """Rejette les valeurs null explicites sur les champs obligatoires d'une zone."""
+        for field_name in ("name", "fee", "estimated_minutes", "is_active"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"Le champ '{field_name}' ne peut pas être null")
+        return self
+
+
+class DeliveryZoneOut(BaseModel):
     """Représentation d'une zone de livraison."""
 
     model_config = ConfigDict(from_attributes=True)
     id: int
+    name: str
+    fee: Decimal
+    estimated_minutes: int
+    is_active: bool
 
 
 class CourierCreate(BaseModel):
     """Données de création d'un livreur avec liaison optionnelle à un compte utilisateur."""
 
-    user_id: int | None = None
+    user_id: int | None = Field(default=None, gt=0)
     full_name: str = Field(min_length=2, max_length=150)
     phone: str = Field(min_length=6, max_length=30)
-    vehicle_type: str | None = None
+    vehicle_type: str | None = Field(default=None, max_length=60)
     is_active: bool = True
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, value: str) -> str:
+        """Nettoie le nom complet du livreur et vérifie au moins 2 caractères utiles."""
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le nom complet du livreur doit contenir au moins 2 caractères")
+        return cleaned
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        """Valide et normalise le numéro de téléphone du livreur au format E.164."""
+        return validate_e164_phone(value)
+
+    @field_validator("vehicle_type")
+    @classmethod
+    def clean_vehicle_type(cls, value: str | None) -> str | None:
+        """Nettoie le type de véhicule optionnel."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class CourierUpdate(BaseModel):
     """Données de mise à jour partielle d'un livreur."""
 
-    user_id: int | None = None
-    full_name: str | None = None
-    phone: str | None = None
-    vehicle_type: str | None = None
+    user_id: int | None = Field(default=None, gt=0)
+    full_name: str | None = Field(default=None, max_length=150)
+    phone: str | None = Field(default=None, max_length=30)
+    vehicle_type: str | None = Field(default=None, max_length=60)
     is_active: bool | None = None
 
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, value: str | None) -> str | None:
+        """Nettoie le nom complet lorsqu'il est renseigné et rejette les valeurs vides."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le nom complet du livreur doit contenir au moins 2 caractères")
+        return cleaned
 
-class CourierOut(CourierCreate):
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str | None) -> str | None:
+        """Valide et normalise le numéro de téléphone lorsqu'il est renseigné."""
+        if value is None:
+            return None
+        return validate_e164_phone(value)
+
+    @field_validator("vehicle_type")
+    @classmethod
+    def clean_vehicle_type(cls, value: str | None) -> str | None:
+        """Nettoie le type de véhicule optionnel."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "CourierUpdate":
+        """Rejette les valeurs null explicites sur les champs obligatoires d'un livreur."""
+        for field_name in ("full_name", "phone", "is_active"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"Le champ '{field_name}' ne peut pas être null")
+        return self
+
+
+class CourierOut(BaseModel):
     """Représentation d'un livreur enregistré."""
 
     model_config = ConfigDict(from_attributes=True)
     id: int
+    user_id: int | None = None
+    full_name: str
+    phone: str
+    vehicle_type: str | None = None
+    is_active: bool
 
 
 class LocationUpdateRequest(BaseModel):
@@ -137,6 +244,14 @@ class LocationUpdateRequest(BaseModel):
 
     latitude: float = Field(ge=-90.0, le=90.0)
     longitude: float = Field(ge=-180.0, le=180.0)
+
+    @field_validator("latitude", "longitude")
+    @classmethod
+    def check_finite(cls, value: float) -> float:
+        """Rejette toute coordonnée GPS non finie (NaN ou infini)."""
+        if not math.isfinite(value):
+            raise ValueError("Les coordonnées GPS doivent être des nombres finis")
+        return value
 
 
 class DeliveryConfirmRequest(BaseModel):
@@ -148,6 +263,7 @@ class DeliveryConfirmRequest(BaseModel):
     @field_validator("proof_image_url")
     @classmethod
     def check_proof_image_url(cls, value: str | None) -> str | None:
+        """Valide que l'URL de preuve photo utilise un schéma sûr."""
         return validate_safe_image_url(value)
 
 
@@ -257,18 +373,54 @@ def list_admin_delivery_zones(
     return list(db.scalars(stmt.order_by(DeliveryZone.name).offset(skip).limit(limit)).all())
 
 
+def _validate_linkable_courier_user(db: Session, user_id: int, *, exclude_courier_id: int | None = None) -> None:
+    """Vérifie que user_id cible un compte actif de rôle livreur/admin non déjà lié."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte utilisateur introuvable")
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible d'associer un compte utilisateur désactivé à un livreur",
+        )
+    if not (set(user.role_codes) & COURIER_LINKABLE_ROLES):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le compte utilisateur associé doit posséder le rôle livreur ou admin",
+        )
+    stmt = select(Courier).where(Courier.user_id == user_id)
+    if exclude_courier_id is not None:
+        stmt = stmt.where(Courier.id != exclude_courier_id)
+    if db.scalar(stmt) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce compte est déjà lié à un livreur")
+
+
 @router.post("/api/deliveries/zones", response_model=DeliveryZoneOut, status_code=status.HTTP_201_CREATED)
 def create_delivery_zone(
     payload: DeliveryZoneCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(DELIVERIES_ZONES_MANAGE)),
+    admin: User = Depends(require_permission(DELIVERIES_ZONES_MANAGE)),
 ):
-    """Crée une nouvelle zone tarifaire de livraison."""
-    if db.scalar(select(DeliveryZone).where(DeliveryZone.name == payload.name)) is not None:
+    """Crée une nouvelle zone tarifaire de livraison avec unicité insensible à la casse."""
+    if db.scalar(select(DeliveryZone).where(func.lower(DeliveryZone.name) == payload.name.lower())) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette zone existe déjà")
     zone = DeliveryZone(**payload.model_dump())
     db.add(zone)
-    db.commit()
+    try:
+        db.flush()
+        db.add(
+            AuditLog(
+                user_id=admin.id,
+                action="create_delivery_zone",
+                entity_type="delivery_zone",
+                entity_id=str(zone.id),
+                details=f"name={zone.name}, fee={zone.fee}",
+            )
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette zone existe déjà") from exc
     db.refresh(zone)
     return zone
 
@@ -278,22 +430,37 @@ def update_delivery_zone(
     zone_id: int,
     payload: DeliveryZoneUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(DELIVERIES_ZONES_MANAGE)),
+    admin: User = Depends(require_permission(DELIVERIES_ZONES_MANAGE)),
 ):
-    """Met à jour le tarif ou le statut d'une zone de livraison."""
-    zone = db.get(DeliveryZone, zone_id)
+    """Met à jour le tarif ou le statut d'une zone de livraison sous verrou SQL."""
+    zone = db.scalar(select(DeliveryZone).where(DeliveryZone.id == zone_id).with_for_update())
     if zone is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Zone introuvable")
     data = payload.model_dump(exclude_unset=True)
     if "name" in data and data["name"] is not None:
         existing_zone = db.scalar(
-            select(DeliveryZone).where(DeliveryZone.name == data["name"], DeliveryZone.id != zone.id)
+            select(DeliveryZone).where(
+                func.lower(DeliveryZone.name) == str(data["name"]).lower(),
+                DeliveryZone.id != zone.id,
+            )
         )
         if existing_zone is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette zone existe déjà")
     for field, value in data.items():
         setattr(zone, field, value)
-    db.commit()
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            action="update_delivery_zone",
+            entity_type="delivery_zone",
+            entity_id=str(zone.id),
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cette zone existe déjà") from exc
     db.refresh(zone)
     return zone
 
@@ -315,16 +482,19 @@ class TrackingSnapshotOut(BaseModel):
 
 @router.get("/api/deliveries/couriers", response_model=list[CourierOut])
 def list_couriers(
+    response: Response,
     active_only: bool = True,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
 ):
-    """Liste les livreurs enregistrés (paginés)."""
+    """Liste les livreurs enregistrés avec pagination bornée."""
     stmt = select(Courier)
     if active_only:
         stmt = stmt.where(Courier.is_active.is_(True))
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
     return list(db.scalars(stmt.order_by(Courier.full_name).offset(skip).limit(limit)).all())
 
 
@@ -332,19 +502,33 @@ def list_couriers(
 def create_courier(
     payload: CourierCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
+    staff: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
 ):
-    """Enregistre un nouveau livreur et vérifie l'unicité du téléphone et de user_id."""
+    """Enregistre un nouveau livreur en validant l'unicité, le téléphone E.164 et le rôle utilisateur."""
     if db.scalar(select(Courier).where(Courier.phone == payload.phone)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce numéro de livreur existe déjà")
     if payload.user_id is not None:
-        if db.get(User, payload.user_id) is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte utilisateur introuvable")
-        if db.scalar(select(Courier).where(Courier.user_id == payload.user_id)) is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce compte est déjà lié à un livreur")
+        _validate_linkable_courier_user(db, payload.user_id)
     courier = Courier(**payload.model_dump())
     db.add(courier)
-    db.commit()
+    try:
+        db.flush()
+        db.add(
+            AuditLog(
+                user_id=staff.id,
+                action="create_courier",
+                entity_type="courier",
+                entity_id=str(courier.id),
+                details=f"phone={courier.phone}, user_id={courier.user_id}",
+            )
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité sur le téléphone ou le compte utilisateur du livreur",
+        ) from exc
     db.refresh(courier)
     return courier
 
@@ -354,10 +538,10 @@ def update_courier(
     courier_id: int,
     payload: CourierUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
+    staff: User = Depends(require_permission(DELIVERIES_COURIERS_MANAGE)),
 ):
-    """Met à jour les informations d'un livreur."""
-    courier = db.get(Courier, courier_id)
+    """Met à jour les informations d'un livreur sous verrou SQL."""
+    courier = db.scalar(select(Courier).where(Courier.id == courier_id).with_for_update())
     if courier is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livreur introuvable")
     data = payload.model_dump(exclude_unset=True)
@@ -368,35 +552,48 @@ def update_courier(
         if existing_phone is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce numéro de livreur existe déjà")
     if "user_id" in data and data["user_id"] is not None:
-        if db.get(User, data["user_id"]) is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Compte utilisateur introuvable")
-        existing_user_link = db.scalar(
-            select(Courier).where(Courier.user_id == data["user_id"], Courier.id != courier.id)
-        )
-        if existing_user_link is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ce compte est déjà lié à un livreur")
+        _validate_linkable_courier_user(db, int(data["user_id"]), exclude_courier_id=courier.id)
     for field, value in data.items():
         setattr(courier, field, value)
-    db.commit()
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="update_courier",
+            entity_type="courier",
+            entity_id=str(courier.id),
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflit d'unicité sur le téléphone ou le compte utilisateur du livreur",
+        ) from exc
     db.refresh(courier)
     return courier
 
 
 @router.get("/api/deliveries/courier/mine", response_model=list[CourierDeliveryOut])
 def list_my_assigned_deliveries(
+    response: Response,
     status_filter: DeliveryStatus | None = None,
-    skip: int = 0,
-    limit: int = Query(default=50, le=200),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
     """Liste les livraisons assignées au compte livreur connecté (sans exposer le PIN client)."""
     courier = db.scalar(select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True)))
     if courier is None:
+        response.headers["X-Total-Count"] = "0"
         return []
     stmt = select(Delivery).where(Delivery.courier_id == courier.id)
     if status_filter is not None:
         stmt = stmt.where(Delivery.status == status_filter)
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    response.headers["X-Total-Count"] = str(total)
     return list(db.scalars(stmt.order_by(Delivery.id.desc()).offset(skip).limit(limit)).all())
 
 
@@ -406,8 +603,8 @@ async def start_delivery(
     db: Session = Depends(get_db),
     staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
-    """Démarre la livraison (en_cours), met la commande en livraison et notifie les abonnés."""
-    delivery = db.get(Delivery, delivery_id)
+    """Démarre la livraison (en_cours) sous verrou SQL, met la commande en livraison et notifie les abonnés."""
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if delivery is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
     _assert_courier_owns_delivery(db, staff, delivery)
@@ -463,7 +660,7 @@ async def push_delivery_location(
     staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
     """Enregistre la position GPS du livreur en cours de tournée et la diffuse en temps réel."""
-    delivery = db.get(Delivery, delivery_id)
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if delivery is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
     _assert_courier_owns_delivery(db, staff, delivery)
@@ -492,19 +689,42 @@ async def confirm_delivery(
     db: Session = Depends(get_db),
     staff: User = Depends(require_permission(DELIVERIES_COURIER_PORTAL)),
 ):
-    """Confirme la remise au client après vérification sécurisée du code PIN et clôture le suivi GPS."""
-    delivery = db.get(Delivery, delivery_id)
+    """Confirme la remise au client sous verrou SQL après contrôle strict de l'état et du code PIN."""
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if delivery is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
     _assert_courier_owns_delivery(db, staff, delivery)
 
     if delivery.status == DeliveryStatus.DELIVERED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cette livraison est déjà confirmée")
+    if delivery.status == DeliveryStatus.FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de confirmer une livraison en échec",
+        )
+    if delivery.order is None or delivery.order.status in (OrderStatus.CANCELLED, OrderStatus.REFUSED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de confirmer la livraison d'une commande annulée ou refusée",
+        )
+    if delivery.order.status not in (OrderStatus.READY, OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Impossible de confirmer la livraison tant que la commande est au statut "
+                f"'{delivery.order.status.value}' (statut requis : prete ou en_livraison_ou_retrait)"
+            ),
+        )
+    if not delivery.delivery_pin:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Aucun code PIN de confirmation n'est configuré pour cette livraison",
+        )
 
     pin_rate_key = f"delivery_pin:{delivery.id}"
     login_rate_limiter.check(pin_rate_key)
 
-    if delivery.delivery_pin and not hmac.compare_digest(payload.pin.strip(), delivery.delivery_pin):
+    if not hmac.compare_digest(payload.pin.strip(), delivery.delivery_pin):
         login_rate_limiter.record_failure(pin_rate_key)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code PIN de confirmation incorrect")
 
@@ -514,28 +734,14 @@ async def confirm_delivery(
     if payload.proof_image_url:
         delivery.proof_image_url = payload.proof_image_url
 
-    if delivery.order is not None and delivery.order.status in (
-        OrderStatus.READY,
-        OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
-    ):
-        order_service.transition_order_status(
-            db,
-            delivery.order.id,
-            OrderStatus.DELIVERED_OR_PICKED_UP,
-            staff.id,
-            commit=False,
-            allow_delivery_direct_complete=True,
-        )
-    elif delivery.order is not None and delivery.order.status not in (
+    order_service.transition_order_status(
+        db,
+        delivery.order.id,
         OrderStatus.DELIVERED_OR_PICKED_UP,
-        OrderStatus.COMPLETED,
-        OrderStatus.CANCELLED,
-        OrderStatus.REFUSED,
-    ):
-        delivery.order.status = OrderStatus.DELIVERED_OR_PICKED_UP
-        notification_service.notify_order_status_changed(
-            db, delivery.order, OrderStatus.DELIVERED_OR_PICKED_UP
-        )
+        staff.id,
+        commit=False,
+        allow_delivery_direct_complete=True,
+    )
 
     db.add(
         AuditLog(
@@ -717,31 +923,103 @@ def list_deliveries(
 
 
 @router.patch("/api/deliveries/{delivery_id}", response_model=DeliveryOut)
-def update_delivery(
+async def update_delivery(
     delivery_id: int,
     payload: DeliveryUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission(DELIVERIES_DISPATCH)),
+    staff: User = Depends(require_permission(DELIVERIES_DISPATCH)),
 ):
-    """Met à jour une livraison et affecte un livreur si courier_id est fourni."""
-    delivery = db.get(Delivery, delivery_id)
+    """Met à jour une livraison sous verrou SQL en appliquant la machine à états et l'audit."""
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if delivery is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livraison introuvable")
 
+    if delivery.status == DeliveryStatus.DELIVERED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de modifier une livraison déjà livrée",
+        )
+    if delivery.order is not None and delivery.order.status in (OrderStatus.CANCELLED, OrderStatus.REFUSED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impossible de modifier la livraison d'une commande annulée ou refusée",
+        )
+
     data = payload.model_dump(exclude_unset=True)
-    if "courier_id" in data and data["courier_id"] is not None:
-        courier = db.get(Courier, data["courier_id"])
-        if courier is None or not courier.is_active:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livreur introuvable ou inactif")
-        delivery.courier_id = courier.id
-        delivery.courier_name = courier.full_name
-        if delivery.status == DeliveryStatus.PENDING and "status" not in data:
-            delivery.status = DeliveryStatus.ASSIGNED
-        data.pop("courier_id", None)
-        data.pop("courier_name", None)
+    target_status: DeliveryStatus | None = data.pop("status", None)
+
+    if target_status == DeliveryStatus.DELIVERED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Utilisez l'endpoint de confirmation par code PIN (/confirm) pour clôturer une livraison",
+        )
+
+    if "courier_id" in data:
+        new_courier_id = data.pop("courier_id")
+        if new_courier_id is None:
+            if delivery.status == DeliveryStatus.IN_TRANSIT:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Impossible de désassigner un livreur pendant une livraison en cours",
+                )
+            delivery.courier_id = None
+            delivery.courier_name = None
+            data.pop("courier_name", None)
+            if delivery.status == DeliveryStatus.ASSIGNED and target_status is None:
+                delivery.status = DeliveryStatus.PENDING
+        else:
+            courier = db.get(Courier, new_courier_id)
+            if courier is None or not courier.is_active:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Livreur introuvable ou inactif")
+            delivery.courier_id = courier.id
+            delivery.courier_name = courier.full_name
+            data.pop("courier_name", None)
+            if delivery.status in (DeliveryStatus.PENDING, DeliveryStatus.FAILED) and target_status is None:
+                delivery.status = DeliveryStatus.ASSIGNED
+
+    if target_status is not None and target_status != delivery.status:
+        allowed = ALLOWED_DELIVERY_TRANSITIONS.get(delivery.status, frozenset())
+        if target_status not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Transition de livraison non autorisée : '{delivery.status.value}' -> '{target_status.value}'",
+            )
+        if target_status == DeliveryStatus.IN_TRANSIT:
+            if delivery.order is not None and delivery.order.status not in (
+                OrderStatus.READY,
+                OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Impossible de démarrer la livraison tant que la commande est au statut "
+                        f"'{delivery.order.status.value}' (statut requis : prete)"
+                    ),
+                )
+            if delivery.order is not None and delivery.order.status == OrderStatus.READY:
+                order_service.transition_order_status(
+                    db,
+                    delivery.order.id,
+                    OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
+                    staff.id,
+                    commit=False,
+                )
+        delivery.status = target_status
 
     for field, value in data.items():
         setattr(delivery, field, value)
+
+    db.add(
+        AuditLog(
+            user_id=staff.id,
+            action="update_delivery",
+            entity_type="delivery",
+            entity_id=str(delivery.id),
+            details=f"status={delivery.status.value}, courier_id={delivery.courier_id}",
+        )
+    )
     db.commit()
     db.refresh(delivery)
-    return delivery
+
+    await tracking_hub.broadcast(delivery.order_id, build_tracking_snapshot(delivery, event="updated"))
+    return _serialize_staff_delivery(delivery, staff)

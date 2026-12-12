@@ -436,16 +436,24 @@ def _build_grounded_system_prompt(
         else ""
     )
 
-    zones = list(
-        db.scalars(
-            select(DeliveryZone).where(DeliveryZone.is_active.is_(True)).order_by(DeliveryZone.name)
-        ).all()
+    deliveries_enabled = module_registry.is_enabled("deliveries")
+    zones = (
+        list(
+            db.scalars(
+                select(DeliveryZone).where(DeliveryZone.is_active.is_(True)).order_by(DeliveryZone.name)
+            ).all()
+        )
+        if deliveries_enabled
+        else []
     )
-    zones_str = (
-        ", ".join(f"{z.name} ({float(z.fee):.0f} FCFA)" for z in zones[:15])
-        if zones
-        else "Tarification selon adresse"
-    )
+    if not deliveries_enabled:
+        zones_str = "Livraison actuellement désactivée (retrait à l'atelier uniquement)"
+    else:
+        zones_str = (
+            ", ".join(f"{z.name} ({float(z.fee):.0f} FCFA)" for z in zones[:15])
+            if zones
+            else "Tarification selon adresse"
+        )
 
     now = datetime.now(timezone.utc)
     now_local = now.astimezone(LOCAL_TZ)

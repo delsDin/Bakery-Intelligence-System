@@ -2,11 +2,14 @@
 
 from datetime import datetime
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.deliveries.models import DeliveryStatus
 
+
 class DeliveryOut(BaseModel):
+    """Représentation complète d'une livraison pour le back-office et le client propriétaire."""
+
     model_config = ConfigDict(from_attributes=True)
     id: int
     order_id: int
@@ -54,9 +57,25 @@ class CourierDeliveryOut(BaseModel):
 
 
 class DeliveryUpdate(BaseModel):
-    courier_id: int | None = None
-    courier_name: str | None = None
+    """Données de mise à jour partielle et d'affectation livreur d'une livraison."""
+
+    courier_id: int | None = Field(default=None, gt=0)
+    courier_name: str | None = Field(default=None, max_length=120)
     status: DeliveryStatus | None = None
     scheduled_at: datetime | None = None
 
+    @field_validator("courier_name")
+    @classmethod
+    def clean_courier_name(cls, value: str | None) -> str | None:
+        """Nettoie le nom du livreur optionnel et convertit une chaîne blanche en None."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
+    @model_validator(mode="after")
+    def reject_explicit_null_status(self) -> "DeliveryUpdate":
+        """Rejette une valeur null explicite sur le champ non nullable status."""
+        if "status" in self.model_fields_set and self.status is None:
+            raise ValueError("Le champ 'status' ne peut pas être null")
+        return self

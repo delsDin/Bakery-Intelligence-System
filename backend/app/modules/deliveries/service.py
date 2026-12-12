@@ -11,10 +11,18 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from app.models import Delivery
+from app.models import Delivery, DeliveryStatus
 
 DEFAULT_MAX_WS_PER_ORDER = 20
 DEFAULT_MAX_WS_TOTAL = 500
+
+ALLOWED_DELIVERY_TRANSITIONS: dict[DeliveryStatus, frozenset[DeliveryStatus]] = {
+    DeliveryStatus.PENDING: frozenset({DeliveryStatus.ASSIGNED, DeliveryStatus.IN_TRANSIT, DeliveryStatus.FAILED}),
+    DeliveryStatus.ASSIGNED: frozenset({DeliveryStatus.PENDING, DeliveryStatus.IN_TRANSIT, DeliveryStatus.FAILED}),
+    DeliveryStatus.IN_TRANSIT: frozenset({DeliveryStatus.DELIVERED, DeliveryStatus.FAILED}),
+    DeliveryStatus.FAILED: frozenset({DeliveryStatus.PENDING, DeliveryStatus.ASSIGNED}),
+    DeliveryStatus.DELIVERED: frozenset(),
+}
 
 
 def generate_delivery_pin() -> str:

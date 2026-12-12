@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.modules import module_registry
 from app.core.observability import operational_metrics
 from app.core.rate_limit import login_rate_limiter
 from app.core.security import normalize_phone
@@ -85,11 +86,11 @@ def try_handle_courier_command(
     staff: User,
 ) -> dict[str, Any] | None:
     """Traite les commandes de tournée réservées au grade livreur (et admin)."""
-    if not _has_role(staff, "livreur"):
+    if not _has_role(staff, "livreur") or not module_registry.is_enabled("deliveries"):
         return None
 
     norm = _normalize(command_text)
-    courier = db.scalar(select(Courier).where(Courier.user_id == staff.id))
+    courier = db.scalar(select(Courier).where(Courier.user_id == staff.id, Courier.is_active.is_(True)))
 
     # 1. Mes livraisons assignées du jour (sans jamais exposer le code PIN)
     if any(kw in norm for kw in ("mes livraisons", "ma tournee", "tournee")):
@@ -141,7 +142,7 @@ def try_handle_courier_command(
     start_match = START_DELIVERY_RE.search(norm)
     if start_match:
         delivery_id = int(start_match.group(1))
-        delivery = db.get(Delivery, delivery_id)
+        delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
         if delivery is None:
             return {
                 "assistant": "staff",
@@ -155,6 +156,13 @@ def try_handle_courier_command(
                 "intent": "forbidden",
                 "answer": f"La livraison #{delivery_id} n'est pas assignée à votre tournée.",
                 "data": {"authorized": False},
+            }
+        if delivery.status not in (DeliveryStatus.PENDING, DeliveryStatus.ASSIGNED):
+            return {
+                "assistant": "staff",
+                "intent": "courier_delivery_invalid_status",
+                "answer": f"Impossible de démarrer la livraison #{delivery_id} au statut '{delivery.status.value}'.",
+                "data": {"delivery_id": delivery_id, "status": delivery.status.value},
             }
         order = db.get(Order, delivery.order_id)
         if order is None or order.status not in (OrderStatus.READY, OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP):
@@ -205,7 +213,7 @@ def try_handle_courier_command(
                 "data": {"delivery_id": delivery_id},
             }
 
-        delivery = db.get(Delivery, delivery_id)
+        delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
         if delivery is None:
             return {
                 "assistant": "staff",
@@ -220,6 +228,21 @@ def try_handle_courier_command(
                 "answer": f"La livraison #{delivery_id} n'est pas assignée à votre tournée.",
                 "data": {"authorized": False},
             }
+        if delivery.status in (DeliveryStatus.DELIVERED, DeliveryStatus.FAILED):
+            return {
+                "assistant": "staff",
+                "intent": "courier_delivery_invalid_status",
+                "answer": f"Impossible de confirmer la livraison #{delivery_id} au statut '{delivery.status.value}'.",
+                "data": {"delivery_id": delivery_id, "status": delivery.status.value},
+            }
+        order = db.get(Order, delivery.order_id)
+        if order is None or order.status not in (OrderStatus.READY, OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP):
+            return {
+                "assistant": "staff",
+                "intent": "courier_delivery_not_ready",
+                "answer": f"Impossible de confirmer la livraison #{delivery_id} : la commande n'est pas prête ou a été annulée.",
+                "data": {"delivery_id": delivery_id},
+            }
         if not delivery.delivery_pin or not hmac.compare_digest(delivery.delivery_pin, provided_pin):
             login_rate_limiter.record_failure(rate_key)
             return {
@@ -229,30 +252,18 @@ def try_handle_courier_command(
                 "data": {"delivery_id": delivery_id},
             }
 
+        login_rate_limiter.reset(rate_key)
         now = datetime.now(timezone.utc)
         delivery.status = DeliveryStatus.DELIVERED
         delivery.confirmed_at = now
-        order = db.get(Order, delivery.order_id)
-        if order is not None and order.status in (
-            OrderStatus.READY,
-            OrderStatus.OUT_FOR_DELIVERY_OR_PICKUP,
-        ):
-            order_service.transition_order_status(
-                db,
-                order.id,
-                OrderStatus.DELIVERED_OR_PICKED_UP,
-                staff.id,
-                commit=False,
-                allow_delivery_direct_complete=True,
-            )
-        elif order is not None and order.status not in (
+        order_service.transition_order_status(
+            db,
+            order.id,
             OrderStatus.DELIVERED_OR_PICKED_UP,
-            OrderStatus.COMPLETED,
-            OrderStatus.CANCELLED,
-            OrderStatus.REFUSED,
-        ):
-            order.status = OrderStatus.DELIVERED_OR_PICKED_UP
-            notification_service.notify_order_status_changed(db, order, order.status)
+            staff.id,
+            commit=False,
+            allow_delivery_direct_complete=True,
+        )
         db.add(
             AuditLog(
                 user_id=staff.id,
