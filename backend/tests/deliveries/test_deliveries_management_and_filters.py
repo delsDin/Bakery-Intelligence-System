@@ -1,10 +1,31 @@
 """Tests CRUD back-office, filtres de recherche, déclaration d'échec et coordonnées GPS des livraisons."""
 
+import asyncio
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models import AuditLog
+from app.core.rate_limit import guest_order_rate_limiter
+from app.models import AuditLog, Delivery, DeliveryStatus
+from app.modules.deliveries import service as delivery_service
+from app.modules.deliveries.schemas import (
+    CourierCreate,
+    CourierUpdate,
+    DeliveryFailRequest,
+    DeliveryUpdate,
+    DeliveryZoneCreate,
+    DeliveryZoneUpdate,
+    LocationUpdateRequest,
+)
+from app.modules.deliveries.service import DeliveryTrackingHub
 
 
 def _login_staff(client, email: str, password: str) -> tuple[str, dict[str, str]]:
@@ -272,4 +293,235 @@ def test_courier_fail_delivery_and_safe_deletions(client):
         assert del_zone_log is not None and del_courier_log is not None
     finally:
         gen.close()
+
+
+def test_deliveries_edge_cases_hub_conflicts_and_ws_guards(client, monkeypatch):
+    """Couvre les cas limites de schémas, erreurs 404/409, IntegrityError, hub WS et module désactivé."""
+    _, admin_headers = _login_staff(client, settings.DEFAULT_ADMIN_EMAIL, settings.DEFAULT_ADMIN_PASSWORD)
+    u_liv_no_profile, _, liv_no_profile_headers = _create_staff(
+        client, admin_headers, "noprofile@bakery.com", "Sans Profil", ["livreur"]
+    )
+    assert u_liv_no_profile > 0
+    prod_id = _seed_product(client, admin_headers, "edge")
+
+    # 1. Validations de schémas limites (blancs, NaN/inf, motif trop court)
+    with pytest.raises(ValidationError):
+        CourierCreate(full_name="   ", phone="+22997730001")
+    c_blank_veh = CourierCreate(full_name="Nom OK", phone="+22997730001", vehicle_type="   ")
+    assert c_blank_veh.vehicle_type is None
+    with pytest.raises(ValidationError):
+        CourierUpdate(full_name="   ")
+    cu_blank_veh = CourierUpdate(vehicle_type="   ")
+    assert cu_blank_veh.vehicle_type is None
+    assert DeliveryUpdate(courier_name="   ").courier_name is None
+    assert DeliveryUpdate(courier_name="  Moussa  ").courier_name == "Moussa"
+    with pytest.raises(ValidationError):
+        LocationUpdateRequest(latitude=float("nan"), longitude=2.4)
+    with pytest.raises(ValidationError):
+        LocationUpdateRequest(latitude=6.3, longitude=float("inf"))
+    with pytest.raises(ValidationError):
+        DeliveryFailRequest(reason="a ")
+
+    # 2. Zones et livreurs : 404, 409 doublon téléphone, mise à jour valide
+    z1 = client.post("/api/deliveries/zones", headers=admin_headers, json={"name": "Edge Zone", "fee": "1000.00"}).json()
+    assert client.patch("/api/deliveries/zones/999999", headers=admin_headers, json={"fee": "1200.00"}).status_code == 404
+    assert client.patch(f"/api/deliveries/zones/{z1['id']}", headers=admin_headers, json={"fee": "1300.00"}).status_code == 200
+
+    c1 = client.post(
+        "/api/deliveries/couriers",
+        headers=admin_headers,
+        json={"full_name": "Edge Liv", "phone": "+22997730010", "vehicle_type": "Moto"},
+    ).json()
+    assert (
+        client.post(
+            "/api/deliveries/couriers",
+            headers=admin_headers,
+            json={"full_name": "Dup Phone", "phone": "+22997730010"},
+        ).status_code
+        == 409
+    )
+    assert client.patch("/api/deliveries/couriers/999999", headers=admin_headers, json={"full_name": "X Y"}).status_code == 404
+    assert (
+        client.patch(
+            f"/api/deliveries/couriers/{c1['id']}",
+            headers=admin_headers,
+            json={"vehicle_type": "Scooter", "is_active": False},
+        ).status_code
+        == 200
+    )
+
+    # 3. Livreur sans profil /courier/mine -> liste vide avec X-Total-Count=0 ; 404 sur routes /start /location /confirm /patch
+    r_empty_mine = client.get("/api/deliveries/courier/mine", headers=liv_no_profile_headers)
+    assert r_empty_mine.status_code == 200
+    assert r_empty_mine.headers["X-Total-Count"] == "0"
+    assert r_empty_mine.json() == []
+
+    assert client.post("/api/deliveries/999999/start", headers=admin_headers).status_code == 404
+    assert (
+        client.post("/api/deliveries/999999/location", headers=admin_headers, json={"latitude": 6.3, "longitude": 2.4}).status_code
+        == 404
+    )
+    assert client.post("/api/deliveries/999999/confirm", headers=admin_headers, json={"pin": "123456"}).status_code == 404
+    assert client.patch("/api/deliveries/999999", headers=admin_headers, json={"courier_name": "Test"}).status_code == 404
+
+    # 4. Commande avec livraison : status_filter, courier inactif 404, start déjà en_cours 400, fail commande annulée 400, PATCH courier_name/scheduled_at
+    order = client.post(
+        "/api/orders/guest",
+        json={
+            "guest_first_name": "Luc",
+            "guest_last_name": "Edge",
+            "guest_phone": "+22997731001",
+            "reception_mode": "livraison",
+            "items": [{"product_id": prod_id, "quantity": 1}],
+            "delivery": {
+                "recipient_name": "Luc Edge",
+                "recipient_phone": "+22997731001",
+                "address": "Cotonou Edge",
+                "zone_id": z1["id"],
+            },
+        },
+    ).json()
+    did = order["delivery"]["id"]
+
+    assert client.get("/api/deliveries", headers=admin_headers, params={"status_filter": "en_attente"}).headers["X-Total-Count"] == "1"
+    # Assigner un livreur inactif (c1) -> 404
+    assert client.patch(f"/api/deliveries/{did}", headers=admin_headers, json={"courier_id": c1["id"]}).status_code == 404
+    # Mettre à jour courier_name + scheduled_at sans changer de statut
+    sched = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    assert (
+        client.patch(
+            f"/api/deliveries/{did}",
+            headers=admin_headers,
+            json={"courier_name": "Partenaire Externe", "scheduled_at": sched},
+        ).status_code
+        == 200
+    )
+    # Démarrer puis redémarrer -> 400
+    for st in ("confirmee", "en_preparation", "prete"):
+        assert client.patch(f"/api/orders/{order['id']}/status", headers=admin_headers, json={"status": st}).status_code == 200
+    assert client.post(f"/api/deliveries/{did}/start", headers=admin_headers).status_code == 200
+    assert client.post(f"/api/deliveries/{did}/start", headers=admin_headers).status_code == 400
+    # Transition invalide en_cours -> assignee -> 400
+    assert client.patch(f"/api/deliveries/{did}", headers=admin_headers, json={"status": "assignee"}).status_code == 400
+
+    # Fail sur commande déjà annulée -> 400
+    order_c = client.post(
+        "/api/orders/guest",
+        json={
+            "guest_first_name": "Eve",
+            "guest_last_name": "Cancel",
+            "guest_phone": "+22997731002",
+            "reception_mode": "livraison",
+            "items": [{"product_id": prod_id, "quantity": 1}],
+            "delivery": {
+                "recipient_name": "Eve Cancel",
+                "recipient_phone": "+22997731002",
+                "address": "Cotonou Cancel",
+                "zone_id": z1["id"],
+            },
+        },
+    ).json()
+    assert client.patch(f"/api/orders/{order_c['id']}/status", headers=admin_headers, json={"status": "annulee"}).status_code == 200
+    gen_fc = client.app.dependency_overrides[get_db]()
+    db_fc = next(gen_fc)
+    try:
+        d_fc = db_fc.get(Delivery, order_c["delivery"]["id"])
+        assert d_fc is not None
+        d_fc.status = DeliveryStatus.ASSIGNED
+        db_fc.commit()
+    finally:
+        gen_fc.close()
+    assert (
+        client.post(f"/api/deliveries/{order_c['delivery']['id']}/fail", headers=admin_headers, json={"reason": "Annulee"}).status_code
+        == 400
+    )
+
+    # 5. Tracking REST avec JWT invalide -> 403 ; WebSocket cas limites (désactivé, type invalide, commande inexistante, rate-limit invité)
+    assert client.get(f"/api/deliveries/order/{order['id']}/tracking", headers={"Authorization": "Bearer bad.jwt"}).status_code == 403
+
+    monkeypatch.setattr(settings, "DISABLED_MODULES", "deliveries")
+    with pytest.raises(Exception) as exc_dis:
+        with client.websocket_connect(f"/api/ws/deliveries/{order['id']}") as ws_dis:
+            ws_dis.receive_json()
+    assert getattr(exc_dis.value, "status_code", None) == 404 or getattr(exc_dis.value, "code", None) == 1008
+    monkeypatch.setattr(settings, "DISABLED_MODULES", "")
+
+    with pytest.raises(WebSocketDisconnect) as exc_bad_msg:
+        with client.websocket_connect(f"/api/ws/deliveries/{order['id']}") as ws_bm:
+            ws_bm.send_json({"type": "hello"})
+            ws_bm.receive_json()
+    assert exc_bad_msg.value.code == 1008
+
+    with pytest.raises(WebSocketDisconnect) as exc_not_found:
+        with client.websocket_connect("/api/ws/deliveries/999999?token=invalid") as ws_nf:
+            ws_nf.receive_json()
+    assert exc_not_found.value.code == 1008
+
+    monkeypatch.setattr(guest_order_rate_limiter, "_max_requests", 1)
+    guest_order_rate_limiter.reset()
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/api/ws/deliveries/{order['id']}?guest_token=WRONG1") as ws_rl1:
+            ws_rl1.receive_json()
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/api/ws/deliveries/{order['id']}?guest_token=WRONG2") as ws_rl2:
+            ws_rl2.receive_json()
+
+    # 6. Tests directs du hub (dead socket cleanup, capacité) et capture IntegrityError -> 409
+    class _DeadWS:
+        def __init__(self) -> None:
+            self.closed_code: int | None = None
+
+        async def accept(self) -> None:
+            return None
+
+        async def close(self, code: int = 1000) -> None:
+            self.closed_code = code
+
+        async def send_json(self, payload: dict) -> None:
+            raise RuntimeError("socket closed")
+
+    hub = DeliveryTrackingHub(max_connections_per_order=1, max_total_connections=1)
+    ws_dead = _DeadWS()
+    ws_over = _DeadWS()
+    assert hub.register(10, ws_dead) is True  # type: ignore[arg-type]
+    assert hub.register(10, ws_over) is False  # type: ignore[arg-type]
+    assert asyncio.run(hub.connect(10, ws_over)) is False  # type: ignore[arg-type]
+    assert ws_over.closed_code == 1013
+    asyncio.run(hub.broadcast(10, {"event": "ping"}))
+    assert hub.active_connections_count() == 0
+
+    gen_ie = client.app.dependency_overrides[get_db]()
+    db_ie = next(gen_ie)
+    try:
+        assert delivery_service.resolve_tracking_actor(db_ie, "not-a-jwt") is None
+
+        def _raise_integrity(*args, **kwargs):
+            raise IntegrityError("SQL", {}, Exception("unique"))
+
+        monkeypatch.setattr(db_ie, "commit", _raise_integrity)
+        with pytest.raises(HTTPException) as e1:
+            delivery_service.create_delivery_zone(
+                db_ie, DeliveryZoneCreate(name="Unique Z", fee=Decimal("500.00")), admin_user_id=1
+            )
+        assert e1.value.status_code == 409
+
+        with pytest.raises(HTTPException) as e2:
+            delivery_service.update_delivery_zone(
+                db_ie, z1["id"], DeliveryZoneUpdate(fee=Decimal("900.00")), admin_user_id=1
+            )
+        assert e2.value.status_code == 409
+
+        with pytest.raises(HTTPException) as e3:
+            delivery_service.create_courier(
+                db_ie, CourierCreate(full_name="Unique C", phone="+22997739999"), staff_user_id=1
+            )
+        assert e3.value.status_code == 409
+
+        with pytest.raises(HTTPException) as e4:
+            delivery_service.update_courier(
+                db_ie, c1["id"], CourierUpdate(full_name="Updated C"), staff_user_id=1
+            )
+        assert e4.value.status_code == 409
+    finally:
+        gen_ie.close()
 
