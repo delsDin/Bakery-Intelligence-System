@@ -7,3 +7,11 @@ _tmp_*
 *.log
 *.db
 .pytest_cache
+*.egg-info/
+backend/media/
+backend/media_private/
+deployment/backups/
+*.egg-info/
+backend/media/
+backend/media_private/
+deployment/backups/
